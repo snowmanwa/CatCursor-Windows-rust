@@ -1,0 +1,2 @@
+# v0.3 offscreen native pixel QA only
+This isolated development branch compares the original MIT C++ Direct2D reference to the pure Rust Direct2D backend with identical command streams. No cursor settings, registry, installation, network-dependent runtime, or release publishing. Windows offscreen tests cover 16 original frames and a synthetic drawing fixture. Main and v0.2 releases remain unchanged.

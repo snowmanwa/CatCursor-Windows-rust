@@ -1,0 +1,28 @@
+name: v0.3 Direct2D pixel QA
+on:
+  push:
+    branches: ["qa/v0.3-d2d-pixel"]
+    paths: ["qa-v03/**", ".github/workflows/v03-d2d-qa.yml"]
+permissions:
+  contents: read
+jobs:
+  offscreen:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and run offline native raster parity
+        shell: pwsh
+        run: |
+          $zip = "qa-v03/offscreen-replay.zip"
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower() -ne "c87cda2ec02a33c874385339781dab472e1d9d41c67c04e9b8e6c22993e62935") { throw "QA ZIP digest mismatch" }
+          Expand-Archive -LiteralPath $zip -DestinationPath qa-v03/run -Force
+          & qa-v03/run/run-windows-replay.ps1
+      - name: Print actual pixel report
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path qa-v03/run/results/report.json) { Get-Content qa-v03/run/results/report.json }
+          else { Write-Output "No report; parity not established." }
