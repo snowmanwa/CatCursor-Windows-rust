@@ -1,1 +1,0 @@
-70 shape and size pairs; 10 shapes x 7 sizes; 342410 pixels. Host-side original C++ math reference (test-only, not linked) and Rust BGRA output are byte-identical. SHA-256 of both streams: 853e2caaca9268d799500b3e5d2c38a742098d6bf8557fc4b68d99392a7a8b81

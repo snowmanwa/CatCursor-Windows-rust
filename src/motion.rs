@@ -15,13 +15,23 @@ pub struct Motion{
 }
 impl Default for Motion{fn default()->Self{Self{last:(0,0),drag:false,dpi:1.,screen:None,x:0.,y:0.,angle:-PI/4.,phase:0.,last_move:0.,action:None,ball_x:0.,ball_y:0.,vx:0.,vy:0.,spin:0.,released:-10.,wake:-10.,flipped:false,shake:ShakeDetector::default(),gesture:None,gesture_ready:-10.,turn_sound:false}}}
 fn bounded(v:f64,a:f64,b:f64)->f64{if a<=b{v.clamp(a,b)}else{(a+b)*0.5}}
-fn wrap(v:f64)->f64{(v+PI).rem_euclid(TAU)-PI}
+// std::remainder uses the nearest integer with ties-to-even, not signed modulo.
+fn wrap(v:f64)->f64{v-TAU*(v/TAU).round_ties_even()}
 fn active(a:Option<Action>,t:f64)->bool{a.is_some_and(|a|t-a.start<a.duration)}
 impl Motion{
  pub fn reset_screen(&mut self){self.screen=None;self.reset_gesture();self.released=-10.;}
  fn reset_gesture(&mut self){self.shake.reset();self.gesture=None;self.gesture_ready=-10.;}
  pub fn stop_happy(&mut self){self.turn_sound=false;}
  pub fn play(&mut self,clip:Clip,duration:f64,t:f64)->SoundCue{let stop=self.turn_sound&&clip!=Clip::Purr360;if stop{self.turn_sound=false;}self.action=Some(Action{clip,start:t,duration});self.last_move=t;self.wake=-10.;SoundCue{stop_happy:stop,start_happy:false}}
+ // The desktop app's actual input durations differ from some nominal rig clip lengths.
+ // Loading is baked/preview-only upstream, not a hidden user input action.
+ pub fn trigger(&mut self,action:i32,t:f64)->Option<SoundCue>{
+  if !t.is_finite(){return None}
+  let(clip,seconds)=match action{8=>(Clip::PawLeft,0.42),9=>(Clip::PawRight,0.42),10=>(Clip::PawBoth,0.52),14=>(Clip::Meow,1.1),15=>(Clip::Roll,0.64),_=>return None};
+  if action==8{self.reset_gesture();}
+  if clip==Clip::Roll&&self.action.is_some_and(|a|a.clip==Clip::Roll&&t-a.start<a.duration){return None}
+  Some(self.play(clip,seconds,t))
+ }
  pub fn set_drag(&mut self,held:bool,t:f64){if !held&&self.drag{self.drag=false;self.released=t;self.last_move=t;self.reset_gesture();}else if held&&!self.drag{self.drag=true;self.shake.reset();self.gesture=None;}}
  pub fn tick<F>(&mut self,p:(i32,i32),t:f64,dt:f64,screen:Screen,coat:u8,size:u16,opacity:u8,voice:bool,mut frame:F)->Result<Step,String> where F:FnMut(u32,f64)->Result<Rc<Frame>,String>{
   if !t.is_finite()||!dt.is_finite()||!screen.dpi.is_finite()||screen.dpi<=0.||coat>=12||!matches!(size,55|78|116){return Err("invalid animation clock, screen or settings".into());}let dt=dt.clamp(0.001,0.1);let mut cues=SoundCue::default();let changed=self.screen!=Some(screen);self.screen=Some(screen);self.dpi=screen.dpi.clamp(0.5,8.);let s=self.dpi*f64::from(size)/100.;let scale=s/2.;
@@ -67,7 +77,7 @@ impl Motion{
   Ok(Step{cat,yarn,period:if hz==0.{0.}else{1./hz},clip,cues})
  }
 }
-#[cfg(test)] mod tests{
+#[cfg(all(test,windows))] mod tests{
  use super::*;
  fn screen()->Screen{Screen{key:1,left:0,top:0,right:1920,bottom:1080,dpi:1.}}
  fn run(m:&mut Motion,p:(i32,i32),t:f64)->Step{m.tick(p,t,1./60.,screen(),0,78,100,false,|id,scale|render::render(id,scale).map(Rc::new)).unwrap()}

@@ -1,6 +1,6 @@
 //! Pure Rust pet assembly: procedural frames, native GDI DIB presentation, motion and audio.
 //! No C++ handle, C ABI renderer, prebuilt sprite binary, or embedded JavaScript.
-use crate::{audio_native::AudioPlayer,cache::FrameCache,config::Settings,host::{self,H,Point},motion::{Motion,Screen,Draw,SoundCue},render::Clip};
+use crate::{audio_native::AudioPlayer,cache::FrameCache,config::Settings,host::{self,H,Point},motion::{Motion,Screen,Draw,SoundCue}};
 pub use crate::cache::BakeStatus;
 use std::{mem::size_of,ptr::{null_mut,copy_nonoverlapping}};
 #[derive(Default,Clone,Copy)] pub struct PetState{pub x:i32,pub y:i32,pub drag:i32,pub dpi:f64}
@@ -45,7 +45,7 @@ impl Pet{
  pub fn config(&mut self,s:&Settings)->Result<(),String>{if s.coat>=12||!matches!(s.size,55|78|116)||!(10..=100).contains(&s.opacity){return Err("invalid pet settings".into())}self.settings=*s;self.cache.set_baked(s.baked);if !s.sounds{self.stop()}self.cat.reset();self.yarn.reset();Ok(())}
  fn cue(&mut self,s:SoundCue){if s.stop_happy{self.audio.stop_happy();}if s.start_happy&&self.settings.sounds&&self.audible{self.audio.turn(self.settings.coat,2.6);}}
  pub fn render(&mut self,p:(i32,i32),t:f64,dt:f64)->Result<f64,String>{let sc=screen(p);if self.settings.baked{self.cache.set_target(self.settings.coat,sc.scale(self.settings.size));}let settings=self.settings;let cache=&mut self.cache;let step=self.motion.tick(p,t,dt,sc,settings.coat,settings.size,settings.opacity,settings.sounds&&self.audible,|id,scale|cache.frame(id,scale))?;self.cue(step.cues);self.cat.show(&step.cat)?;if let Some(yarn)=step.yarn{let was_hidden=!self.yarn.shown;self.yarn.show(&yarn)?;if was_hidden{unsafe{SetWindowPos(self.cat.hwnd,-1isize as H,0,0,0,0,0x1|0x2|0x10|0x200);}}}else{self.yarn.hide();}Ok(step.period)}
- pub fn play(&mut self,action:i32,t:f64){let (clip,duration)=match action{8=>(Clip::PawLeft,0.42),9=>(Clip::PawRight,0.42),10=>(Clip::PawBoth,0.52),14=>(Clip::Meow,1.1),15=>(Clip::Roll,0.64),_=>return};let cue=self.motion.play(clip,duration,t);self.cue(cue);}
+ pub fn play(&mut self,action:i32,t:f64){if let Some(cue)=self.motion.trigger(action,t){self.cue(cue);}}
  pub fn drag(&mut self,d:bool,t:f64){self.motion.set_drag(d,t);}
  pub fn reset(&mut self){self.motion.reset_screen();self.cat.reset();self.yarn.hide();self.yarn.reset();}
  pub fn clear(&mut self){self.cache.clear();self.cat.clear_bitmap();self.yarn.clear_bitmap();}

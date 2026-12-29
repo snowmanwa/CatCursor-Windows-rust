@@ -1,0 +1,20 @@
+{
+  "cases_layers": 120,
+  "maxAbs": 0,
+  "exact_layers": 120,
+  "layer_values": [
+    9634,
+    7016,
+    46976,
+    25475,
+    521483
+  ],
+  "max_by_layer": [
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "fail": []
+}

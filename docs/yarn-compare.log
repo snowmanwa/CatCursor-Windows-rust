@@ -1,0 +1,16 @@
+{
+  "cases": 256,
+  "floats": 279936,
+  "byte_exact_floats": 279936,
+  "nonzero_numeric_differences": 0,
+  "max_error": 0,
+  "scales": [
+    0.275,
+    0.39,
+    0.58,
+    1.16
+  ],
+  "kind16_frames": 128,
+  "kind17_frames": 128,
+  "tolerance": 1e-08
+}
