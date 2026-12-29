@@ -1,3 +1,0 @@
-#[path="../src/render.rs"] mod render;
-use tiny_skia::{Pixmap,IntSize,Color,PixmapPaint,Transform};
-fn main(){let path=std::env::args().nth(1).unwrap_or_else(||"pure-render-preview.png".into());let mut sheet=Pixmap::new(880,660).unwrap();sheet.fill(Color::from_rgba8(246,241,232,255));for i in 0..12u8{let f=render::render(render::sprite_id(i,render::Clip::Sit,-0.785,0.27),0.90).unwrap();let mut rgba=f.pixels;for x in rgba.chunks_exact_mut(4){x.swap(0,2)}let p=Pixmap::from_vec(rgba,IntSize::from_wh(f.width,f.height).unwrap()).unwrap();let x=(i%4) as i32*220+110+f.x;let y=(i/4) as i32*220+175+f.y;sheet.draw_pixmap(x,y,p.as_ref(),&PixmapPaint::default(),Transform::identity(),None);}sheet.save_png(path).unwrap();}

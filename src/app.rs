@@ -1,5 +1,5 @@
 //! Native Rust application entry point, UI-thread state, event dispatch and timing.
-//! The C ABI is an in-process static animation engine, never a child application.
+//! Native Rust runtime; original numerical rig and native Direct2D renderer.
 use crate::{config::{Settings,PointerMode,COAT_ZH,COAT_EN},cursor::{Cursor,Dot,Single},pet::{Pet,BakeStatus},audio_native::Volume,host::{self,Event,H},input::{InputState,InputAction,InputEffects},pump::{Scheduler,Wake,drain_messages},settings_ui::{SettingsDialog,SettingAction}};
 use std::{ptr::{null,null_mut},time::Duration,io::Write};
 use windows::Win32::Foundation::{HWND,HINSTANCE,WPARAM,LPARAM,HANDLE};
@@ -33,7 +33,7 @@ impl App{
   if !benchmark{host::listen(true)?;app.apply_pointer(false);app.tooltip("ready");}Ok(app)
  }
  fn tr<'a>(&self,zh:&'a str,en:&'a str)->&'a str{if self.settings.english{en}else{zh}}
- fn tooltip(&mut self,state:&str){let coat=if self.settings.english{COAT_EN}else{COAT_ZH}[usize::from(self.settings.coat.min(11))];self.host.tooltip(&format!("CatCursor Rust 0.2 · {coat} · {state}"));}
+ fn tooltip(&mut self,state:&str){let coat=if self.settings.english{COAT_EN}else{COAT_ZH}[usize::from(self.settings.coat.min(11))];self.host.tooltip(&format!("CatCursor Rust 0.3 · {coat} · {state}"));}
  fn hint(&self)->String{match self.bake.state{1=>format!("{} {}/{} ({}%)",self.tr("本地烘焙","Local baking"),self.bake.done,self.bake.total,if self.bake.total>0{100*self.bake.done/self.bake.total}else{0}),2=>self.tr("本地缓存已就绪","Local cache ready").into(),3=>self.tr("烘焙失败，使用实时渲染","Baking failed; using live rendering").into(),_=>String::new()}}
  fn refresh_dialog(&mut self){if self.dialog.is_some(){let hint=self.hint();let startup=startup_state();if let Some(d)=self.dialog.as_mut(){d.refresh(&self.settings,self.paused,startup,&hint);}}}
  fn open_dialog(&mut self){if let Some(d)=self.dialog.as_ref().filter(|d|d.is_open()){d.focus();return}let hint=self.hint();match SettingsDialog::open(HINSTANCE(self.host.instance),HWND(self.host.control),&self.settings,self.paused,startup_state(),&hint){Ok(d)=>self.dialog=Some(d),Err(e)=>host::message(&format!("Settings: {e}"))}}

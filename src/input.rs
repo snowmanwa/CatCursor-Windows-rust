@@ -7,9 +7,9 @@ pub enum InputAction { PawLeft, PawRight, PawBoth, Roll, DragStart, Drop }
 pub struct InputEffects { pub dirty: bool, pub actions: Vec<InputAction> }
 impl InputEffects { fn action(&mut self,a:InputAction){self.dirty=true;self.actions.push(a);} }
 #[derive(Debug, Default)]
-pub struct InputState {pub held:bool,pub dragging:bool,pub paused:bool,down:Option<(i32,i32)>,last_cursor:Option<(i32,i32)>,last_roll:Option<f64>}
+pub struct InputState {pub held:bool,pub dragging:bool,pub paused:bool,down:Option<(i32,i32)>,last_cursor:Option<(i32,i32)>}
 impl InputState {
-    pub fn set_paused(&mut self,paused:bool){self.paused=paused;self.held=false;self.dragging=false;self.down=None;self.last_cursor=None;self.last_roll=None;}
+    pub fn set_paused(&mut self,paused:bool){self.paused=paused;self.held=false;self.dragging=false;self.down=None;self.last_cursor=None;}
     pub fn reset(&mut self){self.set_paused(self.paused);}
     pub fn cursor_changed(&self,p:(i32,i32))->bool{self.last_cursor!=Some(p)}
     fn cursor(&mut self,p:(i32,i32),e:&mut InputEffects){if self.cursor_changed(p){self.last_cursor=Some(p);e.dirty=true;}}
@@ -18,10 +18,10 @@ impl InputState {
     pub fn apply(&mut self,event:InputEvent,now:f64,cursor:(i32,i32))->InputEffects{
         let mut e=InputEffects::default();if self.paused{return e;}self.cursor(cursor,&mut e);
         match event{
-            InputEvent::Move=>self.maybe_drag(cursor,&mut e),
-            InputEvent::LeftDown=>{if !self.held{self.held=true;self.down=Some(cursor);e.action(InputAction::PawLeft);}},
+            InputEvent::Move=>{}, // Original tests drag threshold at the next scheduled render, not every raw packet.
+            InputEvent::LeftDown=>{self.held=true;self.down=Some(cursor);e.action(InputAction::PawLeft);},
             InputEvent::LeftUp=>self.release(&mut e),InputEvent::RightDown=>e.action(InputAction::PawRight),InputEvent::MiddleDown=>e.action(InputAction::PawBoth),InputEvent::Wheel{delta:0,..}=>{},
-            InputEvent::Wheel{..}|InputEvent::TouchScroll=>{if now.is_finite()&&self.last_roll.map_or(true,|t|now<t||now-t>=0.64){self.last_roll=Some(now);e.action(InputAction::Roll);}}
+            InputEvent::Wheel{..}|InputEvent::TouchScroll=>{if now.is_finite(){e.action(InputAction::Roll);}} // Motion owns the active-roll gate, including interruptions.
         }e
     }
     pub fn sample(&mut self,cursor:(i32,i32),left_pressed:Option<bool>)->InputEffects{let mut e=InputEffects::default();if self.paused{return e;}self.cursor(cursor,&mut e);if left_pressed==Some(false){self.release(&mut e);}else{self.maybe_drag(cursor,&mut e);}e}
@@ -41,8 +41,8 @@ impl TwoFingerScroll{
 }
 #[cfg(test)]mod tests{
     use super::*;
-    #[test]fn clicks_drag_release_pause(){let mut s=InputState::default();assert_eq!(s.apply(InputEvent::LeftDown,0.,(10,10)).actions,vec![InputAction::PawLeft]);assert!(s.apply(InputEvent::LeftDown,0.01,(10,10)).actions.is_empty());assert!(s.sample((12,10),Some(true)).actions.is_empty());assert_eq!(s.sample((13,10),Some(true)).actions,vec![InputAction::DragStart]);assert!(s.sample((13,10),None).actions.is_empty());assert!(s.dragging);assert_eq!(s.sample((13,10),Some(false)).actions,vec![InputAction::Drop]);s.set_paused(true);assert!(!s.apply(InputEvent::RightDown,1.,(0,0)).dirty);}
-    #[test]fn scroll_dedup_and_directions(){let mut s=InputState::default();assert_eq!(s.apply(InputEvent::Wheel{delta:-1,horizontal:true},1.,(0,0)).actions,vec![InputAction::Roll]);assert!(s.apply(InputEvent::TouchScroll,1.1,(0,0)).actions.is_empty());assert_eq!(s.apply(InputEvent::TouchScroll,1.7,(0,0)).actions,vec![InputAction::Roll]);assert!(s.apply(InputEvent::Move,1.8,(0,0)).actions.is_empty());}
+    #[test]fn clicks_drag_release_pause(){let mut s=InputState::default();assert_eq!(s.apply(InputEvent::LeftDown,0.,(10,10)).actions,vec![InputAction::PawLeft]);assert_eq!(s.apply(InputEvent::LeftDown,0.01,(10,10)).actions,vec![InputAction::PawLeft]);assert!(s.apply(InputEvent::Move,0.02,(14,10)).actions.is_empty());assert!(s.sample((12,10),Some(true)).actions.is_empty());assert_eq!(s.sample((13,10),Some(true)).actions,vec![InputAction::DragStart]);assert!(s.sample((13,10),None).actions.is_empty());assert!(s.dragging);assert_eq!(s.sample((13,10),Some(false)).actions,vec![InputAction::Drop]);s.set_paused(true);assert!(!s.apply(InputEvent::RightDown,1.,(0,0)).dirty);}
+    #[test]fn scroll_intents_and_directions(){let mut s=InputState::default();assert_eq!(s.apply(InputEvent::Wheel{delta:-1,horizontal:true},1.,(0,0)).actions,vec![InputAction::Roll]);assert_eq!(s.apply(InputEvent::TouchScroll,1.1,(0,0)).actions,vec![InputAction::Roll]);assert_eq!(s.apply(InputEvent::TouchScroll,1.7,(0,0)).actions,vec![InputAction::Roll]);assert!(s.apply(InputEvent::Move,1.8,(0,0)).actions.is_empty());}
     #[test]fn ptp_real_motion_and_no_pinch(){let mut p=TwoFingerScroll::default();assert!(!p.feed(&[(0.2,0.3),(0.4,0.3)],1.));assert!(!p.feed(&[(0.2,0.32),(0.4,0.32)],1.02));assert!(p.feed(&[(0.2,0.35),(0.4,0.35)],1.04));p.reset();assert!(!p.feed(&[(0.2,0.3),(0.4,0.3)],2.));assert!(!p.feed(&[(0.1,0.3),(0.5,0.3)],2.02));assert!(!p.feed(&[(0.1,0.5),(0.5,0.5)],2.5));assert!(!p.feed(&[(0.1,0.5)],2.52));}
 }
 #[cfg(windows)]mod win{

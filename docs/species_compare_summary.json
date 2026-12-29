@@ -1,0 +1,180 @@
+{
+  "cases": 672,
+  "pass": 672,
+  "f64_raw_exact": 658,
+  "f64_roundoff_only": 14,
+  "max_abs": 2.13162820728e-14,
+  "f32_identical": 672,
+  "image_pixels_identical": 142860136,
+  "scales": [
+    0.39,
+    1.0
+  ],
+  "clip_count": 16,
+  "species": [
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+  ],
+  "samples": "first, middle and final frame; varying valid directions where clip allows",
+  "deltas": [
+    {
+      "args": [
+        3,
+        5,
+        0,
+        39,
+        0.39
+      ],
+      "delta": 1.42108547152e-14,
+      "f32_different_values": 0
+    },
+    {
+      "args": [
+        3,
+        5,
+        0,
+        39,
+        1.0
+      ],
+      "delta": 1.42108547152e-14,
+      "f32_different_values": 0
+    },
+    {
+      "args": [
+        3,
+        6,
+        0,
+        0,
+        0.39
+      ],
+      "delta": 1.42108547152e-14,
+      "f32_different_values": 0
+    },
+    {
+      "args": [
+        3,
+        6,
+        0,
+        0,
+        1.0
+      ],
+      "delta": 1.42108547152e-14,
+      "f32_different_values": 0
+    },
+    {
+      "args": [
+        3,
+        6,
+        0,
+        35,
+        0.39
+      ],
+      "delta": 7.1054273576e-15,
+      "f32_different_values": 0
+    },
+    {
+      "args": [
+        3,
+        6,
+        0,
+        35,
+        1.0
+      ],
+      "delta": 7.1054273576e-15,
+      "f32_different_values": 0
+    },
+    {
+      "args": [
+        3,
+        7,
+        0,
+        0,
+        0.39
+      ],
+      "delta": 1.42108547152e-14,
+      "f32_different_values": 0
+    },
+    {
+      "args": [
+        3,
+        7,
+        0,
+        0,
+        1.0
+      ],
+      "delta": 1.42108547152e-14,
+      "f32_different_values": 0
+    },
+    {
+      "args": [
+        4,
+        6,
+        0,
+        18,
+        0.39
+      ],
+      "delta": 7.1054273576e-15,
+      "f32_different_values": 0
+    },
+    {
+      "args": [
+        4,
+        6,
+        0,
+        18,
+        1.0
+      ],
+      "delta": 7.1054273576e-15,
+      "f32_different_values": 0
+    },
+    {
+      "args": [
+        4,
+        6,
+        0,
+        35,
+        0.39
+      ],
+      "delta": 7.1054273576e-15,
+      "f32_different_values": 0
+    },
+    {
+      "args": [
+        4,
+        6,
+        0,
+        35,
+        1.0
+      ],
+      "delta": 7.1054273576e-15,
+      "f32_different_values": 0
+    },
+    {
+      "args": [
+        5,
+        6,
+        0,
+        18,
+        0.39
+      ],
+      "delta": 2.13162820728e-14,
+      "f32_different_values": 0
+    },
+    {
+      "args": [
+        5,
+        6,
+        0,
+        18,
+        1.0
+      ],
+      "delta": 2.13162820728e-14,
+      "f32_different_values": 0
+    }
+  ]
+}
