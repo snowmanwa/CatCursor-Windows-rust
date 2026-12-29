@@ -1,0 +1,34 @@
+name: v0.3 Win32 layer metadata and scanline retest
+on:
+  push:
+    branches: ['qa/v0.3-d2d-pixel']
+    paths: ['qa-layer-r2/**','.github/workflows/v03-layer-r2.yml']
+permissions:
+  contents: read
+jobs:
+  layer:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          $root=$env:GITHUB_WORKSPACE
+          $zip="$root/qa-layer-r2/layer-window-qa-r2.zip"
+          if ((Get-FileHash $zip).Hash.ToLower() -ne 'cdf3e6cd771c563df4564425bf41dc9a818fced52bbd388946edc93ab3cd5e22') {throw 'fixture hash mismatch'}
+          Expand-Archive $zip "$root/layer"
+          & "$root/layer/run.ps1"
+      - shell: pwsh
+        if: always()
+        run: |
+          $root=$env:GITHUB_WORKSPACE
+          & "$root/layer/run-desktop.ps1"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: layer-r2-results
+          path: |
+            layer/*.bin
+            layer/*report.json
