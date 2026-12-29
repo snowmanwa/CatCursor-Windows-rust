@@ -1,4 +1,4 @@
-name: v0.3 Direct2D debug and verified preview
+name: v0.3 Direct2D diagnostic and verified preview
 on:
   push:
     branches: ["qa/v0.3-d2d-pixel"]
@@ -16,29 +16,34 @@ jobs:
       - name: Fixed D2D replay verified actual PNG
         shell: pwsh
         run: |
-          Expand-Archive qa-v03/offscreen-replay.zip qa-v03/fixed -Force
-          & qa-v03/fixed/run-windows-replay.ps1
-          python qa-v03/preview-fixed.py qa-v03/fixed/results
+          $root = $env:GITHUB_WORKSPACE
+          Expand-Archive "$root/qa-v03/offscreen-replay.zip" "$root/qa-v03/fixed" -Force
+          & "$root/qa-v03/fixed/run-windows-replay.ps1"
+          python "$root/qa-v03/preview-fixed.py" "$root/qa-v03/fixed/results"
       - name: Adaptive Rust process diagnostic
+        if: always()
         shell: pwsh
         run: |
-          Expand-Archive qa-v03/v2/adaptive.zip qa-v03/adaptive -Force
-          Push-Location qa-v03/adaptive
+          $root = $env:GITHUB_WORKSPACE
+          Expand-Archive "$root/qa-v03/v2/adaptive.zip" "$root/qa-v03/adaptive" -Force
+          Set-Location "$root/qa-v03/adaptive"
           & ./catcursor-adaptive-raster-qa.exe fixtures/coat-0.ccg test.crop
           $code = $LASTEXITCODE
           Write-Output "ADAPTIVE_EXIT $code"
           if(Test-Path test.crop){Write-Output "ADAPTIVE_SIZE $((Get-Item test.crop).Length)"}
-          Pop-Location
+          exit 0
       - name: Live process diagnostic
+        if: always()
         shell: pwsh
         run: |
-          $dest = Join-Path $PWD "qa-v03/live.zip"
+          $root = $env:GITHUB_WORKSPACE
+          $dest = "$root/qa-v03/live.zip"
           $out = [System.IO.File]::Create($dest)
-          try { foreach ($part in (Get-ChildItem qa-v03/v2/live.part* | Sort-Object Name)) { $bytes = [System.IO.File]::ReadAllBytes($part.FullName); $out.Write($bytes,0,$bytes.Length) } } finally { $out.Dispose() }
-          Expand-Archive $dest qa-v03/live -Force
-          Push-Location qa-v03/live
+          try { foreach ($part in (Get-ChildItem "$root/qa-v03/v2/live.part*" | Sort-Object Name)) { $bytes = [System.IO.File]::ReadAllBytes($part.FullName); $out.Write($bytes,0,$bytes.Length) } } finally { $out.Dispose() }
+          Expand-Archive $dest "$root/qa-v03/live" -Force
+          Set-Location "$root/qa-v03/live"
           & ./live_raster.exe 0 3 0 4 0.39 test.crop
           $code = $LASTEXITCODE
           Write-Output "LIVE_EXIT $code"
           if(Test-Path test.crop){Write-Output "LIVE_SIZE $((Get-Item test.crop).Length)"}
-          Pop-Location
+          exit 0
