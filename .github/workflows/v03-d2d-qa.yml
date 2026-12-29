@@ -1,4 +1,4 @@
-name: v0.3 Direct2D diagnostic and verified preview
+name: v0.3 realtime ownership fix Windows pixel QA
 on:
   push:
     branches: ["qa/v0.3-d2d-pixel"]
@@ -6,44 +6,80 @@ on:
 permissions:
   contents: read
 jobs:
-  diagnostic:
+  adaptive:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Fixed D2D replay verified actual PNG
-        shell: pwsh
-        run: |
-          $root = $env:GITHUB_WORKSPACE
-          Expand-Archive "$root/qa-v03/offscreen-replay.zip" "$root/qa-v03/fixed" -Force
-          & "$root/qa-v03/fixed/run-windows-replay.ps1"
-          python "$root/qa-v03/preview-fixed.py" "$root/qa-v03/fixed/results"
-      - name: Adaptive Rust process diagnostic
-        if: always()
+      - name: Compare production adaptive raster after explicit ownership fix
         shell: pwsh
         run: |
           $root = $env:GITHUB_WORKSPACE
           Expand-Archive "$root/qa-v03/v2/adaptive.zip" "$root/qa-v03/adaptive" -Force
-          Set-Location "$root/qa-v03/adaptive"
-          & ./catcursor-adaptive-raster-qa.exe fixtures/coat-0.ccg test.crop
-          $code = $LASTEXITCODE
-          Write-Output "ADAPTIVE_EXIT $code"
-          if(Test-Path test.crop){Write-Output "ADAPTIVE_SIZE $((Get-Item test.crop).Length)"}
-          exit 0
-      - name: Live process diagnostic
+          $exe = "$root/qa-v03/v3/adaptive-owner.exe"
+          if ((Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower() -ne "05025e414c1f4d48481894dd3190bb0189bf242c4d4d5b9e3cc06ab820e29738") { throw "bad Rust owner binary" }
+          Copy-Item $exe "$root/qa-v03/adaptive/catcursor-adaptive-raster-qa.exe" -Force
+          & "$root/qa-v03/adaptive/run-windows-adaptive.ps1"
+      - name: Pixel and origin report
         if: always()
         shell: pwsh
         run: |
-          $root = $env:GITHUB_WORKSPACE
-          $dest = "$root/qa-v03/live.zip"
-          $out = [System.IO.File]::Create($dest)
-          try { foreach ($part in (Get-ChildItem "$root/qa-v03/v2/live.part*" | Sort-Object Name)) { $bytes = [System.IO.File]::ReadAllBytes($part.FullName); $out.Write($bytes,0,$bytes.Length) } } finally { $out.Dispose() }
+          $p="$env:GITHUB_WORKSPACE/qa-v03/adaptive/results-adaptive/report.json"
+          if(Test-Path $p){Get-Content $p}else{Write-Output "No adaptive report"}
+  full-live:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare verified fixtures and owner build
+        shell: pwsh
+        run: |
+          $root=$env:GITHUB_WORKSPACE
+          $dest="$root/qa-v03/live.zip"
+          $out=[System.IO.File]::Create($dest)
+          try { foreach ($part in (Get-ChildItem "$root/qa-v03/v2/live.part*" | Sort-Object Name)) { $bytes=[System.IO.File]::ReadAllBytes($part.FullName);$out.Write($bytes,0,$bytes.Length) } } finally {$out.Dispose()}
+          if ((Get-FileHash -Algorithm SHA256 $dest).Hash.ToLower() -ne "824745e42d238fe972c6a3672d51e6360b5c2309f23da943413142d1c3a7e442") { throw "fixture mismatch" }
           Expand-Archive $dest "$root/qa-v03/live" -Force
-          Set-Location "$root/qa-v03/live"
-          & ./live_raster.exe 0 3 0 4 0.39 test.crop
-          $code = $LASTEXITCODE
-          Write-Output "LIVE_EXIT $code"
-          if(Test-Path test.crop){Write-Output "LIVE_SIZE $((Get-Item test.crop).Length)"}
-          exit 0
+          $exe="$root/qa-v03/v3/live-owner.exe"
+          if ((Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower() -ne "1962df229e7500ee3c428d39d46d94a367d5bfd3ce5b89b7126072b38795d8c4") { throw "owner binary mismatch" }
+          Copy-Item $exe "$root/qa-v03/live/live_raster.exe" -Force
+          $script="$root/qa-v03/live/run-live.ps1"
+          $s=Get-Content $script -Raw
+          $s=$s.Replace('[System.IO.File]::ReadAllBytes($name)','[System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $name).Path)')
+          Set-Content -Path $script -Value $s -Encoding utf8
+      - name: Compare exact full Rust realtime renderer and C++ original
+        shell: pwsh
+        run: |
+          & "$env:GITHUB_WORKSPACE/qa-v03/live/run-live.ps1"
+      - name: Export actual realtime Rust pet image
+        if: always()
+        shell: pwsh
+        run: |
+          Set-Location "$env:GITHUB_WORKSPACE/qa-v03/live"
+          if(Test-Path results/report.json){Get-Content results/report.json;python preview.py}else{Write-Output "No completed result"}
+  native-app:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Actual app synthetic cursor benchmark without system cursor changes
+        shell: pwsh
+        run: |
+          $exe="$env:GITHUB_WORKSPACE/qa-v03/v3/CatCursorRust.exe"
+          if ((Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower() -ne "b9705aaaace3cdedf8c4e6a24abcd6099668b6fae69ea2b4a6413d60f97b4918") { throw "app hash mismatch" }
+          $work=Join-Path $env:RUNNER_TEMP "catcursor-bench"
+          New-Item -Force -ItemType Directory $work | Out-Null
+          foreach($mode in @("--benchmark","--benchmark-idle","--benchmark-baked")){
+            Remove-Item "$work/benchmark.txt","$work/benchmark-error.txt" -ErrorAction SilentlyContinue
+            $p=Start-Process -FilePath $exe -ArgumentList $mode -WorkingDirectory $work -PassThru -Wait
+            Write-Output "APP_TEST $mode exit=$($p.ExitCode)"
+            if(Test-Path "$work/benchmark.txt"){Get-Content "$work/benchmark.txt"}
+            if(Test-Path "$work/benchmark-error.txt"){Get-Content "$work/benchmark-error.txt"}
+            if($p.ExitCode -ne 0 -or !(Test-Path "$work/benchmark.txt")){throw "Production benchmark did not finish"}
+          }
