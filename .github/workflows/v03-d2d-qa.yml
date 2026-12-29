@@ -1,4 +1,4 @@
-name: v0.3 Direct2D pixel QA
+name: v0.3 Direct2D adaptive and actual realtime pixel QA
 on:
   push:
     branches: ["qa/v0.3-d2d-pixel"]
@@ -6,23 +6,57 @@ on:
 permissions:
   contents: read
 jobs:
-  offscreen:
+  adaptive:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify and run offline native raster parity
+      - name: Original versus Rust production adaptive rasterization
         shell: pwsh
         run: |
-          $zip = "qa-v03/offscreen-replay.zip"
-          if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower() -ne "c87cda2ec02a33c874385339781dab472e1d9d41c67c04e9b8e6c22993e62935") { throw "QA ZIP digest mismatch" }
-          Expand-Archive -LiteralPath $zip -DestinationPath qa-v03/run -Force
-          & qa-v03/run/run-windows-replay.ps1
-      - name: Print actual pixel report
+          $zip = "qa-v03/v2/adaptive.zip"
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower() -ne "caad93703a234b8e70f641060eed98c0d8501448f8856ef95b66ae99f4fcb953") { throw "QA ZIP digest mismatch" }
+          Expand-Archive -LiteralPath $zip -DestinationPath qa-v03/adaptive -Force
+          & qa-v03/adaptive/run-windows-adaptive.ps1
+      - name: Print adaptive pixel report
         if: always()
         shell: pwsh
         run: |
-          if (Test-Path qa-v03/run/results/report.json) { Get-Content qa-v03/run/results/report.json }
-          else { Write-Output "No report; parity not established." }
+          if (Test-Path qa-v03/adaptive/results-adaptive/report.json) { Get-Content qa-v03/adaptive/results-adaptive/report.json }
+          else { Write-Output "No report; adaptive parity not established." }
+  actual-live:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reassemble and hash frozen live test build
+        shell: pwsh
+        run: |
+          $dest = Join-Path $PWD "qa-v03/live.zip"
+          $out = [System.IO.File]::Create($dest)
+          try {
+            foreach ($part in (Get-ChildItem qa-v03/v2/live.part* | Sort-Object Name)) {
+              $bytes = [System.IO.File]::ReadAllBytes($part.FullName)
+              $out.Write($bytes,0,$bytes.Length)
+            }
+          } finally { $out.Dispose() }
+          if ((Get-FileHash -Algorithm SHA256 $dest).Hash.ToLower() -ne "824745e42d238fe972c6a3672d51e6360b5c2309f23da943413142d1c3a7e442") { throw "Live ZIP digest mismatch" }
+          Expand-Archive -LiteralPath $dest -DestinationPath qa-v03/live -Force
+      - name: Compare actual Rust realtime rendering all skins and multiple DPI
+        shell: pwsh
+        working-directory: qa-v03/live
+        run: |
+          & ./run-live.ps1
+      - name: Export actual Rust-rendered pet contact sheet
+        if: always()
+        shell: pwsh
+        working-directory: qa-v03/live
+        run: |
+          if (Test-Path results/report.json) {
+            Get-Content results/report.json
+            python preview.py
+          } else { Write-Output "No complete live result; preview not claimed." }
