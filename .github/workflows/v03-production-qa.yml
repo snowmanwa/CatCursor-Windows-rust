@@ -1,0 +1,103 @@
+name: v0.3 production DPI cache layer and performance
+on:
+  push:
+    branches: ['qa/v0.3-d2d-pixel']
+    paths: ['.github/workflows/v03-production-qa.yml','qa-v03/v6/**']
+permissions:
+  contents: read
+jobs:
+  dpi:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          $root=$env:GITHUB_WORKSPACE
+          Expand-Archive "$root/qa-v03/v6/dpi-matrix.zip" "$root/dpi"
+          & "$root/dpi/run-windows.ps1" -TestProductionCache -KeepCrops
+      - if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path dpi/results/results.csv) { Get-Content dpi/results/results.csv }
+          if (Test-Path dpi/results/report.json) { Get-Content dpi/results/report.json }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dpi-matrix-raw-and-table
+          path: dpi/results
+  layer:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          $root=$env:GITHUB_WORKSPACE
+          Expand-Archive "$root/qa-v03/v6/layer-window-qa.zip" "$root/layer"
+          & "$root/layer/run.ps1"
+      - shell: pwsh
+        if: always()
+        run: |
+          $root=$env:GITHUB_WORKSPACE
+          & "$root/layer/run-desktop.ps1"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: layer-window-exact-capture
+          path: |
+            layer/*.bin
+            layer/*report.json
+  cache:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          $root=$env:GITHUB_WORKSPACE
+          New-Item -Force -ItemType Directory "$root/cache-results" | Out-Null
+          & "$root/qa-v03/v6/cache_qa.exe" "$root/cache-results"
+          if ($LASTEXITCODE -ne 0) { throw "cache QA failed $LASTEXITCODE" }
+      - if: always()
+        shell: pwsh
+        run: |
+          Get-ChildItem "$env:GITHUB_WORKSPACE/cache-results" -File -Recurse | Where-Object {$_.Extension -in '.json','.csv','.txt'} | ForEach-Object { Write-Output $_.FullName; Get-Content $_.FullName }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cache-results
+          path: |
+            cache-results/**/*.csv
+            cache-results/**/*.json
+            cache-results/**/*.txt
+  perf:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          $root=$env:GITHUB_WORKSPACE
+          Invoke-WebRequest 'https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.1.0/CatCursor-Rust-v0.1.0-Windows-x64.zip' -OutFile "$root/v01.zip"
+          if ((Get-FileHash "$root/v01.zip").Hash.ToLower() -ne 'ed887c388b596decabad9d75682625db4695c03fd96731f10da81ea68ddb22b5') {throw 'v0.1 artifact hash mismatch'}
+          Expand-Archive "$root/v01.zip" "$root/v01"
+          $old=Get-ChildItem "$root/v01" -Filter CatCursorRust.exe -Recurse | Select-Object -First 1
+          if (!$old -or (Get-FileHash $old.FullName).Hash.ToLower() -ne 'b1a1c3e9ba3d8fff3c350a36fd745ea8fbb8394e818ca9747c3c4fe47d36715e') {throw 'v0.1 executable hash mismatch'}
+          & "$root/qa-v03/v6/run-perf.ps1" -OldExe $old.FullName -NewExe "$root/qa-v03/v6/CatCursorRust.exe"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: same-host-performance
+          path: |
+            qa-v03/v6/perf-results/**/*.csv
+            qa-v03/v6/perf-results/**/*.json
+            qa-v03/v6/perf-results/**/benchmark*.txt
