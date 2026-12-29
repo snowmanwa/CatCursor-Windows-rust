@@ -1,0 +1,1 @@
+GUI smoke test was not executed. Both isolated virtual display startup attempts failed to establish the local X11 socket. Actual Windows UI and performance remain unverified.

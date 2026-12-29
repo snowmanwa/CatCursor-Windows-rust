@@ -1,0 +1,44 @@
+name: Publish CatCursor Rust preview
+on:
+  push:
+    branches: [main]
+    paths:
+      - releases/v0.1.0/CatCursor-Rust-v0.1.0-Windows-x64.zip
+      - .github/workflows/publish-preview.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+concurrency:
+  group: catcursor-rust-v0.1.0
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify frozen portable build
+        shell: bash
+        run: |
+          cd releases/v0.1.0
+          echo "ed887c388b596decabad9d75682625db4695c03fd96731f10da81ea68ddb22b5  CatCursor-Rust-v0.1.0-Windows-x64.zip" | sha256sum -c -
+          unzip -p CatCursor-Rust-v0.1.0-Windows-x64.zip CatCursorRust.exe | sha256sum | grep '^b1a1c3e9ba3d8fff3c350a36fd745ea8fbb8394e818ca9747c3c4fe47d36715e '
+      - name: Publish verified preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if gh release view v0.1.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v0.1.0 already exists; refusing to replace its assets."
+            exit 0
+          fi
+          gh release create v0.1.0 \
+            releases/v0.1.0/CatCursor-Rust-v0.1.0-Windows-x64.zip \
+            releases/v0.1.0/checksums.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "CatCursor Rust v0.1.0 Preview" \
+            --notes-file releases/v0.1.0/RELEASE-NOTES.md

@@ -1,0 +1,2 @@
+ed887c388b596decabad9d75682625db4695c03fd96731f10da81ea68ddb22b5  CatCursor-Rust-v0.1.0-Windows-x64.zip
+b1a1c3e9ba3d8fff3c350a36fd745ea8fbb8394e818ca9747c3c4fe47d36715e  CatCursorRust.exe

@@ -1,7 +1,5 @@
-# Build outputs
-dist/
-*.zip
-Windows/bin/
-Windows/obj/
-Windows/native/node_modules/
-Windows/native/rig/tests/build/
+/target/
+/dist/
+/benchmark.txt
+/benchmark-error.txt
+*.tmp

@@ -1,0 +1,29 @@
+   Compiling catcursor-rust v0.1.0 (<project>)
+warning: method `touchpad_available` is never used
+  --> src/input.rs:70:8
+   |
+68 | impl RawInput{
+   | ------------- method in this implementation
+69 | pub fn new(hwnd:HWND)->Self{Self{hwnd,enabled:false,mouse_registered:false,ptp_registered:false,raw:Vec::new(),devices:HashMap::new()}}
+70 | pub fn touchpad_available(&self)->bool{self.ptp_registered&&self.enabled}
+   |        ^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `preprocess` is never used
+  --> src/settings_ui.rs:74:9
+   |
+62 | impl SettingsDialog {
+   | ------------------- method in this implementation
+...
+74 |  pub fn preprocess(&self,msg:&mut MSG)->bool{self.is_open()&&unsafe{IsDialogMessageW(self.hwnd.0,msg as *mut MSG)!=0}}
+   |         ^^^^^^^^^^
+
+warning: function `IsDialogMessageW` is never used
+  --> src/settings_ui.rs:33:5
+   |
+33 |  fn IsDialogMessageW(hwnd:Raw,msg:*mut MSG)->i32;
+   |     ^^^^^^^^^^^^^^^^
+
+warning: `catcursor-rust` (bin "CatCursorRust") generated 3 warnings
+    Finished `release` profile [optimized] target(s) in 7.22s
