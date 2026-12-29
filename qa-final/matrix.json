@@ -1,0 +1,3062 @@
+[
+  {
+    "name": "black-100-small",
+    "coat": 0,
+    "skin": "black",
+    "dpi": 100,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.275,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "black-100-default",
+    "coat": 0,
+    "skin": "black",
+    "dpi": 100,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.39,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "black-100-large",
+    "coat": 0,
+    "skin": "black",
+    "dpi": 100,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.58,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "black-125-small",
+    "coat": 0,
+    "skin": "black",
+    "dpi": 125,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.34375,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "black-125-default",
+    "coat": 0,
+    "skin": "black",
+    "dpi": 125,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.4875,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "black-125-large",
+    "coat": 0,
+    "skin": "black",
+    "dpi": 125,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.725,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "black-150-small",
+    "coat": 0,
+    "skin": "black",
+    "dpi": 150,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.4125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "black-150-default",
+    "coat": 0,
+    "skin": "black",
+    "dpi": 150,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.585,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "black-150-large",
+    "coat": 0,
+    "skin": "black",
+    "dpi": 150,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.87,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "black-175-small",
+    "coat": 0,
+    "skin": "black",
+    "dpi": 175,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.48125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "black-175-default",
+    "coat": 0,
+    "skin": "black",
+    "dpi": 175,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.6825,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "black-175-large",
+    "coat": 0,
+    "skin": "black",
+    "dpi": 175,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.015,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "black-200-small",
+    "coat": 0,
+    "skin": "black",
+    "dpi": 200,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.55,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "black-200-default",
+    "coat": 0,
+    "skin": "black",
+    "dpi": 200,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.78,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "black-200-large",
+    "coat": 0,
+    "skin": "black",
+    "dpi": 200,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.16,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "orange-100-small",
+    "coat": 1,
+    "skin": "orange",
+    "dpi": 100,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.275,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "orange-100-default",
+    "coat": 1,
+    "skin": "orange",
+    "dpi": 100,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.39,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "orange-100-large",
+    "coat": 1,
+    "skin": "orange",
+    "dpi": 100,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.58,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "orange-125-small",
+    "coat": 1,
+    "skin": "orange",
+    "dpi": 125,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.34375,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "orange-125-default",
+    "coat": 1,
+    "skin": "orange",
+    "dpi": 125,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.4875,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "orange-125-large",
+    "coat": 1,
+    "skin": "orange",
+    "dpi": 125,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.725,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "orange-150-small",
+    "coat": 1,
+    "skin": "orange",
+    "dpi": 150,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.4125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "orange-150-default",
+    "coat": 1,
+    "skin": "orange",
+    "dpi": 150,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.585,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "orange-150-large",
+    "coat": 1,
+    "skin": "orange",
+    "dpi": 150,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.87,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "orange-175-small",
+    "coat": 1,
+    "skin": "orange",
+    "dpi": 175,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.48125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "orange-175-default",
+    "coat": 1,
+    "skin": "orange",
+    "dpi": 175,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.6825,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "orange-175-large",
+    "coat": 1,
+    "skin": "orange",
+    "dpi": 175,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.015,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "orange-200-small",
+    "coat": 1,
+    "skin": "orange",
+    "dpi": 200,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.55,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "orange-200-default",
+    "coat": 1,
+    "skin": "orange",
+    "dpi": 200,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.78,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "orange-200-large",
+    "coat": 1,
+    "skin": "orange",
+    "dpi": 200,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.16,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "calico-100-small",
+    "coat": 2,
+    "skin": "calico",
+    "dpi": 100,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.275,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "calico-100-default",
+    "coat": 2,
+    "skin": "calico",
+    "dpi": 100,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.39,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "calico-100-large",
+    "coat": 2,
+    "skin": "calico",
+    "dpi": 100,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.58,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "calico-125-small",
+    "coat": 2,
+    "skin": "calico",
+    "dpi": 125,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.34375,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "calico-125-default",
+    "coat": 2,
+    "skin": "calico",
+    "dpi": 125,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.4875,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "calico-125-large",
+    "coat": 2,
+    "skin": "calico",
+    "dpi": 125,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.725,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "calico-150-small",
+    "coat": 2,
+    "skin": "calico",
+    "dpi": 150,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.4125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "calico-150-default",
+    "coat": 2,
+    "skin": "calico",
+    "dpi": 150,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.585,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "calico-150-large",
+    "coat": 2,
+    "skin": "calico",
+    "dpi": 150,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.87,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "calico-175-small",
+    "coat": 2,
+    "skin": "calico",
+    "dpi": 175,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.48125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "calico-175-default",
+    "coat": 2,
+    "skin": "calico",
+    "dpi": 175,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.6825,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "calico-175-large",
+    "coat": 2,
+    "skin": "calico",
+    "dpi": 175,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.015,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "calico-200-small",
+    "coat": 2,
+    "skin": "calico",
+    "dpi": 200,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.55,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "calico-200-default",
+    "coat": 2,
+    "skin": "calico",
+    "dpi": 200,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.78,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "calico-200-large",
+    "coat": 2,
+    "skin": "calico",
+    "dpi": 200,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.16,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "golden-100-small",
+    "coat": 3,
+    "skin": "golden",
+    "dpi": 100,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.275,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "golden-100-default",
+    "coat": 3,
+    "skin": "golden",
+    "dpi": 100,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.39,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "golden-100-large",
+    "coat": 3,
+    "skin": "golden",
+    "dpi": 100,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.58,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "golden-125-small",
+    "coat": 3,
+    "skin": "golden",
+    "dpi": 125,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.34375,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "golden-125-default",
+    "coat": 3,
+    "skin": "golden",
+    "dpi": 125,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.4875,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "golden-125-large",
+    "coat": 3,
+    "skin": "golden",
+    "dpi": 125,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.725,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "golden-150-small",
+    "coat": 3,
+    "skin": "golden",
+    "dpi": 150,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.4125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "golden-150-default",
+    "coat": 3,
+    "skin": "golden",
+    "dpi": 150,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.585,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "golden-150-large",
+    "coat": 3,
+    "skin": "golden",
+    "dpi": 150,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.87,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "golden-175-small",
+    "coat": 3,
+    "skin": "golden",
+    "dpi": 175,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.48125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "golden-175-default",
+    "coat": 3,
+    "skin": "golden",
+    "dpi": 175,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.6825,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "golden-175-large",
+    "coat": 3,
+    "skin": "golden",
+    "dpi": 175,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.015,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "golden-200-small",
+    "coat": 3,
+    "skin": "golden",
+    "dpi": 200,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.55,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "golden-200-default",
+    "coat": 3,
+    "skin": "golden",
+    "dpi": 200,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.78,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "golden-200-large",
+    "coat": 3,
+    "skin": "golden",
+    "dpi": 200,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.16,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "panda-100-small",
+    "coat": 4,
+    "skin": "panda",
+    "dpi": 100,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.275,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "panda-100-default",
+    "coat": 4,
+    "skin": "panda",
+    "dpi": 100,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.39,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "panda-100-large",
+    "coat": 4,
+    "skin": "panda",
+    "dpi": 100,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.58,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "panda-125-small",
+    "coat": 4,
+    "skin": "panda",
+    "dpi": 125,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.34375,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "panda-125-default",
+    "coat": 4,
+    "skin": "panda",
+    "dpi": 125,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.4875,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "panda-125-large",
+    "coat": 4,
+    "skin": "panda",
+    "dpi": 125,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.725,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "panda-150-small",
+    "coat": 4,
+    "skin": "panda",
+    "dpi": 150,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.4125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "panda-150-default",
+    "coat": 4,
+    "skin": "panda",
+    "dpi": 150,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.585,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "panda-150-large",
+    "coat": 4,
+    "skin": "panda",
+    "dpi": 150,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.87,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "panda-175-small",
+    "coat": 4,
+    "skin": "panda",
+    "dpi": 175,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.48125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "panda-175-default",
+    "coat": 4,
+    "skin": "panda",
+    "dpi": 175,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.6825,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "panda-175-large",
+    "coat": 4,
+    "skin": "panda",
+    "dpi": 175,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.015,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "panda-200-small",
+    "coat": 4,
+    "skin": "panda",
+    "dpi": 200,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.55,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "panda-200-default",
+    "coat": 4,
+    "skin": "panda",
+    "dpi": 200,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.78,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "panda-200-large",
+    "coat": 4,
+    "skin": "panda",
+    "dpi": 200,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.16,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "maodie-100-small",
+    "coat": 5,
+    "skin": "maodie",
+    "dpi": 100,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.275,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "maodie-100-default",
+    "coat": 5,
+    "skin": "maodie",
+    "dpi": 100,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.39,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "maodie-100-large",
+    "coat": 5,
+    "skin": "maodie",
+    "dpi": 100,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.58,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "maodie-125-small",
+    "coat": 5,
+    "skin": "maodie",
+    "dpi": 125,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.34375,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "maodie-125-default",
+    "coat": 5,
+    "skin": "maodie",
+    "dpi": 125,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.4875,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "maodie-125-large",
+    "coat": 5,
+    "skin": "maodie",
+    "dpi": 125,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.725,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "maodie-150-small",
+    "coat": 5,
+    "skin": "maodie",
+    "dpi": 150,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.4125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "maodie-150-default",
+    "coat": 5,
+    "skin": "maodie",
+    "dpi": 150,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.585,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "maodie-150-large",
+    "coat": 5,
+    "skin": "maodie",
+    "dpi": 150,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.87,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "maodie-175-small",
+    "coat": 5,
+    "skin": "maodie",
+    "dpi": 175,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.48125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "maodie-175-default",
+    "coat": 5,
+    "skin": "maodie",
+    "dpi": 175,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.6825,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "maodie-175-large",
+    "coat": 5,
+    "skin": "maodie",
+    "dpi": 175,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.015,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "maodie-200-small",
+    "coat": 5,
+    "skin": "maodie",
+    "dpi": 200,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.55,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "maodie-200-default",
+    "coat": 5,
+    "skin": "maodie",
+    "dpi": 200,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.78,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "maodie-200-large",
+    "coat": 5,
+    "skin": "maodie",
+    "dpi": 200,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.16,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dog-100-small",
+    "coat": 6,
+    "skin": "dog",
+    "dpi": 100,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.275,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dog-100-default",
+    "coat": 6,
+    "skin": "dog",
+    "dpi": 100,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.39,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dog-100-large",
+    "coat": 6,
+    "skin": "dog",
+    "dpi": 100,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.58,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dog-125-small",
+    "coat": 6,
+    "skin": "dog",
+    "dpi": 125,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.34375,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dog-125-default",
+    "coat": 6,
+    "skin": "dog",
+    "dpi": 125,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.4875,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dog-125-large",
+    "coat": 6,
+    "skin": "dog",
+    "dpi": 125,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.725,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dog-150-small",
+    "coat": 6,
+    "skin": "dog",
+    "dpi": 150,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.4125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dog-150-default",
+    "coat": 6,
+    "skin": "dog",
+    "dpi": 150,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.585,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dog-150-large",
+    "coat": 6,
+    "skin": "dog",
+    "dpi": 150,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.87,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dog-175-small",
+    "coat": 6,
+    "skin": "dog",
+    "dpi": 175,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.48125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dog-175-default",
+    "coat": 6,
+    "skin": "dog",
+    "dpi": 175,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.6825,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dog-175-large",
+    "coat": 6,
+    "skin": "dog",
+    "dpi": 175,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.015,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dog-200-small",
+    "coat": 6,
+    "skin": "dog",
+    "dpi": 200,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.55,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dog-200-default",
+    "coat": 6,
+    "skin": "dog",
+    "dpi": 200,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.78,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dog-200-large",
+    "coat": 6,
+    "skin": "dog",
+    "dpi": 200,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.16,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "pug-100-small",
+    "coat": 7,
+    "skin": "pug",
+    "dpi": 100,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.275,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "pug-100-default",
+    "coat": 7,
+    "skin": "pug",
+    "dpi": 100,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.39,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "pug-100-large",
+    "coat": 7,
+    "skin": "pug",
+    "dpi": 100,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.58,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "pug-125-small",
+    "coat": 7,
+    "skin": "pug",
+    "dpi": 125,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.34375,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "pug-125-default",
+    "coat": 7,
+    "skin": "pug",
+    "dpi": 125,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.4875,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "pug-125-large",
+    "coat": 7,
+    "skin": "pug",
+    "dpi": 125,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.725,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "pug-150-small",
+    "coat": 7,
+    "skin": "pug",
+    "dpi": 150,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.4125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "pug-150-default",
+    "coat": 7,
+    "skin": "pug",
+    "dpi": 150,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.585,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "pug-150-large",
+    "coat": 7,
+    "skin": "pug",
+    "dpi": 150,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.87,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "pug-175-small",
+    "coat": 7,
+    "skin": "pug",
+    "dpi": 175,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.48125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "pug-175-default",
+    "coat": 7,
+    "skin": "pug",
+    "dpi": 175,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.6825,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "pug-175-large",
+    "coat": 7,
+    "skin": "pug",
+    "dpi": 175,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.015,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "pug-200-small",
+    "coat": 7,
+    "skin": "pug",
+    "dpi": 200,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.55,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "pug-200-default",
+    "coat": 7,
+    "skin": "pug",
+    "dpi": 200,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.78,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "pug-200-large",
+    "coat": 7,
+    "skin": "pug",
+    "dpi": 200,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.16,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dachshund-100-small",
+    "coat": 8,
+    "skin": "dachshund",
+    "dpi": 100,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.275,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dachshund-100-default",
+    "coat": 8,
+    "skin": "dachshund",
+    "dpi": 100,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.39,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dachshund-100-large",
+    "coat": 8,
+    "skin": "dachshund",
+    "dpi": 100,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.58,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dachshund-125-small",
+    "coat": 8,
+    "skin": "dachshund",
+    "dpi": 125,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.34375,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dachshund-125-default",
+    "coat": 8,
+    "skin": "dachshund",
+    "dpi": 125,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.4875,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dachshund-125-large",
+    "coat": 8,
+    "skin": "dachshund",
+    "dpi": 125,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.725,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dachshund-150-small",
+    "coat": 8,
+    "skin": "dachshund",
+    "dpi": 150,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.4125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dachshund-150-default",
+    "coat": 8,
+    "skin": "dachshund",
+    "dpi": 150,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.585,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dachshund-150-large",
+    "coat": 8,
+    "skin": "dachshund",
+    "dpi": 150,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.87,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dachshund-175-small",
+    "coat": 8,
+    "skin": "dachshund",
+    "dpi": 175,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.48125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dachshund-175-default",
+    "coat": 8,
+    "skin": "dachshund",
+    "dpi": 175,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.6825,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dachshund-175-large",
+    "coat": 8,
+    "skin": "dachshund",
+    "dpi": 175,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.015,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dachshund-200-small",
+    "coat": 8,
+    "skin": "dachshund",
+    "dpi": 200,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.55,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dachshund-200-default",
+    "coat": 8,
+    "skin": "dachshund",
+    "dpi": 200,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.78,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "dachshund-200-large",
+    "coat": 8,
+    "skin": "dachshund",
+    "dpi": 200,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.16,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "retriever-100-small",
+    "coat": 9,
+    "skin": "retriever",
+    "dpi": 100,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.275,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "retriever-100-default",
+    "coat": 9,
+    "skin": "retriever",
+    "dpi": 100,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.39,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "retriever-100-large",
+    "coat": 9,
+    "skin": "retriever",
+    "dpi": 100,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.58,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "retriever-125-small",
+    "coat": 9,
+    "skin": "retriever",
+    "dpi": 125,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.34375,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "retriever-125-default",
+    "coat": 9,
+    "skin": "retriever",
+    "dpi": 125,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.4875,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "retriever-125-large",
+    "coat": 9,
+    "skin": "retriever",
+    "dpi": 125,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.725,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "retriever-150-small",
+    "coat": 9,
+    "skin": "retriever",
+    "dpi": 150,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.4125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "retriever-150-default",
+    "coat": 9,
+    "skin": "retriever",
+    "dpi": 150,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.585,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "retriever-150-large",
+    "coat": 9,
+    "skin": "retriever",
+    "dpi": 150,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.87,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "retriever-175-small",
+    "coat": 9,
+    "skin": "retriever",
+    "dpi": 175,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.48125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "retriever-175-default",
+    "coat": 9,
+    "skin": "retriever",
+    "dpi": 175,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.6825,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "retriever-175-large",
+    "coat": 9,
+    "skin": "retriever",
+    "dpi": 175,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.015,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "retriever-200-small",
+    "coat": 9,
+    "skin": "retriever",
+    "dpi": 200,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.55,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "retriever-200-default",
+    "coat": 9,
+    "skin": "retriever",
+    "dpi": 200,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.78,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "retriever-200-large",
+    "coat": 9,
+    "skin": "retriever",
+    "dpi": 200,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.16,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "hamster-100-small",
+    "coat": 10,
+    "skin": "hamster",
+    "dpi": 100,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.275,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "hamster-100-default",
+    "coat": 10,
+    "skin": "hamster",
+    "dpi": 100,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.39,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "hamster-100-large",
+    "coat": 10,
+    "skin": "hamster",
+    "dpi": 100,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.58,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "hamster-125-small",
+    "coat": 10,
+    "skin": "hamster",
+    "dpi": 125,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.34375,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "hamster-125-default",
+    "coat": 10,
+    "skin": "hamster",
+    "dpi": 125,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.4875,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "hamster-125-large",
+    "coat": 10,
+    "skin": "hamster",
+    "dpi": 125,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.725,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "hamster-150-small",
+    "coat": 10,
+    "skin": "hamster",
+    "dpi": 150,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.4125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "hamster-150-default",
+    "coat": 10,
+    "skin": "hamster",
+    "dpi": 150,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.585,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "hamster-150-large",
+    "coat": 10,
+    "skin": "hamster",
+    "dpi": 150,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.87,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "hamster-175-small",
+    "coat": 10,
+    "skin": "hamster",
+    "dpi": 175,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.48125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "hamster-175-default",
+    "coat": 10,
+    "skin": "hamster",
+    "dpi": 175,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.6825,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "hamster-175-large",
+    "coat": 10,
+    "skin": "hamster",
+    "dpi": 175,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.015,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "hamster-200-small",
+    "coat": 10,
+    "skin": "hamster",
+    "dpi": 200,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.55,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "hamster-200-default",
+    "coat": 10,
+    "skin": "hamster",
+    "dpi": 200,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.78,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "hamster-200-large",
+    "coat": 10,
+    "skin": "hamster",
+    "dpi": 200,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.16,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "rabbit-100-small",
+    "coat": 11,
+    "skin": "rabbit",
+    "dpi": 100,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.275,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "rabbit-100-default",
+    "coat": 11,
+    "skin": "rabbit",
+    "dpi": 100,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.39,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "rabbit-100-large",
+    "coat": 11,
+    "skin": "rabbit",
+    "dpi": 100,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.58,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "rabbit-125-small",
+    "coat": 11,
+    "skin": "rabbit",
+    "dpi": 125,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.34375,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "rabbit-125-default",
+    "coat": 11,
+    "skin": "rabbit",
+    "dpi": 125,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.4875,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "rabbit-125-large",
+    "coat": 11,
+    "skin": "rabbit",
+    "dpi": 125,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.725,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "rabbit-150-small",
+    "coat": 11,
+    "skin": "rabbit",
+    "dpi": 150,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.4125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "rabbit-150-default",
+    "coat": 11,
+    "skin": "rabbit",
+    "dpi": 150,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.585,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "rabbit-150-large",
+    "coat": 11,
+    "skin": "rabbit",
+    "dpi": 150,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 0.87,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "rabbit-175-small",
+    "coat": 11,
+    "skin": "rabbit",
+    "dpi": 175,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.48125,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "rabbit-175-default",
+    "coat": 11,
+    "skin": "rabbit",
+    "dpi": 175,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.6825,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "rabbit-175-large",
+    "coat": 11,
+    "skin": "rabbit",
+    "dpi": 175,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.015,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "rabbit-200-small",
+    "coat": 11,
+    "skin": "rabbit",
+    "dpi": 200,
+    "sizeLabel": "small",
+    "size": 55,
+    "scale": 0.55,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "rabbit-200-default",
+    "coat": 11,
+    "skin": "rabbit",
+    "dpi": 200,
+    "sizeLabel": "default",
+    "size": 78,
+    "scale": 0.78,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  },
+  {
+    "name": "rabbit-200-large",
+    "coat": 11,
+    "skin": "rabbit",
+    "dpi": 200,
+    "sizeLabel": "large",
+    "size": 116,
+    "scale": 1.16,
+    "kind": 3,
+    "dir": 0,
+    "frame": 4,
+    "opacity": [
+      10,
+      55,
+      100
+    ]
+  }
+]
