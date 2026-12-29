@@ -16,7 +16,7 @@ pub fn encode_apply(s:&Settings)->isize{
 pub fn decode_apply(raw:isize)->Option<Settings>{
  let v=u32::try_from(raw).ok()?;if v&!0x7fffff!=0{return None}
  let coat=(v&15)as u8;let size=match(v>>4)&3{0=>55,1=>78,2=>116,_=>return None};let opacity=((v>>6)&127)as u8;let ptr=((v>>13)&3)as i32;let rate=((v>>20)&3)as i32;if coat>=12||!(10..=100).contains(&opacity)||ptr>2||rate>2{return None}
- let mut s=Settings::default();s.coat=coat;s.size=size;s.opacity=opacity;s.pointer=PointerMode::from_index(ptr);s.rate=RateMode::from_index(rate);let bit=|n|v&(1u32<<n)!=0;
+ let mut s=Settings::default();s.coat=coat;s.size=size;s.opacity=opacity;s.pointer=PointerMode::from_index(ptr);s.rate=RateMode::from_index(rate);let bit=|n:u32| (v&(1u32<<n))!=0u32;
  s.shapes=bit(15);s.sounds=bit(16);s.baked=bit(17);s.updates=bit(18);s.english=bit(19);s.auto_quiet=bit(22);Some(s)
 }
 const MAIN:&str="CatCursorRust.ModernSettings.v4";const PANEL:&str="CatCursorRust.ModernSettings.Panel.v4";
@@ -123,7 +123,7 @@ impl State{
  unsafe fn sync(&mut self){
   for(id,c)in &self.controls{if *id!=LANGUAGE_ID&&*id!=OPACITY_ID{let l=self.label(*id);SetWindowTextW(*c,wide(&l).as_ptr());}}
   SendMessageW(self.child(LANGUAGE_ID),0x14e,self.draft.english as usize,0);SendMessageW(self.child(OPACITY_ID),0x405,1,self.draft.opacity as isize);
-  EnableWindow(self.child(SHAPES_ID),(self.draft.pointer==PointerMode::Laser)as i32);EnableWindow(self.child(PREVIEW_ID),(!self.quiet&&!self.paused&&self.draft.sounds)as i32);EnableWindow(self.child(APPLY_ID),self.dirty()as i32);
+  EnableWindow(self.child(SHAPES_ID),(self.draft.pointer==PointerMode::Laser)as i32);EnableWindow(self.child(PREVIEW_ID),(!self.quiet&&!self.paused&&self.applied.sounds&&self.draft.sounds)as i32);EnableWindow(self.child(APPLY_ID),self.dirty()as i32);
   SetWindowTextW(self.main,wide(&format!("{} · v{}",self.tr("CatCursor 设置","CatCursor Settings"),env!("CARGO_PKG_VERSION"))).as_ptr());self.repaint();
  }
  unsafe fn repaint(&self){if !self.main.is_null(){InvalidateRect(self.main,null(),0);}if !self.panel.is_null(){InvalidateRect(self.panel,null(),0);}for (_,h)in &self.controls{InvalidateRect(*h,null(),0);}}
@@ -157,7 +157,7 @@ impl State{
   SHAPES_ID if self.draft.pointer==PointerMode::Laser=>self.draft.shapes=!self.draft.shapes,SOUNDS_ID=>self.draft.sounds=!self.draft.sounds,BAKED_ID=>self.draft.baked=!self.draft.baked,QUIET_ID=>self.draft.auto_quiet=!self.draft.auto_quiet,STARTUP_ID=>self.startup_draft=!self.startup_draft,UPDATES_ID=>self.draft.updates=!self.draft.updates,
   RESET_ID=>{self.draft=Settings::default();self.startup_draft=false;},
   APPLY_ID=>{if self.draft!=self.applied{let _=self.post(APPLY_MODERN,encode_apply(&self.draft));}if self.startup!=self.startup_draft{let _=self.post(8,self.startup_draft as isize);}},
-  PREVIEW_ID if !self.quiet&&!self.paused&&self.draft.sounds=>{let _=self.post(PREVIEW_SOUND,self.draft.coat as isize);},
+  PREVIEW_ID if !self.quiet&&!self.paused&&self.applied.sounds&&self.draft.sounds=>{let _=self.post(PREVIEW_SOUND,self.draft.coat as isize);},
   PAUSE_ID=>{let _=self.post(11,0);},_=>{}}
   self.sync();
  }
