@@ -62,6 +62,21 @@ jobs:
           git -C "$root/upstream-reference" checkout -q --detach FETCH_HEAD
           if ((git -C "$root/upstream-reference" rev-parse HEAD).Trim() -ne '7b6ddb85e858127a4d8c4ff6a757fbfb3f559a1d'){throw 'Wrong upstream reference'}
           & "$root/qa/v04/run-v04.ps1" -Candidate $root -OutDir "$root/v04-results" -PinnedUpstream "$root/upstream-reference" -RunDpi -RunFullCache -RunBenchmark
+      - name: Optional silent native XAudio2 output-device smoke (not audible certification)
+        if: success()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $root=$env:GITHUB_WORKSPACE
+          $env:CATCURSOR_NATIVE_AUDIO_TEST='1'
+          $env:RUSTFLAGS='-C target-feature=+crt-static'
+          $env:CARGO_TARGET_DIR="$root/v04-results/stage/target"
+          $env:LOCALAPPDATA="$root/v04-results/isolated-appdata"
+          Push-Location "$root/v04-results/stage"
+          try {
+            cargo test --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust native_audio_probe -- --nocapture 2>&1 | Tee-Object "$root/v04-results/native-audio-device-smoke.log"
+            if($LASTEXITCODE -ne 0){throw 'Optional real endpoint unavailable or failed; not an audible result'}
+          } finally {Pop-Location}
       - name: Complete QA logs
         if: always()
         shell: pwsh

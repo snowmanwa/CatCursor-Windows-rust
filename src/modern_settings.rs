@@ -34,6 +34,9 @@ impl Rect{fn new(x:i32,y:i32,w:i32,h:i32)->Self{Self{l:x,t:y,r:x+w.max(0),b:y+h.
 #[repr(C)]struct PaintStruct{dc:H,erase:i32,rect:Rect,restore:i32,inc_update:i32,reserved:[u8;32]}
 #[repr(C)]struct WndClass{style:u32,proc:Option<unsafe extern "system" fn(H,u32,usize,isize)->isize>,cls_extra:i32,wnd_extra:i32,instance:H,icon:H,cursor:H,background:H,menu:*const u16,class:*const u16}
 #[repr(C)]struct DrawItem{ctl_type:u32,id:u32,item_id:u32,action:u32,state:u32,hwnd:H,dc:H,rect:Rect,data:usize}
+#[repr(C)]struct NmHeader{from:H,id:usize,code:u32}
+#[repr(C)]struct NmCustomDraw{header:NmHeader,stage:u32,dc:H,rect:Rect,item:usize,state:u32,param:isize}
+#[repr(C)]struct ComboInfo{size:u32,item_rect:Rect,button_rect:Rect,button_state:u32,combo:H,item:H,list:H}
 #[repr(C)]struct ScrollInfo{size:u32,mask:u32,min:i32,max:i32,page:u32,pos:i32,track:i32}
 #[repr(C)]struct MonitorInfo{size:u32,monitor:Rect,work:Rect,flags:u32}
 #[repr(C)]struct BitmapHeader{size:u32,width:i32,height:i32,planes:u16,bpp:u16,compression:u32,image_size:u32,xppm:i32,yppm:i32,used:u32,important:u32}
@@ -43,7 +46,7 @@ impl Rect{fn new(x:i32,y:i32,w:i32,h:i32)->Self{Self{l:x,t:y,r:x+w.max(0),b:y+h.
 #[link(name="user32")]extern "system"{
  fn RegisterClassW(c:*const WndClass)->u16;fn CreateWindowExW(ex:u32,c:*const u16,title:*const u16,style:u32,x:i32,y:i32,w:i32,h:i32,parent:H,menu:H,i:H,p:H)->H;
  fn DefWindowProcW(w:H,m:u32,a:usize,b:isize)->isize;fn DestroyWindow(w:H)->i32;fn IsWindow(w:H)->i32;fn GetWindowLongPtrW(w:H,index:i32)->isize;fn SetWindowLongPtrW(w:H,index:i32,value:isize)->isize;
- fn GetClientRect(w:H,r:*mut Rect)->i32;fn GetDpiForWindow(w:H)->u32;fn MoveWindow(w:H,x:i32,y:i32,cx:i32,cy:i32,repaint:i32)->i32;fn SetWindowPos(w:H,after:H,x:i32,y:i32,cx:i32,cy:i32,flags:u32)->i32;
+ fn GetFocus()->H;fn GetComboBoxInfo(w:H,info:*mut ComboInfo)->i32;fn GetClientRect(w:H,r:*mut Rect)->i32;fn GetDpiForWindow(w:H)->u32;fn MoveWindow(w:H,x:i32,y:i32,cx:i32,cy:i32,repaint:i32)->i32;fn SetWindowPos(w:H,after:H,x:i32,y:i32,cx:i32,cy:i32,flags:u32)->i32;
  fn ShowWindow(w:H,cmd:i32)->i32;fn SetForegroundWindow(w:H)->i32;fn EnableWindow(w:H,on:i32)->i32;fn SetWindowTextW(w:H,t:*const u16)->i32;fn SendMessageW(w:H,m:u32,a:usize,b:isize)->isize;fn PostMessageW(w:H,m:u32,a:usize,b:isize)->i32;
  fn InvalidateRect(w:H,r:*const Rect,erase:i32)->i32;fn BeginPaint(w:H,p:*mut PaintStruct)->H;fn EndPaint(w:H,p:*const PaintStruct)->i32;fn FillRect(dc:H,r:*const Rect,b:H)->i32;fn DrawTextW(dc:H,s:*const u16,n:i32,r:*mut Rect,flags:u32)->i32;
  fn LoadCursorW(i:H,name:*const u16)->H;fn IsDialogMessageW(w:H,m:*mut MSG)->i32;fn SetScrollInfo(w:H,bar:i32,s:*const ScrollInfo,redraw:i32)->i32;fn GetScrollInfo(w:H,bar:i32,s:*mut ScrollInfo)->i32;
@@ -51,14 +54,19 @@ impl Rect{fn new(x:i32,y:i32,w:i32,h:i32)->Self{Self{l:x,t:y,r:x+w.max(0),b:y+h.
 }
 #[link(name="gdi32")]extern "system"{
  fn CreateSolidBrush(c:u32)->H;fn CreatePen(style:i32,width:i32,color:u32)->H;fn SelectObject(dc:H,o:H)->H;fn DeleteObject(o:H)->i32;fn RoundRect(dc:H,l:i32,t:i32,r:i32,b:i32,w:i32,h:i32)->i32;
- fn Ellipse(dc:H,l:i32,t:i32,r:i32,b:i32)->i32;fn SetBkMode(dc:H,m:i32)->i32;fn SetTextColor(dc:H,color:u32)->u32;fn CreateFontW(height:i32,width:i32,esc:i32,orient:i32,weight:i32,italic:u32,underline:u32,strike:u32,charset:u32,out:u32,clip:u32,quality:u32,pitch:u32,face:*const u16)->H;
+ fn Ellipse(dc:H,l:i32,t:i32,r:i32,b:i32)->i32;fn SetBkMode(dc:H,m:i32)->i32;fn SetBkColor(dc:H,color:u32)->u32;fn SetTextColor(dc:H,color:u32)->u32;fn CreateFontW(height:i32,width:i32,esc:i32,orient:i32,weight:i32,italic:u32,underline:u32,strike:u32,charset:u32,out:u32,clip:u32,quality:u32,pitch:u32,face:*const u16)->H;
  fn CreateCompatibleDC(dc:H)->H;fn DeleteDC(dc:H)->i32;fn CreateDIBSection(dc:H,bi:*const BitmapInfo,usage:u32,bits:*mut H,section:H,offset:u32)->H;
 }
 #[link(name="msimg32")]extern "system"{fn AlphaBlend(dst:H,x:i32,y:i32,w:i32,h:i32,src:H,sx:i32,sy:i32,sw:i32,sh:i32,b:Blend)->i32;}
 #[link(name="comctl32")]extern "system"{fn InitCommonControlsEx(c:*const Icc)->i32;}
 #[link(name="advapi32")]extern "system"{fn RegGetValueW(key:H,sub:*const u16,name:*const u16,flags:u32,typ:*mut u32,data:H,bytes:*mut u32)->i32;}
+// Public UxTheme API, with normal OS theme fallback if a dark class is unavailable.
+#[link(name="uxtheme")]extern "system"{fn SetWindowTheme(w:H,subapp:*const u16,subids:*const u16)->i32;}
 #[link(name="dwmapi")]extern "system"{fn DwmSetWindowAttribute(w:H,a:u32,b:*const c_void,n:u32)->i32;}
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(Some(0)).collect()}
+unsafe fn control_theme(w:H,dark:bool,class:&str){
+ if w.is_null(){return}if dark{if SetWindowTheme(w,wide(class).as_ptr(),null())<0{let _=SetWindowTheme(w,null(),null());}}else{let _=SetWindowTheme(w,null(),null());}
+}
 fn rgb(r:u8,g:u8,b:u8)->u32{u32::from(r)|(u32::from(g)<<8)|(u32::from(b)<<16)}
 fn light_system()->bool{unsafe{let mut v=1u32;let mut n=4u32;let key=0x80000001u32 as i32 as isize as H;let r=RegGetValueW(key,wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize").as_ptr(),wide("AppsUseLightTheme").as_ptr(),0x10,null_mut(),(&mut v as *mut u32).cast(),&mut n);r!=0||v!=0}}
 #[derive(Clone,Copy)]struct Palette{base:u32,base2:u32,surface:u32,card:u32,border:u32,text:u32,muted:u32,accent:u32,selected:u32,pill:u32,pill_text:u32,disabled:u32}
@@ -93,7 +101,9 @@ impl State{
  }
  unsafe fn fonts(&mut self){let newfont=|height:i32,weight:i32|CreateFontW(-self.px(height),0,0,0,weight,0,0,0,1,0,0,5,0,wide("Microsoft YaHei UI").as_ptr());
   let new=[newfont(13,400),newfont(11,400),newfont(13,600),newfont(18,600)];let old=[self.font,self.small,self.bold,self.large];self.font=new[0];self.small=new[1];self.bold=new[2];self.large=new[3];
-  for (_,h)in &self.controls{SendMessageW(*h,0x30,self.font as usize,1);}for f in old{if !f.is_null(){DeleteObject(f);}}
+  for (_,h)in &self.controls{SendMessageW(*h,0x30,self.font as usize,1);}
+  let lang=self.child(LANGUAGE_ID);if !lang.is_null(){SendMessageW(lang,0x153,0,self.px(23)as isize);SendMessageW(lang,0x153,usize::MAX,self.px(23)as isize);}
+  for f in old{if !f.is_null(){DeleteObject(f);}}
  }
  unsafe fn paint_pet(&self,dc:H,i:usize,r:Rect){if i>=self.images.len()||self.image_dc.is_null()||r.w()<=0||r.h()<=0{return}let n=r.w().min(r.h());let x=r.l+(r.w()-n)/2;let y=r.t+(r.h()-n)/2;let old=SelectObject(self.image_dc,self.images[i]);if !old.is_null()&&old as isize!=-1{AlphaBlend(dc,x,y,n,n,self.image_dc,0,0,160,160,Blend{op:0,flags:0,alpha:255,format:1});SelectObject(self.image_dc,old);}}
  unsafe fn make(&mut self,parent:H,id:i32,class:&str,text:&str,style:u32)->io::Result<()>{
@@ -108,7 +118,9 @@ impl State{
   self.make(self.panel,OPACITY_ID,"msctls_trackbar32","",WS_TABSTOP|0x10)?;
   for id in TOGGLES{self.make(self.panel,id,"BUTTON","",WS_TABSTOP|0xb)?;}
   for id in [PREVIEW_ID,PAUSE_ID,RESET_ID,APPLY_ID]{self.make(self.main,id,"BUTTON","",WS_TABSTOP|0xb)?;}
-  self.make(self.main,LANGUAGE_ID,"COMBOBOX","",WS_TABSTOP|3|WS_VSCROLL)?;
+  // Keep the actual native combo and string list; own only its item paint,
+  // so dark text/selection remains readable even when UxTheme lacks dark combo chrome.
+  self.make(self.main,LANGUAGE_ID,"COMBOBOX","",WS_TABSTOP|3|0x10|0x200|WS_VSCROLL)?;
   let bar=self.child(OPACITY_ID);SendMessageW(bar,0x406,1,(100<<16)|10);SendMessageW(bar,0x404,0,10);
   let lang=self.child(LANGUAGE_ID);for t in ["简体中文","English"]{SendMessageW(lang,0x143,0,wide(t).as_ptr()as isize);}
   self.image_init()?;self.dpi=GetDpiForWindow(self.main).max(96);self.fonts();self.theme(true);self.sync();self.layout();SetTimer(self.main,2,1000,null_mut());Ok(())
@@ -129,7 +141,13 @@ impl State{
  unsafe fn repaint(&self){if !self.main.is_null(){InvalidateRect(self.main,null(),0);}if !self.panel.is_null(){InvalidateRect(self.panel,null(),0);}for (_,h)in &self.controls{InvalidateRect(*h,null(),0);}}
  unsafe fn theme(&mut self,force:bool){let dark=self.theme_override.unwrap_or_else(||!light_system());if !force&&dark==self.dark{return}
   self.dark=dark;self.pal=Palette::get(dark);let b=CreateSolidBrush(self.pal.surface);if !b.is_null(){let old=self.panel_brush;self.panel_brush=b;if !old.is_null(){DeleteObject(old);}}
-  let d=dark as i32;let p=(&d as *const i32).cast();if DwmSetWindowAttribute(self.main,20,p,4)<0{DwmSetWindowAttribute(self.main,19,p,4);}let backdrop=2i32;let _=DwmSetWindowAttribute(self.main,38,(&backdrop as *const i32).cast(),4);self.repaint();
+  let d=dark as i32;let p=(&d as *const i32).cast();if DwmSetWindowAttribute(self.main,20,p,4)<0{DwmSetWindowAttribute(self.main,19,p,4);}let backdrop=2i32;let _=DwmSetWindowAttribute(self.main,38,(&backdrop as *const i32).cast(),4);
+  control_theme(self.panel,dark,"DarkMode_Explorer");
+  control_theme(self.child(OPACITY_ID),dark,"DarkMode_Explorer");
+  let lang=self.child(LANGUAGE_ID);control_theme(lang,dark,"DarkMode_CFD");
+  let mut ci:ComboInfo=std::mem::zeroed();ci.size=std::mem::size_of::<ComboInfo>()as u32;
+  if !lang.is_null()&&GetComboBoxInfo(lang,&mut ci)!=0{control_theme(ci.item,dark,"DarkMode_CFD");control_theme(ci.list,dark,"DarkMode_Explorer");}
+  self.repaint();
  }
  unsafe fn move_child(&self,id:i32,r:Rect,panel:bool){let q=if panel{self.panel_rect(r)}else{self.pr(r)};let h=self.child(id);if !h.is_null(){MoveWindow(h,q.l,q.t,q.w(),q.h(),1);}}
  unsafe fn layout(&mut self){let mut r=Rect::default();if GetClientRect(self.main,&mut r)==0{return}let w=self.dip(r.w());let h=self.dip(r.h());if w<1||h<1{return}
@@ -183,7 +201,28 @@ impl State{
   for(yy,t)in[(b+43,self.tr("指针模式","Pointer mode")),(b+86,self.tr("尺寸","Size")),(b+128,self.tr("透明度","Opacity")),(c+39,self.tr("帧率上限","Frame rate"))]{write(dc,t,self.panel_rect(Rect::new(14,yy,104,33)),self.font,p.text,LEFT);}
   write(dc,&format!("{}%",self.draft.opacity),self.panel_rect(Rect::new(w-60,b+128,50,33)),self.font,p.text,CENTER);
  }
- unsafe fn button_paint(&self,d:&DrawItem){let id=d.id as i32;let p=self.pal;let r=d.rect;let selected=self.on(id);let disabled=d.state&4!=0;let focus=d.state&0x10!=0;let pressed=d.state&1!=0;let focus_color=if focus{p.accent}else{p.border};
+ // NM_CUSTOMDRAW only paints the native opacity trackbar. Drag, keyboard,
+ // actual value and hit areas still belong entirely to the real Win32 control.
+ unsafe fn dark_trackbar(&self,n:&NmCustomDraw)->bool{
+  if !self.dark||n.header.from!=self.child(OPACITY_ID)||n.header.code!=(-12i32)as u32||n.stage!=1||n.dc.is_null(){return false}
+  let mut r=Rect::default();let mut channel=Rect::default();let mut thumb=Rect::default();
+  if GetClientRect(n.header.from,&mut r)==0{return false}
+  SendMessageW(n.header.from,0x41a,0,(&mut channel as *mut Rect)as isize);
+  SendMessageW(n.header.from,0x419,0,(&mut thumb as *mut Rect)as isize);
+  if r.w()<=0||r.h()<=0||channel.w()<=0||thumb.w()<=0||thumb.h()<=0{return false}
+  let p=self.pal;solid(n.dc,r,p.surface);
+  let cy=(channel.t+channel.b)/2;let rail=Rect::new(channel.l,cy-self.px(2),channel.w(),self.px(4).max(3));rounded(n.dc,rail,p.border,p.border,self.px(4),1);
+  let center=((thumb.l+thumb.r)/2).clamp(rail.l,rail.r);if center>rail.l{rounded(n.dc,Rect{r:center,..rail},p.accent,p.accent,self.px(4),1);}
+  let knob=thumb.inset(self.px(1));rounded(n.dc,knob,p.accent,p.accent,self.px(7),1);
+  if GetFocus()==n.header.from{rounded(n.dc,Rect::new(knob.l+1,knob.t+1,(knob.w()-2).max(0),(knob.h()-2).max(0)),p.accent,p.text,self.px(5),1);}
+  true
+ }
+ unsafe fn button_paint(&self,d:&DrawItem){let id=d.id as i32;let p=self.pal;let r=d.rect;
+  if id==LANGUAGE_ID{
+   let selected=d.state&1!=0;let field=d.state&0x1000!=0;let bg=if selected&&!field{p.selected}else{p.surface};solid(d.dc,r,bg);
+   let i=if d.item_id<2{d.item_id}else{self.draft.english as u32};
+   write(d.dc,if i==1{"English"}else{"简体中文"},Rect::new(r.l+self.px(5),r.t,r.w()-self.px(10),r.h()),self.font,p.text,LEFT);return
+  }let selected=self.on(id);let disabled=d.state&4!=0;let focus=d.state&0x10!=0;let pressed=d.state&1!=0;let focus_color=if focus{p.accent}else{p.border};
   if (CARD_FIRST..=2111).contains(&id){solid(d.dc,r,p.surface);let inner=r.inset(self.px(1));rounded(d.dc,inner,if selected{p.selected}else{p.card},if selected||focus{p.accent}else{p.border},self.px(11),if selected{self.px(2)}else{1});
    let nr=self.px(16);let image=Rect::new(inner.l+self.px(4),inner.t+self.px(4),inner.w()-self.px(8),(inner.h()-self.px(24)).max(self.px(22)));self.paint_pet(d.dc,(id-CARD_FIRST)as usize,image);
    write(d.dc,&self.label(id),Rect::new(inner.l+2,inner.b-self.px(21),inner.w()-4,self.px(19)),self.small,p.text,CENTER);if selected{dot(d.dc,Rect::new(inner.r-nr-5,inner.t+4,nr,nr),p.accent);write(d.dc,"✓",Rect::new(inner.r-nr-5,inner.t+3,nr,nr),self.small,rgb(255,255,255),CENTER);}return
@@ -206,7 +245,8 @@ unsafe fn common(w:H,m:u32,a:usize,b:isize,main:bool)->Option<isize>{
  // PrintWindow/WM_PRINT uses the very same real native client-paint handlers.
  if m==0x318&&a!=0{if let Ok(st)=cell.try_borrow(){let mut r=Rect::default();GetClientRect(w,&mut r);if main{st.main_paint(a as H,r)}else{st.panel_paint(a as H,r)}}return Some(0)}
  if m==WM_DRAWITEM&&b!=0{if let Ok(st)=cell.try_borrow(){st.button_paint(&*(b as *const DrawItem));}return Some(1)}
- if matches!(m,0x132|0x133|0x134|0x135|0x136|0x137|0x138){if let Ok(st)=cell.try_borrow(){SetBkMode(a as H,1);SetTextColor(a as H,st.pal.text);if !st.panel_brush.is_null(){return Some(st.panel_brush as isize)}}}
+ if m==0x4e&&b!=0{let hdr=&*(b as *const NmHeader);if hdr.code==(-12i32)as u32{if let Ok(st)=cell.try_borrow(){if hdr.from==st.child(OPACITY_ID)&&st.dark_trackbar(&*(b as *const NmCustomDraw)){return Some(4)}}}}
+ if matches!(m,0x132|0x133|0x134|0x135|0x136|0x137|0x138){if let Ok(st)=cell.try_borrow(){SetBkMode(a as H,1);SetTextColor(a as H,st.pal.text);SetBkColor(a as H,st.pal.surface);if !st.panel_brush.is_null(){return Some(st.panel_brush as isize)}}}
  if m==0x10&&main{DestroyWindow(w);return Some(0)}
  if m==2&&main{KillTimer(w,2);if let Ok(st)=cell.try_borrow(){let _=st.post(12,w as isize);}return Some(0)}
  if m==WM_COMMAND{let id=(a&0xffff)as i32;if main&&id==2{DestroyWindow(w);return Some(0)}if let Ok(mut st)=cell.try_borrow_mut(){st.button(id,((a>>16)&0xffff)as u16);}return Some(0)}
