@@ -1,0 +1,106 @@
+name: v0.4 upstream v1.6 realtime parity and production test
+on:
+  push:
+    branches: ['qa/v0.4-integration']
+permissions:
+  contents: read
+concurrency:
+  group: v04-integrated-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native-parity:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        start: [0,379,758,1137]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Independently generate original v1.6 MSVC and pure Rust commands + render
+        shell: pwsh
+        run: |
+          & .\qa\v16\run-ci.ps1 -RustProject $PWD -Manifest .\qa\v16\golden108.csv -OutDir .\native-results -Start ${{ matrix.start }} -Count 379 -Jobs 2 -KeepFailures 6
+      - name: Full SHA table
+        if: always()
+        shell: pwsh
+        run: |
+          if(Test-Path .\native-results\comparison\report.csv){Get-Content .\native-results\comparison\report.csv}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v04-v16-native-parity-${{ matrix.start }}
+          path: |
+            native-results/comparison
+            native-results/native-build/native-build.json
+            native-results/rust-build-info.txt
+          retention-days: 7
+  production:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build actual Windows source and run integration QA
+        shell: pwsh
+        run: |
+          $root=$env:GITHUB_WORKSPACE
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs=(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+          $vcvars=Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          $batch=Join-Path $env:RUNNER_TEMP 'catcursor-v04-msvc.cmd'
+          @('@echo off', ('call "'+$vcvars+'" >nul'), 'if errorlevel 1 exit /b 1', 'set') | Set-Content -Encoding ascii $batch
+          $lines=& cmd.exe /d /c $batch
+          if($LASTEXITCODE -ne 0){throw 'MSVC environment initialization failed'}
+          foreach($line in $lines){if($line -match '^([^=]+)=(.*)$'){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')}}
+          git init -q "$root/upstream-reference"
+          git -C "$root/upstream-reference" remote add origin 'https://github.com/libook/CatCursor-Windows.git'
+          git -C "$root/upstream-reference" fetch --depth=1 origin '7b6ddb85e858127a4d8c4ff6a757fbfb3f559a1d'
+          git -C "$root/upstream-reference" checkout -q --detach FETCH_HEAD
+          if ((git -C "$root/upstream-reference" rev-parse HEAD).Trim() -ne '7b6ddb85e858127a4d8c4ff6a757fbfb3f559a1d'){throw 'Wrong upstream reference'}
+          & "$root/qa/v04/run-v04.ps1" -Candidate $root -OutDir "$root/v04-results" -PinnedUpstream "$root/upstream-reference" -RunDpi -RunFullCache -RunBenchmark
+      - name: Complete QA logs
+        if: always()
+        shell: pwsh
+        run: |
+          if(Test-Path v04-results/report.json){Get-Content v04-results/report.json}
+          if(Test-Path v04-results/dpi-results/results.csv){Get-Content v04-results/dpi-results/results.csv}
+      - name: Package actual tested executable
+        if: success()
+        shell: pwsh
+        run: |
+          $root=$env:GITHUB_WORKSPACE
+          $exe="$root/v04-results/stage/target/x86_64-pc-windows-msvc/release/CatCursorRust.exe"
+          if(!(Test-Path $exe)){throw 'Expected production QA executable missing; do not substitute'}
+          New-Item -Force -ItemType Directory "$root/v04-package" | Out-Null
+          Copy-Item $exe "$root/v04-package/"
+          Copy-Item "$root/LICENSE" "$root/v04-package/"
+          Copy-Item "$root/docs/v04-preview-notes.md" "$root/v04-package/README.txt"
+          (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()+'  CatCursorRust.exe' | Set-Content "$root/v04-package/SHA256.txt"
+          Get-Content "$root/v04-package/SHA256.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v04-production-qa
+          path: |
+            v04-results/*.log
+            v04-results/*.json
+            v04-results/dpi-results/results.csv
+            v04-results/dpi-results/report.json
+            v04-results/cache-results/**/*.csv
+            v04-results/cache-results/**/*.json
+            v04-results/cache-results/**/*.txt
+            v04-results/benchmark-results/**/*.txt
+            v04-results/benchmark-results/**/*.json
+            v04-results/policy-fixtures/**/* 
+            v04-results/native-reference/native-build.json
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: CatCursor-v0.4-Windows-x64-QA
+          path: v04-package
+          retention-days: 7

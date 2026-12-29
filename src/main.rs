@@ -1,5 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod config;
+mod desktop_policy;
+mod updates;
 mod input;
 mod pump;
 mod gesture;
