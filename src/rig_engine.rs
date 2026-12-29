@@ -16,7 +16,22 @@ impl SubAssign for Vec3{fn sub_assign(&mut self,b:Self){*self=*self-b}}
 impl MulAssign<f64> for Vec3{fn mul_assign(&mut self,b:f64){*self=*self*b}}
 pub fn dot(a:Vec3,b:Vec3)->f64{a.x*b.x+a.y*b.y+a.z*b.z}
 pub fn cross(a:Vec3,b:Vec3)->Vec3{v3(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x)}
-fn hypot3(x:f64,y:f64,z:f64)->f64{let x=x.abs();let y=y.abs();let z=z.abs();let a=if x<y{if y<z{z}else{y}}else if x<z{z}else{x};if a!=0.{a*((x/a)*(x/a)+(y/a)*(y/a)+(z/a)*(z/a)).sqrt()}else{0.}}
+// The platform STL overloads evaluate the same norm in different f64 orders.
+// Keep libstdc++ order on non-Windows for the frozen Linux independent reference.
+// Match MSVC STL _Hypot3 on Windows (maximum component moved to X first).
+#[cfg(not(windows))]
+pub fn hypot3(x:f64,y:f64,z:f64)->f64{let x=x.abs();let y=y.abs();let z=z.abs();let a=if x<y{if y<z{z}else{y}}else if x<z{z}else{x};if a!=0.{a*((x/a)*(x/a)+(y/a)*(y/a)+(z/a)*(z/a)).sqrt()}else{0.}}
+#[cfg(windows)]
+pub fn hypot3(x:f64,y:f64,z:f64)->f64 {
+    let (mut x,mut y,mut z)=(x.abs(),y.abs(),z.abs());
+    if x.is_infinite() || y.is_infinite() || z.is_infinite(){return f64::INFINITY;}
+    if x.is_nan() || y.is_nan() || z.is_nan(){return f64::NAN;}
+    if y>x{std::mem::swap(&mut x,&mut y);}
+    if z>x{std::mem::swap(&mut x,&mut z);}
+    if x*f64::EPSILON>=y && x*f64::EPSILON>=z{return x;}
+    let a=y/x;let b=z/x;
+    x*(1.0+a*a+b*b).sqrt()
+}
 pub fn len3(a:Vec3)->f64{(a.x*a.x+a.y*a.y+a.z*a.z).sqrt()}
 pub fn norm3(a:Vec3,fallback:Vec3)->Vec3{let l=len3(a);if l>1e-6{a/l}else{fallback}}
 pub fn nrm(a:Vec3)->Vec3{norm3(a,v3(0.,0.,1.))}

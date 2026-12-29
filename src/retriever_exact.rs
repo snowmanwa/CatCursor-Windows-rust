@@ -23,8 +23,8 @@ fn addS(a:Vec3,b:Vec3,s:f64)->Vec3{v3(a.x+b.x*s,a.y+b.y*s,a.z+b.z*s)}
 fn mulS(a:Vec3,s:f64)->Vec3{v3(a.x*s,a.y*s,a.z*s)}
 fn lerp3(a:Vec3,b:Vec3,t:f64)->Vec3{v3(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t)}
 fn bez3(a:Vec3,b:Vec3,c:Vec3,t:f64)->Vec3{let e=1.-t;v3(a.x*e*e+b.x*2.*e*t+c.x*t*t,a.y*e*e+b.y*2.*e*t+c.y*t*t,a.z*e*e+b.z*2.*e*t+c.z*t*t)}
-// libstdc++ 3-argument hypot scales by the largest magnitude before the sum.
-fn hyp3(x:f64,y:f64,z:f64)->f64{let x=x.abs();let y=y.abs();let z=z.abs();let m=x.max(y).max(z);if m==0.{0.}else{let x=x/m;let y=y/m;let z=z/m;m*(x*x+y*y+z*z).sqrt()}}
+// Use the same platform 3-argument norm as the rig and face sampler.
+fn hyp3(x:f64,y:f64,z:f64)->f64{crate::rig_engine::hypot3(x,y,z)}
 #[derive(Clone,Copy,Debug)]struct UPoint{p:Vec3,r:f64}
 fn jawMove(K:f64)->UEll{let t=0.95*K;let c=t.cos();let s=t.sin();let y=JAW_HY+JAW_Y*c-JAW_Z*s;let z=JAW_HZ+JAW_Y*s+JAW_Z*c;ev(0.,y,z,JAW_R,3.5,5.)}
 fn yq(K:f64)->[UEll;2]{[UPPER[1],jawMove(K)]}

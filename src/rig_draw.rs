@@ -22,8 +22,7 @@ impl<'a> FaceSampler<'a>{pub fn sample(&self,b:f64,qa:f64)->Surfel{
  let k=sk.hx.y*u+sk.hy.y*m+sk.hz.y*d;let f=sk.hx.z*u+sk.hy.z*m+sk.hz.z*d;let v=sk.hp(i,ii,ev);let ba=(k*SE+f*CE)/uu/self.e.spec.headScale;
  let ua=v.x;let aa=v.z*SE-v.y*CE;let n=v.z*CE+v.y*SE;Surfel{u:ua,v:aa,f:ba,ok:ba>0.06&&self.e.hq(ua,aa,1<<6)<n+self.margin}
 }}
-// std::hypot(a,b,c) scales by largest component.
-fn hypot3(x:f64,y:f64,z:f64)->f64{let m=x.abs().max(y.abs()).max(z.abs());if m==0.0{0.0}else{let(a,b,c)=(x/m,y/m,z/m);m*(a*a+b*b+c*c).sqrt()}}
+// std::hypot(a,b,c) is shared with rig_engine (platform f64 evaluation order).
 pub fn makeSampler(e:&RigEngine,q:f64,y:f64,margin:f64)->FaceSampler<'_>{let j=e.spec.skull;let a=q.sin()*y.cos();let ee=y.sin();let aa=q.cos()*y.cos();let c=1.0/((a/j.x)*(a/j.x)+(ee/j.y)*(ee/j.y)+(aa/j.z)*(aa/j.z)).max(1e-12).sqrt();let(h,p,t)=(a*c,ee*c,aa*c);
  let r=norm3(Vec3{x:h/(j.x*j.x),y:p/(j.y*j.y),z:t/(j.z*j.z)},Vec3{x:0.0,y:0.0,z:1.0});let ia=norm3(Vec3{x:r.z,y:0.0,z:-r.x},Vec3{x:1.0,y:0.0,z:0.0});let w=cross(r,ia);FaceSampler{e,h,p,t,ia,w,margin}}
 pub fn fillMapped(o:&mut DrawSink,_e:&RigEngine,at:&FaceSampler<'_>,pts:&[[f64;2]],color:u32){let u:Vec<_>=pts.iter().map(|p|at.sample(p[0],p[1])).filter(|s|s.ok).collect();if u.len()<3{return;}o.setFill(color);o.beginPath();for(i,s)in u.iter().enumerate(){if i==0{o.moveTo(s.u,s.v)}else{o.lineTo(s.u,s.v)}}o.closePath();o.fill();}
