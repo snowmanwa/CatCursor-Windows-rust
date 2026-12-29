@@ -1,0 +1,55 @@
+name: Publish standalone verified EXE
+on:
+  push:
+    branches: ['main']
+    paths: ['.github/workflows/release-standalone-exe.yml']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (vX.Y.Z)
+        required: true
+        default: 'v0.4.0'
+        type: string
+      zip_sha256:
+        description: SHA-256 of tested release ZIP
+        required: true
+        default: '515f6814722f55aa9fe80036496c9177ceffccdf5c5251ccc90a68c5bcb5f9ec'
+        type: string
+      exe_sha256:
+        description: SHA-256 of tested EXE
+        required: true
+        default: '20b3df542eb8b5e600d00c99cee4220c1f993eb4cf06b961045672970f1be456'
+        type: string
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Extract the exact tested binary and attach it without replacing existing assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || 'v0.4.0' }}
+          ZIP_SHA: ${{ inputs.zip_sha256 || '515f6814722f55aa9fe80036496c9177ceffccdf5c5251ccc90a68c5bcb5f9ec' }}
+          EXE_SHA: ${{ inputs.exe_sha256 || '20b3df542eb8b5e600d00c99cee4220c1f993eb4cf06b961045672970f1be456' }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$ZIP_SHA" =~ ^[0-9a-f]{64}$ && "$EXE_SHA" =~ ^[0-9a-f]{64}$ ]]
+          base="CatCursor-Rust-${TAG}-Windows-x64"
+          zip="$base.zip"
+          exe="$base.exe"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$zip"
+          echo "$ZIP_SHA  $zip" | sha256sum --check -
+          test "$(unzip -Z1 "$zip" | grep -cx 'CatCursorRust.exe')" -eq 1
+          unzip -p "$zip" CatCursorRust.exe > "$exe"
+          echo "$EXE_SHA  $exe" | sha256sum --check -
+          existing=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq ".assets[] | select(.name == \"$exe\") | .digest")
+          if [[ -z "$existing" ]]; then
+            gh release upload "$TAG" "$exe" --repo "$GITHUB_REPOSITORY"
+          else
+            test "$existing" = "sha256:$EXE_SHA"
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,assets

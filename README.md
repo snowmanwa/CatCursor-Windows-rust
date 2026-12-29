@@ -5,10 +5,11 @@ Windows 原生桌面动物伙伴。基于 [libook/CatCursor-Windows](https://git
 ## 下载 / Download
 
 - [v0.4.0 Windows x64](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.4.0)
+- [单文件 EXE（Windows x64，无需解压）](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.4.0/CatCursor-Rust-v0.4.0-Windows-x64.exe)
 - [便携 ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.4.0/CatCursor-Rust-v0.4.0-Windows-x64.zip)
 - [历史 v0.3.0](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.3.0)
 
-退出正在运行的其它 CatCursor，解压至独立目录后双击 `CatCursorRust.exe`。右键系统托盘图标进入设置或暂停、退出。
+退出正在运行的其它 CatCursor，直接双击单文件 EXE，或将 ZIP 解压至独立目录后双击 `CatCursorRust.exe`。右键系统托盘图标进入设置或暂停、退出。
 
 ![12种动物实际Windows原生渲染](docs/actual-live-preview.png)
 
@@ -44,6 +45,8 @@ Windows 原生桌面动物伙伴。基于 [libook/CatCursor-Windows](https://git
 ### 已知边界
 
 Windows Server CI 不是实体 Win11 混合 DPI、多屏和真实声卡测试。灰兔原始折耳依赖前驱状态，任意历史中的烘焙帧与实时帧不一定相同，建议灰兔使用实时模式。普通音量事件测试通过，但 CI 没有活动输出端点，实际 XAudio2 输出探测未通过；试听、音量联动与切换声卡需实体设备确认。若系统不支持现代窗口样式和 DWM 效果，仍可使用原生窗口功能。
+
+后续版本均同时发布单文件 EXE 与便携 ZIP，且两者使用完全相同的已测试可执行文件。详见 [发布规范](docs/RELEASING.md)。
 
 ## Build from source
 
