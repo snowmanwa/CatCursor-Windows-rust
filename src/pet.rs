@@ -57,6 +57,7 @@ impl Pet{
  pub fn poll_bake(&mut self)->BakeStatus{self.cache.poll()}
  pub fn state(&self)->PetState{PetState{x:self.motion.last.0,y:self.motion.last.1,drag:self.motion.drag as i32,dpi:self.motion.dpi}}
  pub fn set_audible(&mut self,value:bool){if self.audible&&!value{self.stop();}self.audible=value;}
+ pub fn preview_sound(&mut self,coat:u8,t:f64){if coat<12&&self.settings.sounds&&self.audible{self.audio.call(coat,true,t,true);}}
  pub fn prepare_audio(&mut self){if self.settings.sounds{self.audio.prepare();}}
  pub fn reset_audio_device(&mut self){self.audio.reset_device();self.motion.stop_happy();}
  pub fn volume(&mut self,up:bool,audible:bool,t:f64){self.set_audible(audible);if self.motion.drag{return}self.play(14,t);if self.settings.sounds&&self.audible{self.audio.call(self.settings.coat,up,t,audible);}}

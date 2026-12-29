@@ -1,0 +1,194 @@
+[
+  {
+    "skin": "black",
+    "source_sample_index": 85,
+    "source_rust_bgra_sha256": "e1c1203ea9a02a630099ae5c3d021a29d5ff4ab47068d7ee0d6884dc4c132ba0",
+    "source_frame": 9,
+    "bbox": [
+      236,
+      127,
+      422,
+      329
+    ],
+    "thumbnail_sha256": "515afa61d9fd10c58692c86405ebc8bd22a5912a200ce298aee3dc90adb8367c",
+    "width": 160,
+    "height": 160,
+    "format": "top-down BGRA premultiplied alpha"
+  },
+  {
+    "skin": "orange",
+    "source_sample_index": 193,
+    "source_rust_bgra_sha256": "f53c1ec042215ca23045c470019c0506e4909a3f05651f242564ff009bb78d61",
+    "source_frame": 9,
+    "bbox": [
+      236,
+      127,
+      422,
+      329
+    ],
+    "thumbnail_sha256": "85ba21ae042be2e1bc0b20b0f818cd32dbdec6d3e4f50158c9de46d9d3e91164",
+    "width": 160,
+    "height": 160,
+    "format": "top-down BGRA premultiplied alpha"
+  },
+  {
+    "skin": "calico",
+    "source_sample_index": 301,
+    "source_rust_bgra_sha256": "a0b53eb4db5954b4e2ed6c6bb837d66704b16bd0b7f4be10309fdd8033bf101b",
+    "source_frame": 9,
+    "bbox": [
+      236,
+      127,
+      422,
+      329
+    ],
+    "thumbnail_sha256": "16bc023fd9a50875ad127009ffe2f02bac96e51d780c53185d20ff3927bc0c3c",
+    "width": 160,
+    "height": 160,
+    "format": "top-down BGRA premultiplied alpha"
+  },
+  {
+    "skin": "golden",
+    "source_sample_index": 409,
+    "source_rust_bgra_sha256": "1db3ec3ffa61aef58e936c591021e3d4720f3e3d7baae0d6e1a385de97f53b0d",
+    "source_frame": 9,
+    "bbox": [
+      231,
+      121,
+      427,
+      331
+    ],
+    "thumbnail_sha256": "1727f4fdccfde23ff743878dc24b471dcee6f1b584de00835206ba63a1245706",
+    "width": 160,
+    "height": 160,
+    "format": "top-down BGRA premultiplied alpha"
+  },
+  {
+    "skin": "panda",
+    "source_sample_index": 517,
+    "source_rust_bgra_sha256": "238190456ca160bc33d500c902df36202e102bde1c2513fa583c3cb87db5cc6d",
+    "source_frame": 9,
+    "bbox": [
+      233,
+      142,
+      384,
+      333
+    ],
+    "thumbnail_sha256": "c2f5b199c2b0d8a29928f6034a237a6e45ca75576a45246ded9cbba4ff63c2ab",
+    "width": 160,
+    "height": 160,
+    "format": "top-down BGRA premultiplied alpha"
+  },
+  {
+    "skin": "maodie",
+    "source_sample_index": 625,
+    "source_rust_bgra_sha256": "ebb6fd2b8a2d2d33ffd7316e04257fa54329b833d3c18cd55400e96ff45d055b",
+    "source_frame": 9,
+    "bbox": [
+      229,
+      150,
+      424,
+      331
+    ],
+    "thumbnail_sha256": "b885b0d900a3dbe5efd303c6dc1c1c93fb0c4d26af4714621a90616eff166113",
+    "width": 160,
+    "height": 160,
+    "format": "top-down BGRA premultiplied alpha"
+  },
+  {
+    "skin": "dog",
+    "source_sample_index": 733,
+    "source_rust_bgra_sha256": "b0b36f8bfa5eb6f17d5370cbabaf02718c54eedc568a641f215dc76f0fc04ef6",
+    "source_frame": 9,
+    "bbox": [
+      227,
+      155,
+      401,
+      338
+    ],
+    "thumbnail_sha256": "3a9a2d5817158c62b754851ce6b2bbe2eb39620b164fb9c3e47dab5d827b7923",
+    "width": 160,
+    "height": 160,
+    "format": "top-down BGRA premultiplied alpha"
+  },
+  {
+    "skin": "pug",
+    "source_sample_index": 841,
+    "source_rust_bgra_sha256": "a28d12595a2574dcd8af0d1368e6a56663c80c0ba1a54dc0c53525c3e0e9bb21",
+    "source_frame": 9,
+    "bbox": [
+      226,
+      161,
+      377,
+      333
+    ],
+    "thumbnail_sha256": "4876345481a04eec5f722eb1c20a8bc94fecbe836df3d82037b18a2ed851e218",
+    "width": 160,
+    "height": 160,
+    "format": "top-down BGRA premultiplied alpha"
+  },
+  {
+    "skin": "dachshund",
+    "source_sample_index": 949,
+    "source_rust_bgra_sha256": "85bd07284faf9dc0a2f75e45cefa4f04fb22d291f6436e8fc9153f635db0cada",
+    "source_frame": 9,
+    "bbox": [
+      236,
+      163,
+      406,
+      342
+    ],
+    "thumbnail_sha256": "3f91800079a2625915704e353ad290d5108e9571d0e340ef43c9bd4464746f25",
+    "width": 160,
+    "height": 160,
+    "format": "top-down BGRA premultiplied alpha"
+  },
+  {
+    "skin": "retriever",
+    "source_sample_index": 1057,
+    "source_rust_bgra_sha256": "650e4d4a1f87bd70a0b730ce58a75376e42385af68daae747808515b8bec017b",
+    "source_frame": 9,
+    "bbox": [
+      221,
+      146,
+      428,
+      344
+    ],
+    "thumbnail_sha256": "4ff56731f0f87da18ec3f1a21d49e3327529005c8008205869cac665776be32b",
+    "width": 160,
+    "height": 160,
+    "format": "top-down BGRA premultiplied alpha"
+  },
+  {
+    "skin": "hamster",
+    "source_sample_index": 1165,
+    "source_rust_bgra_sha256": "80bb3b566742906b33012164e38ff15b6218f6f785ca1e746aa9c019bfbbf936",
+    "source_frame": 9,
+    "bbox": [
+      233,
+      175,
+      369,
+      328
+    ],
+    "thumbnail_sha256": "71d6851e31e690584623742ab4906ee265624d7b210b339e4e17f5bf47c81553",
+    "width": 160,
+    "height": 160,
+    "format": "top-down BGRA premultiplied alpha"
+  },
+  {
+    "skin": "rabbit",
+    "source_sample_index": 1273,
+    "source_rust_bgra_sha256": "24560ddaa899ad3c03547d536bc94e10bd6027d1e0dcbf5c71f5ab6d107c33c3",
+    "source_frame": 9,
+    "bbox": [
+      242,
+      123,
+      371,
+      329
+    ],
+    "thumbnail_sha256": "454c198c4ee80defdefd4581e3d22c364f56aa735172e736b5d465616ffd9784",
+    "width": 160,
+    "height": 160,
+    "format": "top-down BGRA premultiplied alpha"
+  }
+]
