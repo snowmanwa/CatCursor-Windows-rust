@@ -24,8 +24,10 @@ if (!$env:VCToolsInstallDir -or $env:VSCMD_ARG_TGT_ARCH -ne 'x64') {
     $vs = (& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
     if (!$vs) { throw 'MSVC x64 tools not installed' }
     $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
-    $cmdline = '"' + $vcvars + '" >nul && set'
-    $lines = & cmd.exe /d /s /c ('"'+$cmdline+'"'); CheckExit 'vcvars64'
+    $batch = Join-Path $env:RUNNER_TEMP 'catcursor-msvc-env.cmd'
+    @('@echo off', ('call "' + $vcvars + '" >nul'), 'if errorlevel 1 exit /b 1', 'set') | Set-Content -Encoding ascii $batch
+    $lines = & cmd.exe /d /c $batch; CheckExit 'vcvars64'
+    Remove-Item -LiteralPath $batch -Force
     foreach($line in $lines) { if ($line -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process') } }
 }
 if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') { throw 'MSVC x64 toolchain not initialized' }
