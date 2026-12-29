@@ -16,7 +16,7 @@ pub fn encode_apply(s:&Settings)->isize{
 pub fn decode_apply(raw:isize)->Option<Settings>{
  let v=u32::try_from(raw).ok()?;if v&!0x7fffff!=0{return None}
  let coat=(v&15)as u8;let size=match(v>>4)&3{0=>55,1=>78,2=>116,_=>return None};let opacity=((v>>6)&127)as u8;let ptr=((v>>13)&3)as i32;let rate=((v>>20)&3)as i32;if coat>=12||!(10..=100).contains(&opacity)||ptr>2||rate>2{return None}
- let mut s=Settings::default();s.coat=coat;s.size=size;s.opacity=opacity;s.pointer=PointerMode::from_index(ptr);s.rate=RateMode::from_index(rate);let bit=|n|v&(1u32<<n)!=0;
+ let mut s=Settings::default();s.coat=coat;s.size=size;s.opacity=opacity;s.pointer=PointerMode::from_index(ptr);s.rate=RateMode::from_index(rate);let bit=|n:u32| (v&(1u32<<n))!=0u32;
  s.shapes=bit(15);s.sounds=bit(16);s.baked=bit(17);s.updates=bit(18);s.english=bit(19);s.auto_quiet=bit(22);Some(s)
 }
 const MAIN:&str="CatCursorRust.ModernSettings.v4";const PANEL:&str="CatCursorRust.ModernSettings.Panel.v4";
