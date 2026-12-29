@@ -1,5 +1,2 @@
 /target/
-/dist/
-/benchmark.txt
-/benchmark-error.txt
-*.tmp
+*.pdb

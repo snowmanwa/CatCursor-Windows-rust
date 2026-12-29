@@ -2,7 +2,13 @@
 mod config;
 mod input;
 mod pump;
-#[cfg(windows)] mod ffi;
+mod gesture;
+mod motion;
+mod render;
+mod cache;
+mod cursor_art;
+mod audio_native;
+#[cfg(windows)] mod pet;
 #[cfg(windows)] mod host;
 #[cfg(windows)] mod cursor;
 #[cfg(windows)] mod app;

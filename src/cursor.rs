@@ -1,6 +1,6 @@
 //! Rust owns cursor mode and recovery lifecycle. The original rasterizer only creates pixels/cursors;
 //! no C++ code installs system cursors. Normal default is the untouched system pointer.
-use crate::{ffi,host::{self,H,Point}};
+use crate::{cursor_art,host::{self,H,Point}};
 use std::{mem::{size_of,zeroed},ptr::{null,null_mut},time::Duration};
 use windows::Win32::Foundation::HANDLE;
 const SPI_SETCURSORS:u32=0x57;const SYNCHRONIZE:u32=0x100000;const INFINITE:u32=0xffffffff;const WAIT_OBJECT_0:u32=0;const WAIT_ABANDONED:u32=0x80;const WAIT_TIMEOUT:u32=258;
@@ -13,6 +13,7 @@ const RECOVERY:&str="Local\\CatCursorRust.Recovery.v1";
 #[repr(C)] struct BitmapInfo{header:BitmapHeader,color:u32}
 #[repr(C)] struct Size{w:i32,h:i32}
 #[repr(C)] struct Blend{op:u8,flags:u8,alpha:u8,format:u8}
+#[repr(C)] struct IconInfo{icon:i32,hot_x:u32,hot_y:u32,mask:H,color:H}
 #[link(name="kernel32")] extern "system"{
  fn CreateEventW(s:*const Sec,manual:i32,initial:i32,name:*const u16)->H;fn SetEvent(e:H)->i32;fn ResetEvent(e:H)->i32;
  fn OpenProcess(access:u32,inherit:i32,id:u32)->H;fn GetCurrentProcessId()->u32;
@@ -25,10 +26,12 @@ const RECOVERY:&str="Local\\CatCursorRust.Recovery.v1";
 }
 #[link(name="user32")] extern "system"{
  fn SystemParametersInfoW(action:u32,param:u32,p:H,flags:u32)->i32;fn GetSystemMetrics(i:i32)->i32;fn CopyIcon(h:H)->H;fn DestroyCursor(h:H)->i32;fn SetSystemCursor(h:H,id:u32)->i32;
+ fn CreateIconIndirect(info:*const IconInfo)->H;
  fn UpdateLayeredWindow(w:H,dc:H,p:*const Point,size:*const Size,src_dc:H,src:*const Point,key:u32,blend:*const Blend,flags:u32)->i32;
 }
 #[link(name="gdi32")] extern "system"{
  fn CreateCompatibleDC(dc:H)->H;fn DeleteDC(dc:H)->i32;fn SelectObject(dc:H,o:H)->H;fn DeleteObject(o:H)->i32;
+ fn CreateBitmap(w:i32,h:i32,planes:u32,bpp:u32,bits:*const u8)->H;
  fn CreateDIBSection(dc:H,info:*const BitmapInfo,usage:u32,bits:*mut H,section:H,offset:u32)->H;
 }
 struct Handle(H);impl Handle{fn take(h:H)->Result<Self,String>{if h.is_null(){Err(host::err("Win32 handle"))}else{Ok(Self(h))}}}impl Drop for Handle{fn drop(&mut self){if !self.0.is_null(){unsafe{CloseHandle(self.0);}}}}
@@ -59,10 +62,16 @@ impl Recovery{
   Ok(Self{active,process})
  }}
 }
+fn create_cursor(shape:i32,n:i32)->Result<H,String>{unsafe{
+ let info=BitmapInfo{header:BitmapHeader{size:size_of::<BitmapHeader>() as u32,w:n,h:-n,planes:1,bpp:32,compression:0,image_size:0,xppm:0,yppm:0,used:0,important:0},color:0};let mut bits=null_mut();let color=CreateDIBSection(null_mut(),&info,0,&mut bits,null_mut(),0);
+ if color.is_null()||bits.is_null(){if !color.is_null(){DeleteObject(color);}return Err(host::err("cursor color DIB"))}
+ let pixels=std::slice::from_raw_parts_mut(bits.cast::<u32>(),(n*n) as usize);if let Err(e)=cursor_art::rasterize(shape,n,pixels){DeleteObject(color);return Err(e);}
+ let mask_bytes=vec![0u8;(((n+15)/16)*2*n) as usize];let mask=CreateBitmap(n,n,1,1,mask_bytes.as_ptr());if mask.is_null(){DeleteObject(color);return Err(host::err("cursor mask"));}let (hot_x,hot_y)=cursor_art::hotspot(shape,n);let icon=IconInfo{icon:0,hot_x,hot_y,mask,color};let h=CreateIconIndirect(&icon);DeleteObject(mask);DeleteObject(color);if h.is_null(){Err(host::err("CreateIconIndirect"))}else{Ok(h)}
+}}
 pub struct Cursor{guard:Option<Recovery>,installed:bool,adaptive:bool,shapes:Vec<H>}
 impl Cursor{
  pub fn new()->Self{Self{guard:None,installed:false,adaptive:true,shapes:Vec::new()}}
- fn ensure_shapes(&mut self)->Result<(),String>{if !self.shapes.is_empty(){return Ok(())}let n=unsafe{GetSystemMetrics(13)}.clamp(16,256);for shape in 0..10{let mut h=null_mut();if unsafe{ffi::cc_cursor_create(shape,n,&mut h)}!=0||h.is_null(){for h in self.shapes.drain(..){unsafe{DestroyCursor(h);}}return Err("native cursor creation failed".into())}self.shapes.push(h);}Ok(())}
+ fn ensure_shapes(&mut self)->Result<(),String>{if !self.shapes.is_empty(){return Ok(())}let n=unsafe{GetSystemMetrics(13)}.clamp(16,256);for shape in 0..cursor_art::SHAPE_COUNT{match create_cursor(shape as i32,n){Ok(h)=>self.shapes.push(h),Err(e)=>{for h in self.shapes.drain(..){unsafe{DestroyCursor(h);}}return Err(e)}}}Ok(())}
  pub fn restore(&mut self)->Result<(),String>{if !self.installed{return Ok(())}if restore_scheme(){self.installed=false;if let Some(g)=self.guard.as_ref(){unsafe{ResetEvent(g.active.0);}}Ok(())}else{Err(host::err("restore system pointer"))}}
  pub fn apply(&mut self,laser:bool,adaptive:bool,force:bool)->Result<(),String>{
   if !laser{return self.restore()}if self.installed&&self.adaptive==adaptive&&!force{return Ok(())}
@@ -79,7 +88,7 @@ impl Drop for Cursor{fn drop(&mut self){let _=self.restore();for h in self.shape
 /// Actual original red-dot pixel raster, rendered with Win32 layered window, not a cursor substitution.
 pub struct Dot{hwnd:H,dc:H,bitmap:H,old:H,n:i32,last:Option<(i32,i32)>}
 impl Dot{
- pub fn new(hwnd:H)->Result<Self,String>{unsafe{let n=GetSystemMetrics(13).clamp(16,256);let dc=CreateCompatibleDC(null_mut());if dc.is_null(){return Err(host::err("dot DC"));}let mut s=Self{hwnd,dc,bitmap:null_mut(),old:null_mut(),n,last:None};let info=BitmapInfo{header:BitmapHeader{size:size_of::<BitmapHeader>() as u32,w:n,h:-n,planes:1,bpp:32,compression:0,image_size:0,xppm:0,yppm:0,used:0,important:0},color:0};let mut bits=null_mut();s.bitmap=CreateDIBSection(null_mut(),&info,0,&mut bits,null_mut(),0);if s.bitmap.is_null()||bits.is_null(){return Err(host::err("dot bitmap"));}if ffi::cc_cursor_rasterize(0,n,bits.cast(),(n*n) as u32)!=0{return Err("dot rasterizer failed".into())}s.old=SelectObject(s.dc,s.bitmap);if s.old.is_null()||s.old as isize==-1{s.old=null_mut();return Err(host::err("select dot bitmap"));}Ok(s)}}
+ pub fn new(hwnd:H)->Result<Self,String>{unsafe{let n=GetSystemMetrics(13).clamp(16,256);let dc=CreateCompatibleDC(null_mut());if dc.is_null(){return Err(host::err("dot DC"));}let mut s=Self{hwnd,dc,bitmap:null_mut(),old:null_mut(),n,last:None};let info=BitmapInfo{header:BitmapHeader{size:size_of::<BitmapHeader>() as u32,w:n,h:-n,planes:1,bpp:32,compression:0,image_size:0,xppm:0,yppm:0,used:0,important:0},color:0};let mut bits=null_mut();s.bitmap=CreateDIBSection(null_mut(),&info,0,&mut bits,null_mut(),0);if s.bitmap.is_null()||bits.is_null(){return Err(host::err("dot bitmap"));}cursor_art::rasterize(0,n,std::slice::from_raw_parts_mut(bits.cast::<u32>(),(n*n) as usize))?;s.old=SelectObject(s.dc,s.bitmap);if s.old.is_null()||s.old as isize==-1{s.old=null_mut();return Err(host::err("select dot bitmap"));}Ok(s)}}
  pub fn show(&mut self,p:(i32,i32))->Result<(),String>{if self.last==Some(p){return Ok(())}let dst=Point{x:p.0-self.n/2,y:p.1-self.n/2};let size=Size{w:self.n,h:self.n};let src=Point::default();let blend=Blend{op:0,flags:0,alpha:255,format:1};if unsafe{UpdateLayeredWindow(self.hwnd,null_mut(),&dst,&size,self.dc,&src,0,&blend,2)}==0{return Err(host::err("dot layer"));}if self.last.is_none(){unsafe{host::ShowWindow(self.hwnd,4);}}self.last=Some(p);Ok(())}
  pub fn hide(&mut self){if self.last.take().is_some(){unsafe{host::ShowWindow(self.hwnd,0);}}}
 }

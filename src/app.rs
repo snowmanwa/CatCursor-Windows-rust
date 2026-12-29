@@ -1,6 +1,6 @@
 //! Native Rust application entry point, UI-thread state, event dispatch and timing.
 //! The C ABI is an in-process static animation engine, never a child application.
-use crate::{config::{Settings,PointerMode,COAT_ZH,COAT_EN},cursor::{Cursor,Dot,Single},ffi::{Pet,Volume,BakeStatus},host::{self,Event,H},input::{InputState,InputAction,InputEffects},pump::{Scheduler,Wake,drain_messages},settings_ui::{SettingsDialog,SettingAction}};
+use crate::{config::{Settings,PointerMode,COAT_ZH,COAT_EN},cursor::{Cursor,Dot,Single},pet::{Pet,BakeStatus},audio_native::Volume,host::{self,Event,H},input::{InputState,InputAction,InputEffects},pump::{Scheduler,Wake,drain_messages},settings_ui::{SettingsDialog,SettingAction}};
 use std::{ptr::{null,null_mut},time::Duration,io::Write};
 use windows::Win32::Foundation::{HWND,HINSTANCE,WPARAM,LPARAM,HANDLE};
 #[link(name="ole32")] extern "system"{fn CoInitializeEx(res:H,flags:u32)->i32;fn CoUninitialize();}
@@ -12,7 +12,7 @@ use windows::Win32::Foundation::{HWND,HINSTANCE,WPARAM,LPARAM,HANDLE};
  fn RegDeleteValueW(key:H,name:*const u16)->i32;fn RegCloseKey(key:H)->i32;
 }
 struct Com;impl Com{fn new()->Result<Self,String>{let h=unsafe{CoInitializeEx(null_mut(),2)};if h<0{Err(format!("COM initialization failed: 0x{:08x}",h as u32))}else{Ok(Self)}}}impl Drop for Com{fn drop(&mut self){unsafe{CoUninitialize();}}}
-const RUN:&str="Software\\Microsoft\\Windows\\CurrentVersion\\Run";const RUN_NAME:&str="CatCursorRust";
+const RUN:&str="Software\\Microsoft\\Windows\\CurrentVersion\\Run";const RUN_NAME:&str="CatCursorPure";
 fn hkcu()->H{0x80000001u32 as i32 as isize as H}
 fn startup_cmd()->Option<Vec<u16>>{use std::os::windows::ffi::OsStrExt;let e=std::env::current_exe().ok()?;let mut cmd=vec!['"' as u16];cmd.extend(e.as_os_str().encode_wide());cmd.extend(host::wide("\" --startup"));Some(cmd)}
 fn startup_state()->bool{unsafe{let mut k=null_mut();if RegOpenKeyExW(hkcu(),host::wide(RUN).as_ptr(),0,1,&mut k)!=0{return false}let mut data=[0u16;4096];let mut count=(data.len()*2) as u32;let mut kind=0;let r=RegQueryValueExW(k,host::wide(RUN_NAME).as_ptr(),null_mut(),&mut kind,data.as_mut_ptr().cast(),&mut count);RegCloseKey(k);if r!=0||kind!=1||count%2!=0||count as usize>data.len()*2{return false}let n=(count/2) as usize;startup_cmd().map_or(false,|cmd|cmd==data[..n])}}
@@ -29,11 +29,11 @@ impl App{
   let benchmark=mode.benchmark();let host=host::Host::new(benchmark)?;let mut pet=Pet::new(host.cat,host.yarn)?;let mut settings=if benchmark{Settings::default()}else{Settings::load().unwrap_or_default()};settings.updates=false;
   if benchmark{settings.pointer=PointerMode::System;settings.sounds=false;settings.baked=mode==Mode::Baked;}
   pet.config(&settings)?;let dot=Dot::new(host.dot)?;let scheduler=Scheduler::new().map_err(|e|e.to_string())?;
-  let volume=if benchmark{None}else{Volume::new(host.control)};let t=host::now();let mut app=Self{dialog:None,volume,pet,dot,cursor:Cursor::new(),scheduler,host,settings,input:InputState::default(),mode,paused:false,dirty:true,quit:false,sleeping:false,start:t,last:t-1./60.,next:t,next_probe:t,last_repair:t,last_tip:t,next_bake_poll:t,bake:BakeStatus::default(),frames:0,total:0,worst:0.,shortest:f64::INFINITY,sleep_frames:0,intervals:Vec::new(),bench_drag:false,bench_rolled:false};
+  let volume=if benchmark{None}else{Volume::new(host.control)};pet.set_audible(volume.as_ref().map_or(false,|v|v.audible()));let t=host::now();let mut app=Self{dialog:None,volume,pet,dot,cursor:Cursor::new(),scheduler,host,settings,input:InputState::default(),mode,paused:false,dirty:true,quit:false,sleeping:false,start:t,last:t-1./60.,next:t,next_probe:t,last_repair:t,last_tip:t,next_bake_poll:t,bake:BakeStatus::default(),frames:0,total:0,worst:0.,shortest:f64::INFINITY,sleep_frames:0,intervals:Vec::new(),bench_drag:false,bench_rolled:false};
   if !benchmark{host::listen(true)?;app.apply_pointer(false);app.tooltip("ready");}Ok(app)
  }
  fn tr<'a>(&self,zh:&'a str,en:&'a str)->&'a str{if self.settings.english{en}else{zh}}
- fn tooltip(&mut self,state:&str){let coat=if self.settings.english{COAT_EN}else{COAT_ZH}[usize::from(self.settings.coat.min(11))];self.host.tooltip(&format!("CatCursor Rust · {coat} · {state}"));}
+ fn tooltip(&mut self,state:&str){let coat=if self.settings.english{COAT_EN}else{COAT_ZH}[usize::from(self.settings.coat.min(11))];self.host.tooltip(&format!("CatCursor Rust 0.2 · {coat} · {state}"));}
  fn hint(&self)->String{match self.bake.state{1=>format!("{} {}/{} ({}%)",self.tr("本地烘焙","Local baking"),self.bake.done,self.bake.total,if self.bake.total>0{100*self.bake.done/self.bake.total}else{0}),2=>self.tr("本地缓存已就绪","Local cache ready").into(),3=>self.tr("烘焙失败，使用实时渲染","Baking failed; using live rendering").into(),_=>String::new()}}
  fn refresh_dialog(&mut self){if self.dialog.is_some(){let hint=self.hint();let startup=startup_state();if let Some(d)=self.dialog.as_mut(){d.refresh(&self.settings,self.paused,startup,&hint);}}}
  fn open_dialog(&mut self){if let Some(d)=self.dialog.as_ref().filter(|d|d.is_open()){d.focus();return}let hint=self.hint();match SettingsDialog::open(HINSTANCE(self.host.instance),HWND(self.host.control),&self.settings,self.paused,startup_state(),&hint){Ok(d)=>self.dialog=Some(d),Err(e)=>host::message(&format!("Settings: {e}"))}}
@@ -50,7 +50,7 @@ impl App{
  fn event(&mut self,e:Event){match e{
    Event::Quit=>self.quit=true,Event::Pause=>self.pause(),Event::Menu=>self.menu(),Event::Input(e,p,t)=>{if !self.paused{let f=self.input.apply(e,t,p);self.effects(f,t)}},
    Event::Repair=>self.repair_overlay(),Event::Resume|Event::Display=>{self.pet.reset();self.input.reset();self.pet.drag(false,host::now());self.dirty=true;self.dot.hide();self.apply_pointer(true);self.host.repair()},
-   Event::TrayRestart=>{self.host.restore_tray();self.dirty=true},Event::Volume(up)=>{if !self.paused{let audible=self.volume.as_ref().map_or(true,|v|v.audible());self.pet.volume(up,audible,host::now());self.dirty=true}},Event::Mute=>self.pet.stop(),Event::Device=>{if let Some(v)=self.volume.as_mut(){v.reattach()}},Event::Bake=>self.poll_bake(),
+   Event::TrayRestart=>{self.host.restore_tray();self.dirty=true},Event::Volume(up)=>{if !self.paused{let audible=self.volume.as_ref().map_or(false,|v|v.audible());self.pet.volume(up,audible,host::now());self.dirty=true}},Event::Mute=>{self.pet.set_audible(false);self.pet.stop()},Event::Device=>{if let Some(v)=self.volume.as_mut(){v.reattach()}self.pet.reset_audio_device();self.pet.set_audible(self.volume.as_ref().map_or(false,|v|v.audible()));},Event::Bake=>self.poll_bake(),
    Event::Settings(w,l)=>{if let Some(a)=SettingAction::decode(WPARAM(w),LPARAM(l)){match a{SettingAction::Pause=>self.pause(),SettingAction::Startup(on)=>{if let Err(e)=write_startup(on){host::message(&e)}self.refresh_dialog()},SettingAction::Closed(hwnd)=>{if self.dialog.as_ref().map(|d|d.hwnd())==Some(hwnd){self.dialog=None}},SettingAction::Updates(_)=>{},_=>{let mut new=self.settings;if a.apply(&mut new){self.apply_settings(new)}}}}},
  }}
  fn menu(&mut self){let mut a=vec![(1,self.tr("设置…","Settings…").into(),false),(2,if self.paused{self.tr("恢复","Resume")}else{self.tr("暂停","Pause")}.into(),false),(0,String::new(),false),(3,self.tr("激光光标","Laser cursor").into(),self.settings.pointer==PointerMode::Laser),(4,self.tr("系统指针","System pointer").into(),self.settings.pointer==PointerMode::System),(5,self.tr("系统指针和红点","System pointer + dot").into(),self.settings.pointer==PointerMode::SystemDot),(0,String::new(),false)];let names=if self.settings.english{COAT_EN}else{COAT_ZH};for(i,n)in names.iter().enumerate(){a.push((20+i,n.to_string(),self.settings.coat as usize==i));}a.extend([(0,String::new(),false),(6,self.tr("开机静默自启","Launch at login").into(),startup_state()),(7,self.tr("以管理员身份重启","Restart as administrator").into(),false),(8,self.tr("退出","Exit").into(),false)]);match self.host.show_menu(&a){Some(1)=>self.open_dialog(),Some(2)=>self.pause(),Some(id @ 3..=5)=>{let mut s=self.settings;s.pointer=PointerMode::from_index((id-3) as i32);self.apply_settings(s)},Some(6)=>{if let Err(e)=write_startup(!startup_state()){host::message(&e)}self.refresh_dialog()},Some(7)=>self.elevate(),Some(8)=>self.quit=true,Some(id @20..=31)=>{let mut s=self.settings;s.coat=(id-20)as u8;self.apply_settings(s)},_=>{}}}
@@ -71,7 +71,7 @@ impl App{
     if !self.sleeping&&t>=self.next{
      let p=if self.mode.benchmark(){self.benchmark_position(t)}else{host::cursor_pos().unwrap_or_else(||{let p=self.pet.state();(p.x,p.y)})};
      if !self.mode.benchmark(){let pressed=unsafe{host::GetAsyncKeyState(1)}<0;let f=self.input.sample(p,Some(pressed));self.effects(f,t);}
-     let dt=(t-self.last).clamp(0.001,0.1);let period=self.pet.render(p,t,dt)?;
+     self.pet.set_audible(self.volume.as_ref().map_or(false,|v|v.audible()));let dt=(t-self.last).clamp(0.001,0.1);let period=self.pet.render(p,t,dt)?;
      if !self.mode.benchmark()&&self.settings.pointer==PointerMode::SystemDot&&!self.input.dragging{self.dot.show(p)?}else{self.dot.hide()}
      if self.total>0{let gap=t-self.last;self.shortest=self.shortest.min(gap);self.worst=self.worst.max(gap);if self.mode.benchmark(){self.intervals.push(gap)}}
      if self.mode==Mode::Idle&&(9.0..18.0).contains(&(t-self.start)){self.sleep_frames+=1}

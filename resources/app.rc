@@ -1,11 +1,11 @@
 #pragma code_page(65001)
 #include <windows.h>
 #include "sound_ids.h"
-101 ICON "upstream/Assets/AppIcon.ico"
+101 ICON "assets/AppIcon.ico"
 1 RT_MANIFEST "resources/app.manifest"
 1 VERSIONINFO
- FILEVERSION 0,1,0,0
- PRODUCTVERSION 0,1,0,0
+ FILEVERSION 0,2,0,0
+ PRODUCTVERSION 0,2,0,0
  FILEOS VOS_NT_WINDOWS32
  FILETYPE VFT_APP
 BEGIN
@@ -14,10 +14,10 @@ BEGIN
   BLOCK "040904b0"
   BEGIN
    VALUE "FileDescription", "CatCursor Rust for Windows"
-   VALUE "FileVersion", "0.1.0"
+   VALUE "FileVersion", "0.2.0"
    VALUE "OriginalFilename", "CatCursorRust.exe"
    VALUE "ProductName", "CatCursor Rust"
-   VALUE "ProductVersion", "0.1.0"
+   VALUE "ProductVersion", "0.2.0"
   END
  END
  BLOCK "VarFileInfo"
@@ -25,42 +25,42 @@ BEGIN
   VALUE "Translation", 0x409, 1200
  END
 END
-IDR_SND_ARF1 RCDATA "upstream/Resources/Sounds/arf1.wav"
-IDR_SND_ARF2 RCDATA "upstream/Resources/Sounds/arf2.wav"
-IDR_SND_ARF3 RCDATA "upstream/Resources/Sounds/arf3.wav"
-IDR_SND_BARK1 RCDATA "upstream/Resources/Sounds/bark1.wav"
-IDR_SND_BARK2 RCDATA "upstream/Resources/Sounds/bark2.wav"
-IDR_SND_BARK3 RCDATA "upstream/Resources/Sounds/bark3.wav"
-IDR_SND_BARK4 RCDATA "upstream/Resources/Sounds/bark4.wav"
-IDR_SND_BOOF1 RCDATA "upstream/Resources/Sounds/boof1.wav"
-IDR_SND_BOOF2 RCDATA "upstream/Resources/Sounds/boof2.wav"
-IDR_SND_MEOW1 RCDATA "upstream/Resources/Sounds/meow1.wav"
-IDR_SND_MEOW2 RCDATA "upstream/Resources/Sounds/meow2.wav"
-IDR_SND_MEOW3 RCDATA "upstream/Resources/Sounds/meow3.wav"
-IDR_SND_MEOW4 RCDATA "upstream/Resources/Sounds/meow4.wav"
-IDR_SND_MEW1 RCDATA "upstream/Resources/Sounds/mew1.wav"
-IDR_SND_MEW2 RCDATA "upstream/Resources/Sounds/mew2.wav"
-IDR_SND_MUNCH RCDATA "upstream/Resources/Sounds/munch.wav"
-IDR_SND_NIBBLE RCDATA "upstream/Resources/Sounds/nibble.wav"
-IDR_SND_PANT RCDATA "upstream/Resources/Sounds/pant.wav"
-IDR_SND_PEEP1 RCDATA "upstream/Resources/Sounds/peep1.wav"
-IDR_SND_PEEP2 RCDATA "upstream/Resources/Sounds/peep2.wav"
-IDR_SND_PURR RCDATA "upstream/Resources/Sounds/purr.wav"
-IDR_SND_RUFF1 RCDATA "upstream/Resources/Sounds/ruff1.wav"
-IDR_SND_RUFF2 RCDATA "upstream/Resources/Sounds/ruff2.wav"
-IDR_SND_RUFF3 RCDATA "upstream/Resources/Sounds/ruff3.wav"
-IDR_SND_SQUEAK1 RCDATA "upstream/Resources/Sounds/squeak1.wav"
-IDR_SND_SQUEAK2 RCDATA "upstream/Resources/Sounds/squeak2.wav"
-IDR_SND_SQUEAK3 RCDATA "upstream/Resources/Sounds/squeak3.wav"
-IDR_SND_SQUEAK4 RCDATA "upstream/Resources/Sounds/squeak4.wav"
-IDR_SND_THUMP1 RCDATA "upstream/Resources/Sounds/thump1.wav"
-IDR_SND_THUMP2 RCDATA "upstream/Resources/Sounds/thump2.wav"
-IDR_SND_THUMP3 RCDATA "upstream/Resources/Sounds/thump3.wav"
-IDR_SND_THUMPLOW1 RCDATA "upstream/Resources/Sounds/thumplow1.wav"
-IDR_SND_THUMPLOW2 RCDATA "upstream/Resources/Sounds/thumplow2.wav"
-IDR_SND_WUF1 RCDATA "upstream/Resources/Sounds/wuf1.wav"
-IDR_SND_WUF2 RCDATA "upstream/Resources/Sounds/wuf2.wav"
-IDR_SND_WUF3 RCDATA "upstream/Resources/Sounds/wuf3.wav"
+IDR_SND_ARF1 RCDATA "assets/Sounds/arf1.wav"
+IDR_SND_ARF2 RCDATA "assets/Sounds/arf2.wav"
+IDR_SND_ARF3 RCDATA "assets/Sounds/arf3.wav"
+IDR_SND_BARK1 RCDATA "assets/Sounds/bark1.wav"
+IDR_SND_BARK2 RCDATA "assets/Sounds/bark2.wav"
+IDR_SND_BARK3 RCDATA "assets/Sounds/bark3.wav"
+IDR_SND_BARK4 RCDATA "assets/Sounds/bark4.wav"
+IDR_SND_BOOF1 RCDATA "assets/Sounds/boof1.wav"
+IDR_SND_BOOF2 RCDATA "assets/Sounds/boof2.wav"
+IDR_SND_MEOW1 RCDATA "assets/Sounds/meow1.wav"
+IDR_SND_MEOW2 RCDATA "assets/Sounds/meow2.wav"
+IDR_SND_MEOW3 RCDATA "assets/Sounds/meow3.wav"
+IDR_SND_MEOW4 RCDATA "assets/Sounds/meow4.wav"
+IDR_SND_MEW1 RCDATA "assets/Sounds/mew1.wav"
+IDR_SND_MEW2 RCDATA "assets/Sounds/mew2.wav"
+IDR_SND_MUNCH RCDATA "assets/Sounds/munch.wav"
+IDR_SND_NIBBLE RCDATA "assets/Sounds/nibble.wav"
+IDR_SND_PANT RCDATA "assets/Sounds/pant.wav"
+IDR_SND_PEEP1 RCDATA "assets/Sounds/peep1.wav"
+IDR_SND_PEEP2 RCDATA "assets/Sounds/peep2.wav"
+IDR_SND_PURR RCDATA "assets/Sounds/purr.wav"
+IDR_SND_RUFF1 RCDATA "assets/Sounds/ruff1.wav"
+IDR_SND_RUFF2 RCDATA "assets/Sounds/ruff2.wav"
+IDR_SND_RUFF3 RCDATA "assets/Sounds/ruff3.wav"
+IDR_SND_SQUEAK1 RCDATA "assets/Sounds/squeak1.wav"
+IDR_SND_SQUEAK2 RCDATA "assets/Sounds/squeak2.wav"
+IDR_SND_SQUEAK3 RCDATA "assets/Sounds/squeak3.wav"
+IDR_SND_SQUEAK4 RCDATA "assets/Sounds/squeak4.wav"
+IDR_SND_THUMP1 RCDATA "assets/Sounds/thump1.wav"
+IDR_SND_THUMP2 RCDATA "assets/Sounds/thump2.wav"
+IDR_SND_THUMP3 RCDATA "assets/Sounds/thump3.wav"
+IDR_SND_THUMPLOW1 RCDATA "assets/Sounds/thumplow1.wav"
+IDR_SND_THUMPLOW2 RCDATA "assets/Sounds/thumplow2.wav"
+IDR_SND_WUF1 RCDATA "assets/Sounds/wuf1.wav"
+IDR_SND_WUF2 RCDATA "assets/Sounds/wuf2.wav"
+IDR_SND_WUF3 RCDATA "assets/Sounds/wuf3.wav"
 300 DIALOGEX 0, 0, 240, 264
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_APPWINDOW

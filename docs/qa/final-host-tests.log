@@ -1,0 +1,289 @@
+   Compiling catcursor-rust v0.2.0 (<project>)
+warning: unused variable: `q`
+   --> examples/../src/render.rs:182:7
+    |
+182 |  let (q,rx,ry,_)=cam.projected(h,r);let shape=w.shade_ball(cam,h,r,s.fur,s.rim,match coat{0=>0.025,3=>0.38,_=>0.07});let m=w.mask(&...
+    |       ^ help: if this is intentional, prefix it with an underscore: `_q`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `sprite_id` is never used
+  --> examples/../src/render.rs:11:8
+   |
+11 | pub fn sprite_id(coat:u8,clip:Clip,yaw:f64,progress:f64)->u32{
+   |        ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `width`, `height`, `x`, `y`, `edge`, and `top` are never read
+  --> examples/../src/render.rs:20:23
+   |
+20 | pub struct Frame {pub width:u32,pub height:u32,pub x:i32,pub y:i32,pub pixels:Vec<u8>,edge:Vec<(f32,f32)>,top:f32}
+   |            -----      ^^^^^         ^^^^^^         ^         ^                        ^^^^                ^^^
+   |            |
+   |            fields in this struct
+   |
+   = note: `Frame` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: function `place` is never used
+  --> examples/../src/render.rs:30:8
+   |
+30 | pub fn place(frame:&Frame,pointer:(f64,f64),anchor:(f64,f64),radius:f64,min_top:f64)->(f64,f64){
+   |        ^^^^^
+
+warning: field `breathe` is never read
+  --> examples/../src/render.rs:97:189
+   |
+97 | ...ct Pose{yaw:f32,body:V,br:V,head:V,hr:V,sit:f32,lie:f32,stride:f32,step:f32,lift:f32,stretch:f32,raise_l:f32,raise_r:f32,blink:f32,mouth:f32,tail_wag:f32,roll:f32,breathe:f32}
+   |       ---- field in this struct                                                                                                                                       ^^^^^^^
+   |
+   = note: `Pose` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: function `frame_ids` is never used
+  --> examples/../src/render.rs:18:8
+   |
+18 | pub fn frame_ids(coat:u8)->Vec<u32>{let mut out=Vec::new();if coat>=12{return out}for (k,(d,n,_)) in META.iter().copied().enumerate(...
+   |        ^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `edge` and `top` are never read
+  --> examples/../src/render.rs:20:87
+   |
+20 | pub struct Frame {pub width:u32,pub height:u32,pub x:i32,pub y:i32,pub pixels:Vec<u8>,edge:Vec<(f32,f32)>,top:f32}
+   |            ----- fields in this struct                                                ^^^^                ^^^
+   |
+   = note: `Frame` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: unused variable: `q`
+   --> src/render.rs:182:7
+    |
+182 |  let (q,rx,ry,_)=cam.projected(h,r);let shape=w.shade_ball(cam,h,r,s.fur,s.rim,match coat{0=>0.025,3=>0.38,_=>0.07});let m=w.mask(&...
+    |       ^ help: if this is intentional, prefix it with an underscore: `_q`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `edge` and `top` are never read
+  --> examples/../src/render.rs:20:87
+   |
+20 | pub struct Frame {pub width:u32,pub height:u32,pub x:i32,pub y:i32,pub pixels:Vec<u8>,edge:Vec<(f32,f32)>,top:f32}
+   |            ----- fields in this struct                                                ^^^^                ^^^
+   |
+   = note: `Frame` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: fields `coat` and `scale` are never read
+  --> examples/../src/cache.rs:12:105
+   |
+12 | #[derive(Clone,Copy,Debug,Default)] pub struct BakeStatus {pub state:i32,pub total:i32,pub done:i32,pub coat:i32,pub scale:f64}
+   |                                                ---------- fields in this struct                         ^^^^         ^^^^^
+   |
+   = note: `BakeStatus` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: constant `COAT_ZH` is never used
+ --> src/config.rs:3:11
+  |
+3 | pub const COAT_ZH:[&str;12]=["黑猫","橘猫","三花猫","金渐层","熊喵喵","耄耋","小狗","巴哥犬","腊肠犬","金毛","金丝熊","灰兔"];
+  |           ^^^^^^^
+  |
+  = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `COAT_EN` is never used
+ --> src/config.rs:4:11
+  |
+4 | pub const COAT_EN:[&str;12]=["Black Cat","Orange Cat","Calico Cat","Golden Shaded Cat","Panda Cat","Maodie","Brown Dog","Pug","Dachsh...
+  |           ^^^^^^^
+
+warning: function `appdata_dir` is never used
+  --> src/config.rs:13:8
+   |
+13 | pub fn appdata_dir()->io::Result<PathBuf>{env::var_os("LOCALAPPDATA").filter(|v|!v.is_empty()).map(PathBuf::from).ok_or_else(||io::E...
+   |        ^^^^^^^^^^^
+
+warning: function `preference_path` is never used
+  --> src/config.rs:14:8
+   |
+14 | pub fn preference_path()->io::Result<PathBuf>{Ok(appdata_dir()?.join("CatCursorPure").join("preferences.txt"))}
+   |        ^^^^^^^^^^^^^^^
+
+warning: function `legacy_path` is never used
+  --> src/config.rs:15:8
+   |
+15 | pub fn legacy_path()->io::Result<PathBuf>{Ok(appdata_dir()?.join("CatCursorRust").join("preferences.txt"))}
+   |        ^^^^^^^^^^^
+
+warning: associated items `load` and `save` are never used
+  --> src/config.rs:31:8
+   |
+19 | impl Settings {
+   | ------------- associated items in this implementation
+...
+31 | pub fn load()->io::Result<Self>{let new=preference_path()?;let old=legacy_path()?;let fallback=appdata_dir()?.join("CatCursor").join...
+   |        ^^^^
+32 | pub fn load_from_paths(new:&Path,legacy:&Path)->io::Result<Self>{match read_small(new){Ok(t)=>Ok(Self::parse(&t)),Err(e) if e.kind()...
+33 | pub fn save(&self)->io::Result<()>{self.save_to(&preference_path()?)}
+   |        ^^^^
+
+warning: variants `LeftUp` and `MiddleDown` are never constructed
+ --> src/input.rs:3:39
+  |
+3 | pub enum InputEvent { Move, LeftDown, LeftUp, RightDown, MiddleDown, Wheel { delta: i16, horizontal: bool }, TouchScroll }
+  |          ----------                   ^^^^^^             ^^^^^^^^^^
+  |          |
+  |          variants in this enum
+  |
+  = note: `InputEvent` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: method `reset` is never used
+  --> src/input.rs:13:12
+   |
+11 | impl InputState {
+   | --------------- method in this implementation
+12 |     pub fn set_paused(&mut self,paused:bool){self.pause...
+13 |     pub fn reset(&mut self){self.set_paused(self.paused);}
+   |            ^^^^^
+
+warning: enum `Wake` is never used
+ --> src/pump.rs:4:50
+  |
+4 | #[derive(Debug,Clone,Copy,PartialEq,Eq)]pub enum Wake{Deadline,Message,External(usize)}
+  |                                                  ^^^^
+
+warning: method `scale` is never used
+ --> src/motion.rs:6:20
+  |
+6 | impl Screen{pub fn scale(&self,size:u16)->f64{self.dpi.clamp(0.5,8.)*f64::from(size)/200.}}
+  | -----------        ^^^^^
+  | |
+  | method in this implementation
+
+warning: fields `scale` and `alpha` are never read
+ --> src/motion.rs:9:32
+  |
+9 | pub struct Draw{pub id:u32,pub scale:f64,pub frame:Rc<Frame>,pub x:f64,pub y:f64,pub alpha:u8}
+  |            ----                ^^^^^                                                 ^^^^^
+  |            |
+  |            fields in this struct
+
+warning: field `cues` is never read
+  --> src/motion.rs:10:85
+   |
+10 | pub struct Step{pub cat:Draw,pub yarn:Option<Draw>,pub period:f64,pub clip:Clip,pub cues:SoundCue}
+   |            ---- field in this struct                                                ^^^^
+
+warning: methods `reset_screen` and `stop_happy` are never used
+  --> src/motion.rs:21:9
+   |
+20 | impl Motion{
+   | ----------- methods in this implementation
+21 |  pub fn reset_screen(&mut self){self.screen=None;self.reset_gesture();self.released=-10.;}
+   |         ^^^^^^^^^^^^
+22 |  fn reset_gesture(&mut self){self.shake.reset();self.gesture=None;self.gesture_ready=-10.;}
+23 |  pub fn stop_happy(&mut self){self.turn_sound=false;}
+   |         ^^^^^^^^^^
+
+warning: field `breathe` is never read
+  --> src/render.rs:97:189
+   |
+97 | ...ct Pose{yaw:f32,body:V,br:V,head:V,hr:V,sit:f32,lie:f32,stride:f32,step:f32,lift:f32,stretch:f32,raise_l:f32,raise_r:f32,blink:f32,mouth:f32,tail_wag:f32,roll:f32,breathe:f32}
+   |       ---- field in this struct                                                                                                                                       ^^^^^^^
+   |
+   = note: `Pose` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: fields `coat` and `scale` are never read
+  --> src/cache.rs:12:105
+   |
+12 | #[derive(Clone,Copy,Debug,Default)] pub struct BakeStatus {pub state:i32,pub total:i32,pub done:i32,pub coat:i32,pub scale:f64}
+   |                                                ---------- fields in this struct                         ^^^^         ^^^^^
+   |
+   = note: `BakeStatus` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: fields `off` and `len` are never read
+  --> src/cache.rs:16:61
+   |
+16 | #[derive(Clone,Copy)] struct Record{x:i32,y:i32,w:u32,h:u32,off:u64,len:u32}
+   |                              ------ fields in this struct   ^^^     ^^^
+   |
+   = note: `Record` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: fields `path` and `records` are never read
+  --> src/cache.rs:17:13
+   |
+17 | struct Disk{path:PathBuf,records:HashMap<u32,Record>}
+   |        ---- ^^^^         ^^^^^^^
+   |        |
+   |        fields in this struct
+
+warning: method `load` is never used
+  --> src/cache.rs:35:14
+   |
+35 | impl Disk{fn load(&self,id:u32)->Result<Option<Frame>,String>{let Some(r)=self.records.get(&id).copied()else{return Ok(None)};let mu...
+   | ---------    ^^^^
+   | |
+   | method in this implementation
+
+warning: field `mem` is never read
+  --> src/cache.rs:43:23
+   |
+43 | pub struct FrameCache{mem:Memory,baked:bool,target:Option<Target>,disk:Option<Disk>,shared:Arc<Shared>,worker_started:bool}
+   |            ---------- ^^^
+   |            |
+   |            field in this struct
+
+warning: methods `set_baked`, `clear`, and `frame` are never used
+  --> src/cache.rs:47:9
+   |
+45 | impl FrameCache{
+   | --------------- methods in this implementation
+46 |  pub fn new()->Self{Self{mem:Memory::new(),baked:false,target:None,disk:None,shared:Arc::new(Shared{generation:AtomicU64::new(0),sig...
+47 |  pub fn set_baked(&mut self,on:bool){if self.baked==on{return}self.baked=on;let target=self.target;self.cancel();self.target=target;...
+   |         ^^^^^^^^^
+...
+52 |  pub fn clear(&mut self){self.mem.clear()}
+   |         ^^^^^
+53 |  pub fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{let t=Target::new(0,scale).ok_or("invalid scale")?;let key=(id,t...
+   |         ^^^^^
+
+warning: `catcursor-rust` (example "render_preview") generated 5 warnings (3 duplicates)
+warning: `catcursor-rust` (example "full_scan") generated 5 warnings (run `cargo fix --example "full_scan" -p catcursor-rust` to apply 1 suggestion)
+warning: `catcursor-rust` (example "cache_probe") generated 5 warnings (3 duplicates)
+warning: `catcursor-rust` (bin "CatCursorRust" test) generated 21 warnings (run `cargo fix --bin "CatCursorRust" -p catcursor-rust --tests` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 9.94s
+     Running unittests src/main.rs (target/release/build/catcursor-rust/83a2cd2050c0bfae/out/CatCursorRust-83a2cd2050c0bfae)
+
+running 32 tests
+test audio_native::tests::malformed_wave_rejected ... ok
+test audio_native::tests::species_coverage ... ok
+test cache::tests::disabling_cancels_without_disk ... ok
+test cache::tests::ids_match_upstream ... ok
+test cache::tests::png_roundtrip ... ok
+test cache::tests::lru_is_bounded ... ok
+test config::tests::old_format ... ok
+test cache::tests::staging_cleanup_on_unwind ... ok
+test config::tests::malformed_safe ... ok
+test config::tests::legacy_read_only ... ok
+test config::tests::defaults ... ok
+test config::tests::v15_round_trip ... ok
+test cursor_art::tests::exact_dot_anchor_and_alpha ... ok
+test audio_native::tests::all_original_wavs_are_pcm ... ok
+test cursor_art::tests::invalid_does_not_mutate ... ok
+test gesture::tests::fast_reversals ... ok
+test gesture::tests::gentle_reversals ... ok
+test gesture::tests::reset_on_bad_time ... ok
+test gesture::tests::straight_is_not_shake ... ok
+test input::tests::clicks_drag_release_pause ... ok
+test input::tests::scroll_dedup_and_directions ... ok
+test input::tests::ptp_real_motion_and_no_pinch ... ok
+test cursor_art::tests::fish_link_hotspot_matches_upstream_geometry ... ok
+test pump::tests::unique_ids ... ok
+test render::tests::bounds_and_clearance ... ok
+test motion::tests::actions_progress_and_timeouts ... ok
+test motion::tests::negative_monitor_and_clearance ... ok
+test motion::tests::sleep_wake_drag_and_release ... ok
+test cursor_art::tests::all_shapes_and_sizes_have_correct_pm_alpha ... ok
+test render::tests::animation_changes ... ok
+test cache::tests::rendered_alpha_png_exact ... ok
+test render::tests::all_coats_and_clips ... ok
+
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.64s
+

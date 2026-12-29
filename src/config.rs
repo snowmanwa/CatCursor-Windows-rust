@@ -11,8 +11,8 @@ impl Default for Settings{fn default()->Self{Self{coat:0,size:78,opacity:100,poi
 fn flag(s:&str)->Option<bool>{s.parse::<i32>().ok().map(|v|v!=0)}
 fn useful_size(s:&str)->Option<u16>{s.parse::<u16>().ok().filter(|v|matches!(v,55|78|116))}
 pub fn appdata_dir()->io::Result<PathBuf>{env::var_os("LOCALAPPDATA").filter(|v|!v.is_empty()).map(PathBuf::from).ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"LOCALAPPDATA unavailable"))}
-pub fn preference_path()->io::Result<PathBuf>{Ok(appdata_dir()?.join("CatCursorRust").join("preferences.txt"))}
-pub fn legacy_path()->io::Result<PathBuf>{Ok(appdata_dir()?.join("CatCursor").join("preferences.txt"))}
+pub fn preference_path()->io::Result<PathBuf>{Ok(appdata_dir()?.join("CatCursorPure").join("preferences.txt"))}
+pub fn legacy_path()->io::Result<PathBuf>{Ok(appdata_dir()?.join("CatCursorRust").join("preferences.txt"))}
 const MAX_CONFIG:u64=64*1024;
 fn read_small(path:&Path)->io::Result<String>{let f=File::open(path)?;let mut bytes=Vec::new();f.take(MAX_CONFIG+1).read_to_end(&mut bytes)?;if bytes.len() as u64>MAX_CONFIG{return Err(io::Error::new(io::ErrorKind::InvalidData,"preferences file exceeds 64 KiB"))};String::from_utf8(bytes).map_err(|_|io::Error::new(io::ErrorKind::InvalidData,"preferences not UTF-8"))}
 static TEMP_SEQ:AtomicU64=AtomicU64::new(0);
@@ -28,7 +28,7 @@ pub fn parse(text:&str)->Self{let mut s=Self::default();let mut t=text.trim_star
  s.baked=explicit_baked.unwrap_or(legacy_baked);s
 }
 pub fn serialize(&self)->String{let coat=COAT_KEYS.get(usize::from(self.coat)).unwrap_or(&COAT_KEYS[0]);let size=if matches!(self.size,55|78|116){self.size}else{78};format!("{}\n{}\n{}\nfps=60\nsounds={}\nopacity={}\npointer={}\nbaked={}\nupdates={}\nlanguage={}\n",coat,size,u8::from(self.shapes),u8::from(self.sounds),self.opacity.clamp(10,100),self.pointer as u8,u8::from(self.baked),u8::from(self.updates),if self.english{"en"}else{"zh-Hans"})}
-pub fn load()->io::Result<Self>{Self::load_from_paths(&preference_path()?,&legacy_path()?)}
+pub fn load()->io::Result<Self>{let new=preference_path()?;let old=legacy_path()?;let fallback=appdata_dir()?.join("CatCursor").join("preferences.txt");Self::load_from_paths(&new,if old.exists(){&old}else{&fallback})}
 pub fn load_from_paths(new:&Path,legacy:&Path)->io::Result<Self>{match read_small(new){Ok(t)=>Ok(Self::parse(&t)),Err(e) if e.kind()==io::ErrorKind::NotFound=>match read_small(legacy){Ok(t)=>{let mut s=Self::parse(&t);if s.pointer==PointerMode::Laser{s.pointer=PointerMode::System;}s.updates=false;Ok(s)},Err(e) if e.kind()==io::ErrorKind::NotFound=>Ok(Self::default()),Err(e)=>Err(e)},Err(e)=>Err(e)}}
 pub fn save(&self)->io::Result<()>{self.save_to(&preference_path()?)}
 pub fn save_to(&self,path:&Path)->io::Result<()>{let parent=path.parent().filter(|p|!p.as_os_str().is_empty()).ok_or_else(||io::Error::new(io::ErrorKind::InvalidInput,"missing preferences directory"))?;fs::create_dir_all(parent)?;let bytes=self.serialize();

@@ -1,4 +1,4 @@
-# Build from a Visual Studio x64 Developer PowerShell with C++ workload + Windows SDK and Rust installed.
+# Build from a Visual Studio x64 Developer PowerShell with MSVC linker + Windows SDK resource compiler and Rust installed.
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $env:RUSTFLAGS = "-C target-feature=+crt-static"

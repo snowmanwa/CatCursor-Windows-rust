@@ -1,0 +1,3 @@
+#[path="../src/render.rs"] mod render;
+use std::time::Instant;
+fn main(){let start=Instant::now();let mut count=0usize;let mut bad=0usize;for coat in 0..12u8{for id in render::frame_ids(coat){match std::panic::catch_unwind(||render::render(id,0.39)){Ok(Ok(f))=>{if f.pixels.iter().skip(3).step_by(4).all(|&a|a==0){eprintln!("empty coat={coat} id={id}");bad+=1}},Ok(Err(e))=>{eprintln!("error coat={coat} id={id}: {e}");bad+=1},Err(_)=>{eprintln!("panic coat={coat} id={id}");bad+=1}}count+=1;}println!("coat {coat} scanned; count={count} bad={bad}");}println!("full Rust render scan: {count} frames, {bad} errors, elapsed {:?}",start.elapsed());assert_eq!(bad,0);}
