@@ -12,9 +12,9 @@
 
 ## 下载与使用
 
-[GitHub Releases](https://github.com/snowmanwa/CatCursor-Windows-rust/releases) · 如果 Release 尚在生成，可通过仓库内下载：
+[GitHub Release · v0.1.0 Preview](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.1.0)
 
-- [Windows x64 便携版（v0.1.0）](releases/v0.1.0/CatCursor-Rust-v0.1.0-Windows-x64.zip)
+- [Windows x64 便携版（v0.1.0）](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.1.0/CatCursor-Rust-v0.1.0-Windows-x64.zip) · [仓库镜像](releases/v0.1.0/CatCursor-Rust-v0.1.0-Windows-x64.zip)
 - [SHA-256 校验文件](releases/v0.1.0/checksums.txt)
 
 解压后运行 `CatCursorRust.exe`。请先退出正在运行的原版 CatCursor；同一时间只允许运行一个实例。右键系统托盘猫猫图标进入设置，双击托盘图标暂停或恢复。
