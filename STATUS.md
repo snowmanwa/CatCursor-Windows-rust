@@ -1,5 +1,5 @@
-# v0.3.0 — Public preview
+# v0.4.0 — Public preview
 
-The realtime command generator passed all 1,516 independently generated original MSVC golden/extension cases and their raw BGRA and production crop SHA-256 comparisons. This is not a replay or atlas. Production QA after the arithmetic fix also passed 540 DPI/size/alpha rows and 1,698 black-cat cache frames.
+Upstream Windows 1.6 behavior is integrated, including native system-theme settings, fullscreen auto-quiet, frame-rate limits, wake behavior, volume-directed audio event routing and own-repository update notifications. Final MSVC/Rust parity is 1516/1516; production QA 69 unit tests, 7 groups, 540 DPI/size/alpha comparisons and 1698 black-cat cache frames passed. Native modern and legacy settings passed the corrected independent UI job. See [final evidence](docs/v04-final-qa.md).
 
-Known limitations: rabbit predecessor-dependent ear fold means cached and arbitrary realtime histories can differ; user-reported sparse sound needs verification; physical Windows 11 mixed-monitor/DPI and prolonged interaction are not yet fully tested. Do not misrepresent this preview as complete feature equivalence. See docs/v03-strict-windows-qa.md and docs/v03-final-production.md.
+Known limits: headless Windows Server has no active audio output, so optional XAudio2 device smoke failed and physical sound remains unverified. Rabbit predecessor-dependent ear folding still limits arbitrary-history cached/realtime equivalence. Physical Windows 11 mixed DPI, multiple monitors and exclusive game behavior are not certified.

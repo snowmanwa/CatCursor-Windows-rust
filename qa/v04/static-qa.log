@@ -1,0 +1,6 @@
+tag v1.6.0 7b6ddb85e858127a4d8c4ff6a757fbfb3f559a1d
+36/36 exact tag WAV bytes and PCM 44.1kHz mono 16-bit
+12/12 exact species pack mapping; 0.7/0.35 directional cooldown; original .65/.45 gains preserved
+static exact event plumbing, preserved mute/drag gates, no microphone or system-volume setter
+frozen base patch applies cleanly, base untouched
+LIMIT: no Rust toolchain / Windows audio device in current cloud. Rust tests and physical sound are not executed here.

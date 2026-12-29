@@ -1,0 +1,30 @@
+name: Publish v0.4.0 public preview
+on:
+  push:
+    branches: ['main']
+    paths: ['.github/workflows/release-v04.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish exact existing verified QA ZIP
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          file=CatCursor-Rust-v0.4.0-Windows-x64.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18165446715/zip" > "$file"
+          echo "515f6814722f55aa9fe80036496c9177ceffccdf5c5251ccc90a68c5bcb5f9ec  $file" | sha256sum --check -
+          if gh release view v0.4.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release exists; refusing to overwrite.' >&2; exit 1
+          fi
+          gh release create v0.4.0 "$file" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'CatCursor v0.4.0 — Native Windows preview' --prerelease --notes-file docs/RELEASE-v0.4.0.md
+          gh release view v0.4.0 --repo "$GITHUB_REPOSITORY" --json url,tagName,isPrerelease,assets

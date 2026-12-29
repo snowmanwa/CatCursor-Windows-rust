@@ -45,6 +45,8 @@ impl Pet{
  pub fn config(&mut self,s:&Settings)->Result<(),String>{if s.coat>=12||!matches!(s.size,55|78|116)||!(10..=100).contains(&s.opacity){return Err("invalid pet settings".into())}self.settings=*s;self.cache.set_baked(s.baked);if !s.sounds{self.stop()}self.cat.reset();self.yarn.reset();Ok(())}
  fn cue(&mut self,s:SoundCue){if s.stop_happy{self.audio.stop_happy();}if s.start_happy&&self.settings.sounds&&self.audible{self.audio.turn(self.settings.coat,2.6);}}
  pub fn render(&mut self,p:(i32,i32),t:f64,dt:f64)->Result<f64,String>{let sc=screen(p);if self.settings.baked{self.cache.set_target(self.settings.coat,sc.scale(self.settings.size));}let settings=self.settings;let cache=&mut self.cache;let step=self.motion.tick(p,t,dt,sc,settings.coat,settings.size,settings.opacity,settings.sounds&&self.audible,|id,scale|cache.frame(id,scale))?;self.cue(step.cues);self.cat.show(&step.cat)?;if let Some(yarn)=step.yarn{let was_hidden=!self.yarn.shown;self.yarn.show(&yarn)?;if was_hidden{unsafe{SetWindowPos(self.cat.hwnd,-1isize as H,0,0,0,0,0x1|0x2|0x10|0x200);}}}else{self.yarn.hide();}Ok(step.period)}
+ pub fn set_cap_hz(&mut self,hz:u32){self.motion.set_cap_hz(hz);}
+ pub fn screen_key(&self)->Option<usize>{self.motion.screen_key()}
  pub fn play(&mut self,action:i32,t:f64){if let Some(cue)=self.motion.trigger(action,t){self.cue(cue);}}
  pub fn drag(&mut self,d:bool,t:f64){self.motion.set_drag(d,t);}
  pub fn reset(&mut self){self.motion.reset_screen();self.cat.reset();self.yarn.hide();self.yarn.reset();}
@@ -55,6 +57,8 @@ impl Pet{
  pub fn poll_bake(&mut self)->BakeStatus{self.cache.poll()}
  pub fn state(&self)->PetState{PetState{x:self.motion.last.0,y:self.motion.last.1,drag:self.motion.drag as i32,dpi:self.motion.dpi}}
  pub fn set_audible(&mut self,value:bool){if self.audible&&!value{self.stop();}self.audible=value;}
+ pub fn preview_sound(&mut self,coat:u8,t:f64){if coat<12&&self.settings.sounds&&self.audible{self.audio.call(coat,true,t,true);}}
+ pub fn prepare_audio(&mut self){if self.settings.sounds{self.audio.prepare();}}
  pub fn reset_audio_device(&mut self){self.audio.reset_device();self.motion.stop_happy();}
  pub fn volume(&mut self,up:bool,audible:bool,t:f64){self.set_audible(audible);if self.motion.drag{return}self.play(14,t);if self.settings.sounds&&self.audible{self.audio.call(self.settings.coat,up,t,audible);}}
 }

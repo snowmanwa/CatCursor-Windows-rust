@@ -8,9 +8,10 @@ use windows::{core::{Result,Error,HRESULT,PCWSTR},Win32::{Foundation::{HANDLE,HW
 fn bad_arg()->Error{Error::from_hresult(HRESULT(0x80070057u32 as i32))}
 fn bad_wait()->Error{Error::from_hresult(HRESULT(0x80004005u32 as i32))}
 fn ms(d:Duration)->u32{(d.as_nanos().saturating_add(999_999)/1_000_000).min(u128::from(INFINITE-1))as u32}
-pub struct Scheduler{timer:HANDLE,armed:bool}
+pub struct Scheduler{timer:HANDLE,armed:bool,high_res:bool}
 impl Scheduler{
-pub fn new()->Result<Self>{let timer=unsafe{CreateWaitableTimerExW(None,PCWSTR::null(),CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS.0)}.or_else(|_|unsafe{CreateWaitableTimerW(None,false,PCWSTR::null())})?;Ok(Self{timer,armed:false})}
+pub fn new()->Result<Self>{let high=unsafe{CreateWaitableTimerExW(None,PCWSTR::null(),CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS.0)};let high_res=high.is_ok();let timer=high.or_else(|_|unsafe{CreateWaitableTimerW(None,false,PCWSTR::null())})?;Ok(Self{timer,armed:false,high_res})}
+pub fn high_resolution(&self)->bool{self.high_res}
 pub fn disarm(&mut self){if self.armed{let _=unsafe{CancelWaitableTimer(self.timer)};self.armed=false;}}
 fn result(result:u32,has_timer:bool,n:usize)->Result<Wake>{if result==WAIT_FAILED.0{return Err(Error::from_win32());}if result==WAIT_TIMEOUT.0{return Ok(Wake::Deadline);}let idx=result.checked_sub(WAIT_OBJECT_0.0).ok_or_else(bad_wait)? as usize;let offset=has_timer as usize;if has_timer&&idx==0{return Ok(Wake::Deadline);}if idx>=offset&&idx<n+offset{return Ok(Wake::External(idx-offset));}if idx==n+offset{return Ok(Wake::Message);}Err(bad_wait())}
 pub fn wait(&mut self,delay:Option<Duration>,extra:&[HANDLE])->Result<Wake>{let Some(delay)=delay else{return self.wait_idle(None,extra);};if extra.len()>62{return Err(bad_arg());}if delay.is_zero(){self.disarm();return Ok(Wake::Deadline);}let ticks=delay.as_nanos().saturating_add(99)/100;let due=-(ticks.max(1).min(i64::MAX as u128)as i64);unsafe{SetWaitableTimer(self.timer,&due,0,None,None,false)}?;self.armed=true;let handles:Vec<HANDLE>=std::iter::once(self.timer).chain(extra.iter().copied()).collect();let result=unsafe{MsgWaitForMultipleObjectsEx(Some(&handles),INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE)};if result==WAIT_OBJECT_0{self.armed=false;}Self::result(result.0,true,extra.len())}

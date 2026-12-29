@@ -1,53 +1,53 @@
 # CatCursor Windows · Rust
 
-轻量、离线的 Windows 桌面动物伙伴。以原版 [libook/CatCursor-Windows](https://github.com/libook/CatCursor-Windows) 为基础，使用 **Rust + Win32 + Direct2D** 重写运行时。
-
-**v0.3.0 预览版**：从 v0.2 的近似矢量重绘升级为原版实时三维骨架、物种细节及绘制命令移植。实际 Windows MSVC 验收通过 1,516 个独立样本的命令流、600×600 BGRA 和裁剪三项完全一致。它并不是通过预渲染图片或回放原版命令模拟出来的。
-
-![v0.3 Windows MSVC 实际实时渲染：12 款动物坐姿（原始帧组合展示）](docs/actual-live-preview.png)
+Windows 原生桌面动物伙伴。基于 [libook/CatCursor-Windows](https://github.com/libook/CatCursor-Windows) 的 MIT 项目，采用 **Rust + Win32 + Direct2D**，实时计算原版动物的骨架、动作、轮廓和毛色，无需 WebView2、Electron、Node.js 或 Python。
 
 ## 下载 / Download
 
-- [Windows x64 v0.3.0 预览版](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.3.0)
-- [可下载 ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.3.0/CatCursor-Rust-v0.3.0-Windows-x64.zip)
-- [v0.2.0 旧版](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.2.0)
+- [v0.4.0 Windows x64](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.4.0)
+- [便携 ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.4.0/CatCursor-Rust-v0.4.0-Windows-x64.zip)
+- [历史 v0.3.0](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.3.0)
 
-退出正在运行的其它 CatCursor 实例，解压至独立目录，双击 `CatCursorRust.exe`。无需安装 Node.js、Python 或 Electron，不需要更改系统安全设置。右键系统托盘图标打开设置、暂停或退出。
+退出正在运行的其它 CatCursor，解压至独立目录后双击 `CatCursorRust.exe`。右键系统托盘图标进入设置或暂停、退出。
 
-## 有什么新变化
+![12种动物实际Windows原生渲染](docs/actual-live-preview.png)
 
-- 12 种动物和原版 18 个动作片段，包括走路、奔跑、坐卧、睡醒、伸懒腰、抬爪、旋转、叫声和毛线球。
-- 原版 f64 姿态、骨架求解、椭球投影、轮廓阴影、物种专用钩子与 Direct2D 绘制命令改为 Rust 实时生成。
-- 支持透明分层窗口、尺寸、透明度、DPI 缩放、声音开关与可选帧烘焙。默认使用实时渲染。
-- 125%/175% DPI 下缓存使用精确比例位模式；新缓存与旧版隔离。同步修正 Direct2D / COM 线程资源生命周期。
-- 保留原版动物音效 WAV 与图标资源。生产运行时不链接 C++、不执行 JavaScript，不新增网络请求。原 C++ 仅用于独立 QA 验证。
+## v0.4 · 跟进原版 1.6（公开预览）
 
-## 验收情况
+- **全新 Win11 风格设置**：左侧真实动物预览、实际运行状态、试听与暂停；右侧12种动物卡、指针、尺寸、透明度及偏好。设置分批应用，支持中英文、恢复默认、滚动与 DPI 缩放，窗口无法建立时回退至原生旧设置。
+- **跟随系统主题**：Windows 亮色/暗色自动刷新；深灰蓝暗色背景和橙色强调。DWM 特效视系统支持情况启用，旧系统保留可读的原生回退。
 
-| Windows Server 2025 验收 | 结果 |
+| 亮色 | 暗色 |
 |---|---|
-| 原版 MSVC 与 Rust 分别实时生成命令 | 1,516/1,516 SHA-256 一致 |
-| 独立 600×600 BGRA 和实际裁剪 | 1,516/1,516 零差异 |
-| 12 皮肤 × 5 DPI × 3 尺寸 × 3 透明度 | 540/540 通过 |
-| 黑猫全部烘焙帧、取消、重启、旧缓存隔离 | 1,698/1,698 通过 |
-| Win32 分层窗口及桌面合成测试 | 180/180 通过 |
-| 同机实时 benchmark | 58.70 FPS；v0.1 混合版 58.41 FPS |
+| ![亮色实际窗口](docs/v04-settings-light.png) | ![暗色实际窗口](docs/v04-settings-dark.png) |
 
-**证据：** [严格 MSVC CI](https://github.com/snowmanwa/CatCursor-Windows-rust/actions/runs/52556128856) · [最终源码生产复验](https://github.com/snowmanwa/CatCursor-Windows-rust/actions/runs/52556933075) · [逐样本 SHA-256 表](docs/windows-msvc-1516-final.csv) · [完整技术报告](docs/v03-strict-windows-qa.md) · [最终整体复验](docs/v03-final-production.md)。
+[亮色偏好设置](docs/v04-settings-light-preferences.png) · [暗色偏好设置](docs/v04-settings-dark-preferences.png)
 
-这些结论来自定量 CI，非实体 Win11 全场景测试。19,672 帧在 Linux 的独立命令对照已验证，但不将其冒充 Windows 所有帧的逐像素验证。
+- **全屏/游戏自动静默**：进入全屏隐藏三层并恢复系统指针，暂停音效、监听和后台烘焙；离开自动恢复，与手动暂停独立。普通最大化窗口不被视作全屏。
+- **帧率上限**：自动刷新（最高120Hz）、60 FPS、30 FPS；休息动作仍按对应低帧率运行。不因切换帧率重烘焙。
+- **睡眠和唤醒**：睡眠中轻微鼠标移动不会立即惊醒；慢速/快速移动分别触发原版唤醒。
+- **音量互动**：音量升降各用对应音包，轻晃呼噜、静音停止；改善 XAudio2 初始化、失效恢复、默认输出端点切换及过期通知。普通点击、滚动、拖动和奔跑不额外强行添加声效。
+- **更新提醒**：默认开启，可关闭。启动与24小时周期检查本项目 GitHub 最新正式 Release，仅提示用户打开官方下载页，不自动下载、执行或安装。旧Rust配置曾强制关闭时一次性迁移，显式关闭后尊重该选择。
 
-## 已知问题与后续
+## 隐私与安全
 
-- 灰兔原版折耳姿态依赖上一帧；任意前驱下，当前烘焙缓存与实时帧可能不同。建议灰兔使用实时模式，后续修正。
-- 用户实机反馈声音触发偏少；音效触发映射、音频设备与长期实际交互还需验收。
-- 真实 Win11 多屏混合 DPI、系统鼠标拖动、长时运行未完成全量验收。v0.3 暂作为公开预览，后续版本继续处理，欢迎提交可复现的 Issue。
+界面、动画、音效与缓存均在本机运行。音量交互只监听 Windows 默认输出端点的音量/静音变化，不录音、不上传音量或鼠标信息。更新检查只向固定本仓库 HTTPS Release 地址请求公开版本信息；关闭后停止新请求。无自动安装、无远程命令执行。
 
-## 从源码构建
+## Native QA
 
-环境：Windows x64、Rust stable（CI 1.100.1）、Visual Studio MSVC x64 Build Tools（CI 19.52.37032.0）、Windows SDK resource compiler。
+独立参考源锁定 [CatCursor-Windows v1.6.0](https://github.com/libook/CatCursor-Windows/releases/tag/v1.6.0)（7b6ddb85e858127a4d8c4ff6a757fbfb3f559a1d）。历史 v0.3 的原版逐像素证据保留；v0.4 重新核验 Windows 原生渲染和应用行为。
 
-在 Visual Studio x64 Developer PowerShell：
+- [原1.6源码差异与逐项SHA](qa/v16/upstream-render-diff.json)
+- [v0.4 测试记录](docs/v04-final-qa.md)
+- [v0.3 历史严格验证](docs/v03-strict-windows-qa.md)
+
+### 已知边界
+
+Windows Server CI 不是实体 Win11 混合 DPI、多屏和真实声卡测试。灰兔原始折耳依赖前驱状态，任意历史中的烘焙帧与实时帧不一定相同，建议灰兔使用实时模式。普通音量事件测试通过，但 CI 没有活动输出端点，实际 XAudio2 输出探测未通过；试听、音量联动与切换声卡需实体设备确认。若系统不支持现代窗口样式和 DWM 效果，仍可使用原生窗口功能。
+
+## Build from source
+
+Windows x64 Visual Studio MSVC Build Tools、Windows SDK、Rust stable，进入 x64 Developer PowerShell：
 
 ```powershell
 git clone https://github.com/snowmanwa/CatCursor-Windows-rust.git
@@ -55,14 +55,12 @@ cd CatCursor-Windows-rust
 .\build-windows.ps1
 ```
 
-输出：`target\x86_64-pc-windows-msvc\release\CatCursorRust.exe`。
-
-独立验证脚本位于 `qa/native/`、`qa-final/` 与 `.github/workflows/`。原版代码固定于上游提交 `96d3ba0cdf69181f7e100f278c1098d9a8d170eb`，仅编译参考验证器。
+输出 `target\x86_64-pc-windows-msvc\release\CatCursorRust.exe`。
 
 ## English
 
-A native, offline Windows desktop pet reimplemented in Rust and Win32/Direct2D. v0.3.0 is a public preview: 1,516 independently generated original-MSVC/Rust samples matched command-stream SHA-256, raw BGRA and adaptive crop exactly. See the linked QA evidence above. Rabbit cache order dependence, sound behavior and physical Windows 11 testing remain open. No claim of complete runtime equivalence is made.
+Native Rust port of the MIT-licensed CatCursor desktop pet. v0.4 follows upstream Windows 1.6 behavior, restores volume-directed animal sounds, checks the fork's own official releases, and provides a native system-theme-aware settings window. The runner uses actual independent original MSVC/Rust command and pixel comparisons; see the linked QA report for measured coverage and physical-device limitations.
 
-## 许可 / License
+## License
 
-[MIT](LICENSE)。感谢原作者 [libook](https://github.com/libook) 及原项目贡献者；保留原版 MIT 许可、署名与资源。此项目为独立 Rust 移植，不代表上游官方版本。依赖许可证位于 `licenses/`。
+[MIT](LICENSE)。感谢上游作者 [libook](https://github.com/libook) 和原项目贡献者。保留原版资源与许可证，本仓库为独立 Rust 移植，不代表原作者官方版本。
