@@ -1,9 +1,12 @@
-//! Exact upstream runtime sprite identities and clip metadata (MIT).
-//! Keep nominal rig duration distinct from Pet's actual interactive durations.
+//! Exact upstream sprite identities and clip metadata (MIT).
+//! Pinned upstream libook/CatCursor-Windows bd5ee05. Legacy 18 clip rows are
+//! deliberately unchanged; new rest-cycle clips have coat-specific metadata.
 use std::f64::consts::TAU;
+#[path="rest_clips.rs"] pub mod rest_clips;
 #[repr(u8)] #[derive(Debug,Clone,Copy,Eq,PartialEq,Hash)]
-pub enum Clip{Idle,Walk,Run,Sit,Loading,LieDown,Sleep,Wake,PawLeft,PawRight,PawBoth,SpinFall,Purr360,Stretch,Meow,Roll,Ball,BallFlip}
+pub enum Clip{Idle,Walk,Run,Sit,Loading,LieDown,Sleep,Wake,PawLeft,PawRight,PawBoth,SpinFall,Purr360,Stretch,Meow,Roll,Ball,BallFlip,NkPushIdle,NkIdle,NkSlowWalk,NkLastStep,NkPushLastStep,NkPushSlowWalk,NkPushWalk,NkPushRun,NkCircle,NkSitDown,NkSit,NkLieDown,NkEarFlickLeft,NkEarFlickRight,NkDoze,NkSleep,NkSleepTurn,NkSleepOnBack,NkWake,NkWakeFromBack,NkWakeRearStretch,NkRoll,NkSpinFall,NkProne,NkLookLeft,NkLookRight,NkLowerChin,NkChinDown,NkFollowFromSit,NkFollowFromProne,NkFollowFromChinDown,NkJumpAfterWake,NkSleep0,NkSleep1,NkSleep2,NkTurn0,NkTurn1,NkTurn2,NkWake0,NkWake1,NkWake2,NkRecover0,NkRecover1,NkRecover2,NkStretchRear0,NkStretchRear1,NkStretchRear2,NkRearRecover0,NkRearRecover1,NkRearRecover2}
 pub const CLIPS:[Clip;18]=[Clip::Idle,Clip::Walk,Clip::Run,Clip::Sit,Clip::Loading,Clip::LieDown,Clip::Sleep,Clip::Wake,Clip::PawLeft,Clip::PawRight,Clip::PawBoth,Clip::SpinFall,Clip::Purr360,Clip::Stretch,Clip::Meow,Clip::Roll,Clip::Ball,Clip::BallFlip];
+pub const ALL_CLIPS:[Clip;68]=[Clip::Idle,Clip::Walk,Clip::Run,Clip::Sit,Clip::Loading,Clip::LieDown,Clip::Sleep,Clip::Wake,Clip::PawLeft,Clip::PawRight,Clip::PawBoth,Clip::SpinFall,Clip::Purr360,Clip::Stretch,Clip::Meow,Clip::Roll,Clip::Ball,Clip::BallFlip,Clip::NkPushIdle,Clip::NkIdle,Clip::NkSlowWalk,Clip::NkLastStep,Clip::NkPushLastStep,Clip::NkPushSlowWalk,Clip::NkPushWalk,Clip::NkPushRun,Clip::NkCircle,Clip::NkSitDown,Clip::NkSit,Clip::NkLieDown,Clip::NkEarFlickLeft,Clip::NkEarFlickRight,Clip::NkDoze,Clip::NkSleep,Clip::NkSleepTurn,Clip::NkSleepOnBack,Clip::NkWake,Clip::NkWakeFromBack,Clip::NkWakeRearStretch,Clip::NkRoll,Clip::NkSpinFall,Clip::NkProne,Clip::NkLookLeft,Clip::NkLookRight,Clip::NkLowerChin,Clip::NkChinDown,Clip::NkFollowFromSit,Clip::NkFollowFromProne,Clip::NkFollowFromChinDown,Clip::NkJumpAfterWake,Clip::NkSleep0,Clip::NkSleep1,Clip::NkSleep2,Clip::NkTurn0,Clip::NkTurn1,Clip::NkTurn2,Clip::NkWake0,Clip::NkWake1,Clip::NkWake2,Clip::NkRecover0,Clip::NkRecover1,Clip::NkRecover2,Clip::NkStretchRear0,Clip::NkStretchRear1,Clip::NkStretchRear2,Clip::NkRearRecover0,Clip::NkRearRecover1,Clip::NkRearRecover2];
 #[derive(Clone,Copy,Debug)] pub struct ClipMeta{pub key:&'static str,pub dirs:u32,pub count:u32,pub nominal_seconds:f64,pub looping:bool}
 pub const META:[ClipMeta;18]=[
  ClipMeta{key:"idle",dirs:16,count:6,nominal_seconds:4.,looping:true},
@@ -25,19 +28,161 @@ pub const META:[ClipMeta;18]=[
  ClipMeta{key:"ball",dirs:1,count:32,nominal_seconds:0.,looping:true},
  ClipMeta{key:"ballFlip",dirs:1,count:32,nominal_seconds:0.,looping:true},
 ];
-impl Clip{pub fn meta(self)->ClipMeta{META[self as usize]}}
-/// Equivalent to upstream Clip::at for every valid runtime yaw/progress.
-/// Round the signed direction BEFORE modulo; negative half ties round away from zero.
+
+pub const fn supports_rest_cycle(coat:u8)->bool {matches!(coat,0|1|12|13|14)}
+impl Clip{
+    pub fn from_kind(kind:u32)->Option<Self>{ALL_CLIPS.get(kind as usize).copied()}
+    /// Historical API for original 18 clips. Rest cycles must use meta_for().
+    pub fn meta(self)->ClipMeta{META[self as usize]}
+    pub fn meta_for(self,coat:u8)->Option<ClipMeta>{
+        if coat>=15{return None;}
+        let kind=self as usize;
+        if kind<18{return Some(META[kind]);}
+        let c=rest_clips::find_rest_clip(coat,self as u8)?;
+        Some(ClipMeta{key:clip_contract(kind as u32).name,dirs:c.dirs,count:c.count,nominal_seconds:c.duration,looping:c.looping})
+    }
+}
+/// Equivalent to upstream Clip::at: signed half ties round away from zero;
+/// clamp frame index BEFORE packing. Invalid rest clip for a coat returns an
+/// invalid sprite ID that the renderer rejects rather than selecting unrelated motion.
 pub fn sprite_id(coat:u8,clip:Clip,yaw:f64,progress:f64)->u32{
- let meta=clip.meta();let signed=if yaw.is_finite(){(yaw*meta.dirs as f64/TAU).round()}else{0.};
+ let coat=coat.min(14);
+ let Some(meta)=clip.meta_for(coat) else{return u32::MAX;};
+ let signed=if yaw.is_finite(){(yaw*meta.dirs as f64/TAU).round()}else{0.};
  let d=if meta.dirs>1&&signed.is_finite(){signed.rem_euclid(meta.dirs as f64)as u32}else{0};
  let f=if progress.is_finite(){(progress*meta.count as f64).trunc().clamp(0.,(meta.count-1)as f64)as u32}else{0};
- ((clip as u32)<<16)|((if clip as u8>=16{0}else{coat.min(11)as u32})<<12)|(d*meta.count+f)
+ ((clip as u32)<<16)|((if matches!(clip,Clip::Ball|Clip::BallFlip){0}else{coat as u32})<<12)|(d*meta.count+f)
 }
-/// Upstream SpriteSupply::frameIds order, including all 18 loading frames and
-/// the two yarn variants alternating by frame. Ball frames are coat-independent.
-pub fn frame_ids(coat:u8)->Vec<u32>{if coat>=12{return Vec::new()}let mut ids=Vec::with_capacity(1698);for kind in 0..16{let m=META[kind];for local in 0..m.dirs*m.count{ids.push((kind as u32)<<16|(coat as u32)<<12|local);}}for f in 0..32{ids.push(16<<16|f);ids.push(17<<16|f);}ids}
-#[cfg(test)]mod tests{use super::*;
+/// SpriteSupply::frameIds order: legacy cat clips, then eligible own rest
+/// clips followed by shared rest/gait clips, then interleaved prop frames.
+pub fn frame_ids(coat:u8)->Vec<u32>{
+ if coat>=15{return vec![];}
+ let mut ids=Vec::with_capacity(if supports_rest_cycle(coat){5554}else{1698});
+ for kind in 0..16{let m=META[kind];for local in 0..m.dirs*m.count{ids.push((kind as u32)<<16|(coat as u32)<<12|local);}}
+ if supports_rest_cycle(coat){
+    for c in rest_clips::own_clips(coat).iter().chain(rest_clips::SHARED.iter()){
+        for local in 0..c.dirs*c.count {ids.push((c.kind as u32)<<16|(coat as u32)<<12|local);}
+    }
+ }
+ for f in 0..32{ids.push(16<<16|f);ids.push(17<<16|f);} ids
+}
+#[derive(Clone,Copy,Debug,Eq,PartialEq)] pub enum ClipRole{Unknown,Idle,Locomotion,Push,Rest,Sleep,Wake,Recovery,Gesture,Action,Prop}
+#[derive(Clone,Copy,Debug,Eq,PartialEq)] pub enum PlacementClass{StableEnvelope,ExactSilhouette,Interactive}
+#[derive(Clone,Copy,Debug,Eq,PartialEq)] pub enum GaitFamily{None,FollowGait}
+#[derive(Clone,Copy,Debug)] pub struct ClipContract{pub role:ClipRole,pub placement:PlacementClass,pub family:GaitFamily,pub blend_tau:f64,pub name:&'static str}
+const fn contract(role:ClipRole,placement:PlacementClass,family:GaitFamily,blend_tau:f64,name:&'static str)->ClipContract{ClipContract{role,placement,family,blend_tau,name}}
+const CONTRACTS:[ClipContract;68]=[
+    contract(ClipRole::Idle,PlacementClass::StableEnvelope,GaitFamily::FollowGait,0.035,"clip.idle"),
+    contract(ClipRole::Locomotion,PlacementClass::StableEnvelope,GaitFamily::FollowGait,0.035,"clip.walk"),
+    contract(ClipRole::Locomotion,PlacementClass::StableEnvelope,GaitFamily::FollowGait,0.035,"clip.run"),
+    contract(ClipRole::Rest,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"clip.sit"),
+    contract(ClipRole::Action,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"clip.loading"),
+    contract(ClipRole::Rest,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"clip.lieDown"),
+    contract(ClipRole::Sleep,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"clip.sleep"),
+    contract(ClipRole::Wake,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"clip.wake"),
+    contract(ClipRole::Gesture,PlacementClass::Interactive,GaitFamily::None,0.0,"clip.pawLeft"),
+    contract(ClipRole::Gesture,PlacementClass::Interactive,GaitFamily::None,0.0,"clip.pawRight"),
+    contract(ClipRole::Gesture,PlacementClass::Interactive,GaitFamily::None,0.0,"clip.pawBoth"),
+    contract(ClipRole::Gesture,PlacementClass::Interactive,GaitFamily::None,0.0,"clip.spinFall"),
+    contract(ClipRole::Gesture,PlacementClass::Interactive,GaitFamily::None,0.0,"clip.purr360"),
+    contract(ClipRole::Action,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"clip.stretch"),
+    contract(ClipRole::Gesture,PlacementClass::Interactive,GaitFamily::None,0.0,"clip.meow"),
+    contract(ClipRole::Gesture,PlacementClass::Interactive,GaitFamily::None,0.0,"clip.roll"),
+    contract(ClipRole::Prop,PlacementClass::Interactive,GaitFamily::None,0.0,"clip.ball"),
+    contract(ClipRole::Prop,PlacementClass::Interactive,GaitFamily::None,0.0,"clip.ballFlip"),
+    contract(ClipRole::Push,PlacementClass::Interactive,GaitFamily::None,0.0,"nk.pushIdle"),
+    contract(ClipRole::Idle,PlacementClass::StableEnvelope,GaitFamily::FollowGait,0.035,"nk.idle"),
+    contract(ClipRole::Locomotion,PlacementClass::StableEnvelope,GaitFamily::FollowGait,0.035,"nk.slowWalk"),
+    contract(ClipRole::Locomotion,PlacementClass::StableEnvelope,GaitFamily::FollowGait,0.035,"nk.lastStep"),
+    contract(ClipRole::Push,PlacementClass::Interactive,GaitFamily::None,0.0,"nk.pushLastStep"),
+    contract(ClipRole::Push,PlacementClass::Interactive,GaitFamily::None,0.0,"nk.pushSlowWalk"),
+    contract(ClipRole::Push,PlacementClass::Interactive,GaitFamily::None,0.0,"nk.pushWalk"),
+    contract(ClipRole::Push,PlacementClass::Interactive,GaitFamily::None,0.0,"nk.pushRun"),
+    contract(ClipRole::Action,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.circle"),
+    contract(ClipRole::Rest,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.sitDown"),
+    contract(ClipRole::Rest,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.sit"),
+    contract(ClipRole::Rest,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.lieDown"),
+    contract(ClipRole::Rest,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.earFlickLeft"),
+    contract(ClipRole::Rest,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.earFlickRight"),
+    contract(ClipRole::Rest,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.doze"),
+    contract(ClipRole::Sleep,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.sleep"),
+    contract(ClipRole::Sleep,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.sleepTurn"),
+    contract(ClipRole::Sleep,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.sleepOnBack"),
+    contract(ClipRole::Wake,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.wake"),
+    contract(ClipRole::Wake,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.wakeFromBack"),
+    contract(ClipRole::Wake,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.wakeRearStretch"),
+    contract(ClipRole::Gesture,PlacementClass::Interactive,GaitFamily::None,0.0,"nk.roll"),
+    contract(ClipRole::Gesture,PlacementClass::Interactive,GaitFamily::None,0.0,"nk.spinFall"),
+    contract(ClipRole::Rest,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.prone"),
+    contract(ClipRole::Rest,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.lookLeft"),
+    contract(ClipRole::Rest,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.lookRight"),
+    contract(ClipRole::Rest,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.lowerChin"),
+    contract(ClipRole::Rest,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.chinDown"),
+    contract(ClipRole::Recovery,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.followFromSit"),
+    contract(ClipRole::Recovery,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.followFromProne"),
+    contract(ClipRole::Recovery,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.followFromChinDown"),
+    contract(ClipRole::Wake,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.jumpAfterWake"),
+    contract(ClipRole::Sleep,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.sleep0"),
+    contract(ClipRole::Sleep,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.sleep1"),
+    contract(ClipRole::Sleep,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.sleep2"),
+    contract(ClipRole::Rest,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.turn0"),
+    contract(ClipRole::Rest,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.turn1"),
+    contract(ClipRole::Rest,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.turn2"),
+    contract(ClipRole::Wake,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.wake0"),
+    contract(ClipRole::Wake,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.wake1"),
+    contract(ClipRole::Wake,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.wake2"),
+    contract(ClipRole::Recovery,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.recover0"),
+    contract(ClipRole::Recovery,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.recover1"),
+    contract(ClipRole::Recovery,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.recover2"),
+    contract(ClipRole::Wake,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.stretchRear0"),
+    contract(ClipRole::Wake,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.stretchRear1"),
+    contract(ClipRole::Wake,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.stretchRear2"),
+    contract(ClipRole::Recovery,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.rearRecover0"),
+    contract(ClipRole::Recovery,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.rearRecover1"),
+    contract(ClipRole::Recovery,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"nk.rearRecover2"),
+];
+const INVALID:ClipContract=contract(ClipRole::Unknown,PlacementClass::ExactSilhouette,GaitFamily::None,0.0,"invalid");
+pub fn clip_contract(kind:u32)->&'static ClipContract{CONTRACTS.get(kind as usize).unwrap_or(&INVALID)}
+pub fn is_stable_gait(kind:u32)->bool{
+ let c=clip_contract(kind);c.placement==PlacementClass::StableEnvelope&&c.family==GaitFamily::FollowGait
+}
+pub fn is_gesture(kind:u32)->bool{clip_contract(kind).role==ClipRole::Gesture}
+/// std::remainder(d, TAU), including round-to-nearest-even quotient at a
+/// half-period. Preserve the shortest root-yaw arc across the seam.
+fn yaw_remainder(d:f64)->f64 {
+    let r=d%TAU; let half=TAU*0.5;
+    if r.abs()>half || (r.abs()==half && (d/TAU).trunc()%2.0!=0.0){ r-r.signum()*TAU }else{r}
+}
+pub fn advance_gait_pose(smooth:&mut[f64;70],target:&[f64;70],alpha:f64){
+    for i in 0..70 {let d=target[i]-smooth[i];let d=if i==3{yaw_remainder(d)}else{d};smooth[i]+=d*alpha;}
+}
+
+#[cfg(test)]mod tests{
+ use super::*;
  #[test]fn negative_direction_half_ties(){assert_eq!(sprite_id(0,Clip::Walk,-TAU/32.,0.)&4095,15*24);assert_eq!(sprite_id(0,Clip::Walk,TAU/32.,0.)&4095,24);assert_eq!(sprite_id(0,Clip::PawLeft,-TAU/16.,0.)&4095,7*15)}
- #[test]fn complete_ids(){for coat in 0..12{let i=frame_ids(coat);assert_eq!(i.len(),1698);assert_eq!(i.iter().filter(|v|**v>>16==4).count(),18);assert_eq!(i[1634],16<<16);assert_eq!(i[1635],17<<16);assert_eq!(i[1697],17<<16|31);assert_eq!(i.iter().copied().collect::<std::collections::HashSet<_>>().len(),1698);}}
+ #[test]fn complete_ids(){
+    let expected=[5192,5192,1698,1698,1698,1698,1698,1698,1698,1698,1698,1698,5554,5531,5520];
+    for coat in 0..15 {let ids=frame_ids(coat);let n=expected[coat as usize];assert_eq!(ids.len(),n);assert_eq!(ids.iter().filter(|v|**v>>16==4).count(),18);assert_eq!(ids[n-64],16<<16);assert_eq!(ids[n-63],17<<16);assert_eq!(ids[n-1],17<<16|31);assert_eq!(ids.iter().copied().collect::<std::collections::HashSet<_>>().len(),n);
+        if supports_rest_cycle(coat){assert_eq!(ids[1634]>>16,rest_clips::own_clips(coat)[0].kind as u32);}else{assert_eq!(ids[1634]>>16,16);}
+        for id in ids{ let c=Clip::from_kind(id>>16).unwrap(); let m=c.meta_for(coat).unwrap();assert!((id&4095)<m.count*m.dirs); }
+    }
+ }
+ #[test]fn metadata_coat_specific_and_contracts(){
+    assert_eq!(Clip::NkSitDown.meta_for(12).unwrap().count,15);
+    assert_eq!(Clip::NkSitDown.meta_for(13).unwrap().count,14);
+    assert_eq!(Clip::NkSitDown.meta_for(0).unwrap().count,16);
+    assert_eq!(Clip::NkSleep.meta_for(2).is_none(),true);
+    assert_eq!(Clip::NkSleep2.meta_for(13).is_none(),true);
+    assert!(Clip::NkSleep2.meta_for(14).is_some());
+    for c in ALL_CLIPS{assert_ne!(clip_contract(c as u32).role,ClipRole::Unknown);}
+    assert!(is_stable_gait(Clip::NkLastStep as u32));
+    assert!(!is_stable_gait(Clip::NkPushWalk as u32));
+ }
+ #[test]fn gait_shortest_yaw_path(){
+    let mut a=[0.;70];let mut b=[2.;70];a[3]=TAU-0.125;b[3]=0.125;
+    advance_gait_pose(&mut a,&b,0.5);assert_eq!(a[0],1.);assert_eq!(a[69],1.);assert_eq!(a[3],TAU);
+    assert_eq!(yaw_remainder(TAU*0.5),TAU*0.5);
+    assert_eq!(yaw_remainder(TAU*1.5),-TAU*0.5);
+    assert_eq!(yaw_remainder(-TAU*1.5),TAU*0.5);
+ }
 }
