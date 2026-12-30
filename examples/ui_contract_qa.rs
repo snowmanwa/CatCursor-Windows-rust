@@ -50,6 +50,12 @@ pub fn run(){
  let owner=Owner::new();let mut s=Settings::parse("black\n78\n1\nfps=60\nsounds=1\nopacity=100\npointer=1\nbaked=0\nupdates=1\nupdates_schema=1\nlanguage=zh-Hans\nrate=auto\nautoquiet=1\n");
  let mut d=SettingsDialog::open(owner.inst,owner.h,&s,false,false,"QA only").expect("actual dialog creation");let h=d.hwnd().0;assert!(!h.is_null()&&d.is_open());no_event();println!("resource300 HWND actual dpi={}",unsafe{GetDpiForWindow(h)});
  for id in 1001..=1022{let c=item(h,id);let cl=class(c);let expect=match id{1001|1002|1005|1013|1020=>"combobox",1003=>"msctls_trackbar32",1006|1007|1008|1009|1010|1011|1019|1022=>"button",_=>"static"};assert_eq!(cl,expect,"control class {id}")}
+ for id in 1030..=1036{assert_eq!(class(item(h,id)),"button");}
+ let a=choose(h,1001,12);assert!(a.apply(&mut s));assert_eq!(s.coat,12);d.refresh(&s,false,false,"");no_event();assert!(enabled(h,1030));assert!(!enabled(h,1031));assert!(checked(h,1031));
+ let a=click(h,1030,Some(true));assert!(a.apply(&mut s));d.refresh(&s,false,false,"");no_event();assert!(enabled(h,1031));
+ let a=click(h,1031,Some(false));assert!(a.apply(&mut s));assert!(!s.tight_sit);d.refresh(&s,false,false,"");no_event();
+ let a=choose(h,1001,11);assert!(a.apply(&mut s));d.refresh(&s,false,false,"");no_event();assert!(!enabled(h,1030));assert!(!enabled(h,1031));assert!(s.tight_follow&&!s.tight_follow_enabled());
+ s=Settings::default();d.refresh(&s,false,false,"");no_event();
  assert_eq!(comb(h,1001),COAT_ZH);assert_eq!(comb(h,1020),["自动高刷（推荐）","60 FPS（低占用）","30 FPS（极省电）"]);assert_eq!(text(item(h,1021)),"帧率上限");assert_eq!(text(item(h,1022)),"全屏/游戏自动静默");assert!(checked(h,1022)&&checked(h,1019));assert!(!enabled(h,1006));assert!(enabled(h,1019));assert_measure(h,&[1014,1015,1016,1017,1018,1021,1006,1007,1008,1009,1019,1022,1020]);
  for (idx,name) in [(2,"30"),(1,"60"),(0,"auto")]{let a=choose(h,1020,idx);assert!(a.apply(&mut s),"rate action did not update settings");assert_eq!(val(&s,"rate"),name);d.refresh(&s,false,false,"QA only");no_event();assert_eq!(msg(item(h,1020),0x147,0,0),idx as isize);}
  let a=click(h,1022,Some(false));assert!(a.apply(&mut s));assert_eq!(val(&s,"autoquiet"),"0");d.refresh(&s,false,false,"QA only");no_event();assert!(!checked(h,1022));let a=click(h,1022,Some(true));assert!(a.apply(&mut s));assert_eq!(val(&s,"autoquiet"),"1");

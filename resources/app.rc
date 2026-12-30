@@ -61,7 +61,7 @@ IDR_SND_THUMPLOW2 RCDATA "assets/Sounds/thumplow2.wav"
 IDR_SND_WUF1 RCDATA "assets/Sounds/wuf1.wav"
 IDR_SND_WUF2 RCDATA "assets/Sounds/wuf2.wav"
 IDR_SND_WUF3 RCDATA "assets/Sounds/wuf3.wav"
-300 DIALOGEX 0, 0, 240, 310
+300 DIALOGEX 0, 0, 240, 436
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 EXSTYLE WS_EX_APPWINDOW
 CAPTION "猫猫光标 Rust · 设置"
@@ -86,7 +86,14 @@ BEGIN
     AUTOCHECKBOX    "全屏/游戏自动静默", 1022, 66, 216, 160, 10, WS_TABSTOP
     AUTOCHECKBOX    "开机静默自启", 1009, 66, 234, 150, 10, WS_TABSTOP
     AUTOCHECKBOX    "更新提醒", 1019, 66, 252, 160, 10, WS_TABSTOP
-    PUSHBUTTON      "暂停", 1010, 114, 270, 50, 14
-    DEFPUSHBUTTON   "关闭", 1011, 176, 270, 50, 14
-    LTEXT           "更改即时生效并自动保存", 1012, 12, 292, 216, 16
+    AUTOCHECKBOX    "紧密跟随", 1030, 66, 270, 160, 10, WS_TABSTOP
+    AUTOCHECKBOX    "  坐姿后直接跟随", 1031, 78, 288, 148, 10, WS_TABSTOP
+    AUTOCHECKBOX    "  趴姿后直接跟随", 1032, 78, 306, 148, 10, WS_TABSTOP
+    AUTOCHECKBOX    "  睡醒后跳过伸展和慢追", 1033, 78, 324, 148, 10, WS_TABSTOP
+    AUTOCHECKBOX    "  停步后就近休息", 1034, 78, 342, 148, 10, WS_TABSTOP
+    AUTOCHECKBOX    "  眩晕转圈时继续跟随", 1035, 78, 360, 148, 10, WS_TABSTOP
+    AUTOCHECKBOX    "  三花德文加快下板", 1036, 78, 378, 148, 10, WS_TABSTOP
+    PUSHBUTTON      "暂停", 1010, 114, 396, 50, 14
+    DEFPUSHBUTTON   "关闭", 1011, 176, 396, 50, 14
+    LTEXT           "更改即时生效并自动保存", 1012, 12, 418, 216, 16
 END

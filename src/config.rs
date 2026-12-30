@@ -1,7 +1,8 @@
 use std::{env,fs::{self,File,OpenOptions},io::{self,Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicU64,Ordering}};
-pub const COAT_KEYS:[&str;12]=["black","orange","calico","golden","panda","maodie","dog","pug","dachshund","retriever","hamster","rabbit"];
-pub const COAT_ZH:[&str;12]=["黑猫","橘猫","三花猫","金渐层","熊喵喵","耄耋","小狗","巴哥犬","腊肠犬","金毛","金丝熊","灰兔"];
-pub const COAT_EN:[&str;12]=["Black Cat","Orange Cat","Calico Cat","Golden Shaded Cat","Panda Cat","Maodie","Brown Dog","Pug","Dachshund","Golden Retriever","Golden Hamster","Gray Rabbit"];
+pub const COAT_COUNT:usize=15;
+pub const COAT_KEYS:[&str;COAT_COUNT]=["black","orange","calico","golden","panda","maodie","dog","pug","dachshund","retriever","hamster","rabbit","silver","devon","longhair"];
+pub const COAT_ZH:[&str;COAT_COUNT]=["黑猫","橘猫","三花猫","金渐层","熊喵喵","耄耋","小狗","巴哥犬","腊肠犬","金毛","金丝熊","灰兔","银渐层","三花德文","蓝灰英长"];
+pub const COAT_EN:[&str;COAT_COUNT]=["Black Cat","Orange Cat","Calico Cat","Golden Shaded Cat","Panda Cat","Maodie","Brown Dog","Pug","Dachshund","Golden Retriever","Golden Hamster","Gray Rabbit","Silver Shaded Cat","Devon Rex Calico","Blue-Gray British Longhair"];
 #[derive(Debug,Clone,Copy,PartialEq,Eq)] #[repr(u8)]
 pub enum PointerMode { Laser=0,System=1,SystemDot=2 }
 impl PointerMode {pub fn from_index(v:i32)->Self{match v{0=>Self::Laser,2=>Self::SystemDot,_=>Self::System}}}
@@ -9,8 +10,8 @@ impl PointerMode {pub fn from_index(v:i32)->Self{match v{0=>Self::Laser,2=>Self:
 pub enum RateMode{Auto=0,Fps60=1,Fps30=2}
 impl RateMode{pub fn from_index(v:i32)->Self{match v{1=>Self::Fps60,2=>Self::Fps30,_=>Self::Auto}} pub fn key(self)->&'static str{match self{Self::Auto=>"auto",Self::Fps60=>"60",Self::Fps30=>"30"}}}
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub struct Settings {pub coat:u8,pub size:u16,pub opacity:u8,pub pointer:PointerMode,pub shapes:bool,pub sounds:bool,pub baked:bool,pub updates:bool,pub english:bool,pub rate:RateMode,pub auto_quiet:bool}
-impl Default for Settings{fn default()->Self{Self{coat:0,size:78,opacity:100,pointer:PointerMode::System,shapes:true,sounds:true,baked:false,updates:true,english:false,rate:RateMode::Auto,auto_quiet:true}}}
+pub struct Settings {pub coat:u8,pub size:u16,pub opacity:u8,pub pointer:PointerMode,pub shapes:bool,pub sounds:bool,pub baked:bool,pub updates:bool,pub english:bool,pub rate:RateMode,pub auto_quiet:bool,pub tight_follow:bool,pub tight_sit:bool,pub tight_prone:bool,pub tight_wake:bool,pub tight_rest:bool,pub tight_dizzy:bool,pub tight_board:bool}
+impl Default for Settings{fn default()->Self{Self{coat:0,size:78,opacity:100,pointer:PointerMode::System,shapes:true,sounds:true,baked:false,updates:true,english:false,rate:RateMode::Auto,auto_quiet:true,tight_follow:false,tight_sit:true,tight_prone:true,tight_wake:true,tight_rest:false,tight_dizzy:false,tight_board:false}}}
 fn flag(s:&str)->Option<bool>{s.parse::<i32>().ok().map(|v|v!=0)}
 fn useful_size(s:&str)->Option<u16>{s.parse::<u16>().ok().filter(|v|matches!(v,55|78|116))}
 pub fn appdata_dir()->io::Result<PathBuf>{env::var_os("LOCALAPPDATA").filter(|v|!v.is_empty()).map(PathBuf::from).ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"LOCALAPPDATA unavailable"))}
@@ -20,17 +21,22 @@ const MAX_CONFIG:u64=64*1024;
 fn read_small(path:&Path)->io::Result<String>{let f=File::open(path)?;let mut bytes=Vec::new();f.take(MAX_CONFIG+1).read_to_end(&mut bytes)?;if bytes.len() as u64>MAX_CONFIG{return Err(io::Error::new(io::ErrorKind::InvalidData,"preferences file exceeds 64 KiB"))};String::from_utf8(bytes).map_err(|_|io::Error::new(io::ErrorKind::InvalidData,"preferences not UTF-8"))}
 static TEMP_SEQ:AtomicU64=AtomicU64::new(0);
 impl Settings {
+// libook bd5ee05 supportsRestCycle: only the five new-rest-cycle coats.
+pub fn tight_available(&self)->bool{matches!(self.coat,0|1|12|13|14)}
+pub fn tight_follow_enabled(&self)->bool{self.tight_available()&&self.tight_follow}
+pub fn tight_options(&self)->[bool;7]{[self.tight_follow,self.tight_sit,self.tight_prone,self.tight_wake,self.tight_rest,self.tight_dizzy,self.tight_board]}
+pub fn set_tight_option(&mut self,i:usize,on:bool){match i{0=>self.tight_follow=on,1=>self.tight_sit=on,2=>self.tight_prone=on,3=>self.tight_wake=on,4=>self.tight_rest=on,5=>self.tight_dizzy=on,6=>self.tight_board=on,_=>{}}}
 pub fn parse(text:&str)->Self{let mut s=Self::default();let mut t=text.trim_start_matches('\u{feff}').split_whitespace().peekable();
  if t.peek().is_some_and(|v|!v.contains('=')){if let Some(key)=t.next(){if let Some(i)=COAT_KEYS.iter().position(|v|*v==key){s.coat=i as u8;}}}
  if t.peek().is_some_and(|v|!v.contains('=')){if let Some(v)=t.next().and_then(useful_size){s.size=v;}}
  if t.peek().is_some_and(|v|!v.contains('=')){if let Some(v)=t.next().and_then(flag){s.shapes=v;}}
  let mut explicit_baked=None;let mut legacy_baked=false;let mut explicit_rate=false;
  for option in t{if let Some((key,v))=option.split_once('='){match key{
-  "fps"=>legacy_baked=v=="30", "rate"=>{s.rate=match v{"30"=>RateMode::Fps30,"60"=>RateMode::Fps60,_=>RateMode::Auto};explicit_rate=true;}, "autoquiet"=>{if let Some(b)=flag(v){s.auto_quiet=b}}, "baked"=>{if let Some(b)=flag(v){explicit_baked=Some(b)}},"sounds"=>{if let Some(b)=flag(v){s.sounds=b}}, "opacity"=>{if let Ok(n)=v.parse::<i32>(){s.opacity=n.clamp(10,100) as u8}}, "pointer"=>{if let Ok(n)=v.parse::<i32>(){s.pointer=PointerMode::from_index(n)}},"updates"=>{s.updates=flag(v).unwrap_or(false)},"language"=>{if v=="en"||v=="zh-Hans"{s.english=v=="en"}}, _=>{}
+  "fps"=>legacy_baked=v=="30", "rate"=>{s.rate=match v{"30"=>RateMode::Fps30,"60"=>RateMode::Fps60,_=>RateMode::Auto};explicit_rate=true;}, "autoquiet"=>{if let Some(b)=flag(v){s.auto_quiet=b}}, "baked"=>{if let Some(b)=flag(v){explicit_baked=Some(b)}},"sounds"=>{if let Some(b)=flag(v){s.sounds=b}}, "opacity"=>{if let Ok(n)=v.parse::<i32>(){s.opacity=n.clamp(10,100) as u8}}, "pointer"=>{if let Ok(n)=v.parse::<i32>(){s.pointer=PointerMode::from_index(n)}},"updates"=>{s.updates=flag(v).unwrap_or(false)},"language"=>{if v=="en"||v=="zh-Hans"{s.english=v=="en"}}, "tightfollow"=>{if let Some(b)=flag(v){s.tight_follow=b}}, "tightsit"=>{if let Some(b)=flag(v){s.tight_sit=b}}, "tightprone"=>{if let Some(b)=flag(v){s.tight_prone=b}}, "tightwake"=>{if let Some(b)=flag(v){s.tight_wake=b}}, "tightrest"=>{if let Some(b)=flag(v){s.tight_rest=b}}, "tightdizzy"=>{if let Some(b)=flag(v){s.tight_dizzy=b}}, "tightboard"=>{if let Some(b)=flag(v){s.tight_board=b}}, _=>{}
  }}}
  s.baked=explicit_baked.unwrap_or(legacy_baked);if legacy_baked&&!explicit_rate{s.rate=RateMode::Fps60;}s
 }
-pub fn serialize(&self)->String{let coat=COAT_KEYS.get(usize::from(self.coat)).unwrap_or(&COAT_KEYS[0]);let size=if matches!(self.size,55|78|116){self.size}else{78};format!("{}\n{}\n{}\nfps=60\nsounds={}\nopacity={}\npointer={}\nbaked={}\nupdates={}\nupdates_schema=1\nlanguage={}\nrate={}\nautoquiet={}\n",coat,size,u8::from(self.shapes),u8::from(self.sounds),self.opacity.clamp(10,100),self.pointer as u8,u8::from(self.baked),u8::from(self.updates),if self.english{"en"}else{"zh-Hans"},self.rate.key(),u8::from(self.auto_quiet))}
+pub fn serialize(&self)->String{let coat=COAT_KEYS.get(usize::from(self.coat)).unwrap_or(&COAT_KEYS[0]);let size=if matches!(self.size,55|78|116){self.size}else{78};format!("{}\n{}\n{}\nfps=60\nsounds={}\nopacity={}\npointer={}\nbaked={}\nupdates={}\nupdates_schema=1\nlanguage={}\nrate={}\nautoquiet={}\ntightfollow={}\ntightsit={}\ntightprone={}\ntightwake={}\ntightrest={}\ntightdizzy={}\ntightboard={}\n",coat,size,u8::from(self.shapes),u8::from(self.sounds),self.opacity.clamp(10,100),self.pointer as u8,u8::from(self.baked),u8::from(self.updates),if self.english{"en"}else{"zh-Hans"},self.rate.key(),u8::from(self.auto_quiet),u8::from(self.tight_follow),u8::from(self.tight_sit),u8::from(self.tight_prone),u8::from(self.tight_wake),u8::from(self.tight_rest),u8::from(self.tight_dizzy),u8::from(self.tight_board))}
 pub fn load()->io::Result<Self>{let new=preference_path()?;let old=legacy_path()?;let fallback=appdata_dir()?.join("CatCursor").join("preferences.txt");Self::load_from_paths(&new,if old.exists(){&old}else{&fallback})}
 pub fn load_from_paths(new:&Path,legacy:&Path)->io::Result<Self>{
  let has_update_schema=|t:&str|t.split_whitespace().any(|v|v.starts_with("updates_schema="));
@@ -58,6 +64,15 @@ pub fn save_to(&self,path:&Path)->io::Result<()>{let parent=path.parent().filter
 }
 }
 #[cfg(test)] mod tests {use super::*;
+#[test] fn v18_tight_defaults_and_migration(){
+ let old=Settings::parse("black\n78\n1\nfps=60\nupdates=0\n");
+ assert_eq!(old.tight_options(),[false,true,true,true,false,false,false]);
+ for (i,key) in COAT_KEYS.iter().enumerate(){
+  let s=Settings::parse(&format!("{key}\n55\n1\ntightfollow=1\ntightsit=0\ntightprone=0\ntightwake=0\ntightrest=1\ntightdizzy=1\ntightboard=1\n"));
+  assert_eq!(s.coat,i as u8);assert_eq!(s.tight_options(),[true,false,false,false,true,true,true]);
+  assert_eq!(s.tight_follow_enabled(),matches!(i,0|1|12|13|14));assert_eq!(Settings::parse(&s.serialize()),s);
+ }
+}
 #[test] fn defaults(){assert_eq!(Settings::parse(""),Settings::default());}
 #[test] fn old_format(){let s=Settings::parse("orange\r\n116\r\n0\r\nfps=30\r\n");assert_eq!((s.coat,s.size,s.shapes,s.baked),(1,116,false,true));}
 #[test] fn v15_round_trip(){let s=Settings::parse("rabbit\n55\n1\nfps=30\nbaked=0\nsounds=0\nopacity=6\npointer=2\nupdates=0\nlanguage=en\n");assert_eq!((s.coat,s.size,s.opacity,s.pointer,s.baked,s.sounds,s.updates,s.english),(11,55,10,PointerMode::SystemDot,false,false,false,true));assert_eq!(Settings::parse(&s.serialize()),s);}

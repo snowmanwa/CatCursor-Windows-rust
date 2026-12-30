@@ -4,6 +4,24 @@
 #[cfg(windows)] #[path="../src/config.rs"] mod config;
 #[cfg(windows)] #[path="../src/settings_ui.rs"] mod settings_ui;
 #[cfg(windows)] #[path="../src/modern_settings.rs"] mod modern_settings;
+#[cfg(windows)] #[path="../src/draw_sink.rs"] mod draw_sink;
+#[cfg(windows)] #[path="../src/pose.rs"] mod pose;
+#[cfg(windows)] #[path="../src/rig_engine.rs"] mod rig_engine;
+#[cfg(windows)] #[path="../src/rig_draw.rs"] mod rig_draw;
+#[cfg(windows)] #[path="../src/standard_paint.rs"] mod standard_paint;
+#[cfg(windows)] #[path="../src/animals_gen.rs"] mod animals_gen;
+#[cfg(windows)] #[path="../src/animal_hooks.rs"] mod animal_hooks;
+#[cfg(windows)] #[path="../src/species_hooks.rs"] mod species_hooks;
+#[cfg(windows)] #[path="../src/panda_hooks.rs"] mod panda_hooks;
+#[cfg(windows)] #[path="../src/dog_exact.rs"] mod dog_exact;
+#[cfg(windows)] #[path="../src/retriever_exact.rs"] mod retriever_exact;
+#[cfg(windows)] #[path="../src/small_exact.rs"] mod small_exact;
+#[cfg(windows)] #[path="../src/clip_index.rs"] mod clip_index;
+#[cfg(windows)] #[path="../src/yarn_draw.rs"] mod yarn_draw;
+#[cfg(windows)] #[path="../src/rig_render.rs"] mod rig_render;
+#[cfg(windows)] #[path="../src/render.rs"] mod render;
+#[cfg(windows)] #[path="../src/d2d.rs"] mod d2d;
+#[cfg(windows)] #[path="../src/settings_preview.rs"] mod settings_preview;
 #[cfg(not(windows))] fn main(){eprintln!("Windows dialog QA requires Windows");std::process::exit(2);}
 #[cfg(windows)]mod win{
 use crate::{config::{Settings,PointerMode,RateMode},settings_ui::{SettingAction,SETTINGS_MESSAGE},modern_settings::*};
@@ -105,7 +123,7 @@ fn screen_rect(w:H)->Rect{let mut r=Rect::default();assert_ne!(unsafe{GetWindowR
 fn client_screen(w:H)->Rect{let mut r=Rect::default();assert_ne!(unsafe{GetClientRect(w,&mut r)},0);let mut a=Pt{x:r.l,y:r.t};let mut b=Pt{x:r.r,y:r.b};unsafe{assert_ne!(ClientToScreen(w,&mut a),0);assert_ne!(ClientToScreen(w,&mut b),0);}Rect{l:a.x,t:a.y,r:b.x,b:b.y}}
 fn clip(a:&Rect,b:&Rect)->Option<Rect>{let r=Rect{l:a.l.max(b.l),t:a.t.max(b.t),r:a.r.min(b.r),b:a.b.min(b.b)};(r.r>r.l&&r.b>r.t).then_some(r)}
 fn centre(r:&Rect)->Pt{Pt{x:r.l+(r.r-r.l)/2,y:r.t+(r.b-r.t)/2}}
-fn control_ids()->Vec<i32>{let mut r=Vec::new();for(base,n)in[(CARD_FIRST,12),(POINTER_FIRST,3),(SIZE_FIRST,3),(RATE_FIRST,3)]{for i in 0..n{r.push(base+i);}}r.extend([OPACITY_ID,SHAPES_ID,SOUNDS_ID,BAKED_ID,QUIET_ID,STARTUP_ID,UPDATES_ID]);r}
+fn control_ids()->Vec<i32>{let mut r=Vec::new();for(base,n)in[(CARD_FIRST,15),(POINTER_FIRST,3),(SIZE_FIRST,3),(RATE_FIRST,3)]{for i in 0..n{r.push(base+i);}}r.extend([OPACITY_ID,SHAPES_ID,SOUNDS_ID,BAKED_ID,QUIET_ID,STARTUP_ID,UPDATES_ID]);r.extend(TIGHT_FIRST..=TIGHT_LAST);r}
 fn inspect_children(d:&SettingsWindow,panel:H,out:&mut std::fs::File,case:&str,phase:&str)->(usize,usize){
  let pr=client_screen(panel);let mut visible=0;let mut bad=0;let ids=control_ids();
  for id in ids{let h=ctrl(d,id);assert_eq!(unsafe{GetParent(h)},panel);let r=screen_rect(h);
@@ -153,14 +171,39 @@ fn click_native(d:&SettingsWindow,id:i32,viewport:H)->bool{
  // Real native button press/release. Never send synthetic WM_COMMAND to parent.
  msg(h,0x201,1,lparam(local));msg(h,0x202,0,lparam(local));settle();true
 }
-fn check_clicks(d:&mut SettingsWindow,panel:H,s:&mut Settings)->bool{
- msg(panel,0x115,6,0);settle();let mut chosen=None;
- for i in 0..12{if i as u8!=s.coat&&click_native(d,CARD_FIRST+i,panel){chosen=Some(i as u8);break}}
- let Some(coat)=chosen else{return false};if !raw().is_empty(){return false}
- if !click_native(d,APPLY_ID,d.hwnd().0){return false}let a=raw();if a.len()!=1||a[0].0!=APPLY_MODERN{return false}let Some(next)=decode_apply(a[0].1)else{return false};if next.coat!=coat{return false}*s=next;d.refresh(s,false,false,"");no_event();
- msg(panel,0x115,7,0);settle();let mut used=None;for id in [UPDATES_ID,BAKED_ID,QUIET_ID,SOUNDS_ID]{if click_native(d,id,panel){used=Some(id);break}}
- let Some(id)=used else{return false};if !raw().is_empty(){return false}if !click_native(d,APPLY_ID,d.hwnd().0){return false}let a=raw();if a.len()!=1||a[0].0!=APPLY_MODERN{return false}let Some(next)=decode_apply(a[0].1)else{return false};let changed=match id{UPDATES_ID=>next.updates!=s.updates,BAKED_ID=>next.baked!=s.baked,QUIET_ID=>next.auto_quiet!=s.auto_quiet,SOUNDS_ID=>next.sounds!=s.sounds,_=>false};if !changed{return false}*s=next;d.refresh(s,false,false,"");no_event();true
+// Reveal each native control via its actual scrollbar line messages; a
+// newly appended last section no longer puts the old preference rows at SB_BOTTOM.
+fn reveal(d:&SettingsWindow,panel:H,id:i32)->bool{
+ for _ in 0..160{let r=screen_rect(ctrl(d,id));let view=client_screen(panel);
+  if clip(&r,&view).is_some_and(|q|q.r-q.l>=8&&q.b-q.t>=8){return true}
+  let before=scroll_info(panel).pos;msg(panel,0x115,if r.t<view.t{0}else{1},0);
+  if scroll_info(panel).pos==before{return false}
+ }
+ false
 }
+fn commit(d:&mut SettingsWindow,s:&mut Settings)->bool{
+ if !raw().is_empty()||!click_native(d,APPLY_ID,d.hwnd().0){return false}
+ let a=raw();if a.len()!=1||a[0].0!=APPLY_MODERN{return false}
+ let Some(next)=decode_apply(a[0].1)else{return false};*s=next;d.refresh(s,false,false,"");no_event();true
+}
+fn check_clicks(d:&mut SettingsWindow,panel:H,s:&mut Settings)->bool{
+ // Every new card is actually reached/clicked and committed (one is already
+ // selected at the beginning of some scenarios, so cycle all three).
+ for coat in [12,13,14]{let id=CARD_FIRST+coat as i32;
+  if !reveal(d,panel,id)||!click_native(d,id,panel){return false}
+  if s.coat as usize!=coat&&(!commit(d,s)||s.coat as usize!=coat){return false}
+ }
+ if !reveal(d,panel,BAKED_ID)||!click_native(d,BAKED_ID,panel){return false}
+ let prev=s.baked;if !commit(d,s)||s.baked==prev{return false}
+ if !reveal(d,panel,TIGHT_FIRST)||!click_native(d,TIGHT_FIRST,panel){return false}
+ let prev=s.tight_follow;if !commit(d,s)||s.tight_follow==prev{return false}
+ if s.tight_follow{
+  let prev=s.tight_sit;
+  if !reveal(d,panel,TIGHT_FIRST+1)||!click_native(d,TIGHT_FIRST+1,panel)||!commit(d,s)||s.tight_sit==prev{return false}
+ }
+ true
+}
+
 fn try_point(d:&SettingsWindow,panel:H,path:&str,phase:&str,case:&str,table:&mut std::fs::File,bounds:&mut std::fs::File,actual_dpi:u32,sim_dpi:u32)->(usize,usize,usize){
  let root=d.hwnd().0;settle();let p=scroll_info(panel);let(vis,bad)=inspect_children(d,panel,bounds,case,phase);
  let live=capture_client(panel,root);write_bmp(&live,&format!("{path}/{phase}-live.bmp"));
@@ -235,14 +278,19 @@ pub fn scroll_regression(){
 pub fn run(){
  let owner=Owner::new();let mut s=Settings::default();let mut startup=false;let mut d=SettingsWindow::open(owner.inst,owner.h,&s,false,startup,"").unwrap();assert!(d.is_modern(),"modern UI initialization failed; fallback alone does not meet new UI gate");assert!(d.is_open());no_event();
  println!("modern screenshot actual DPI={}",unsafe{GetDpiForWindow(d.hwnd().0)});
- let ranges=[(CARD_FIRST,12),(POINTER_FIRST,3),(SIZE_FIRST,3),(RATE_FIRST,3)];for (base,n) in ranges{for i in 0..n{let c=ctrl(&d,base+i);assert_eq!(class(c),"button");assert_ne!(unsafe{GetWindowLongPtrW(c,-16)}&0x10000,0,"missing TabStop");}}
- for id in [SHAPES_ID,SOUNDS_ID,BAKED_ID,QUIET_ID,STARTUP_ID,UPDATES_ID,PREVIEW_ID,PAUSE_ID,RESET_ID,APPLY_ID]{let c=ctrl(&d,id);assert_eq!(class(c),"button");assert_ne!(unsafe{GetWindowLongPtrW(c,-16)}&0x10000,0);}
+ let ranges=[(CARD_FIRST,15),(POINTER_FIRST,3),(SIZE_FIRST,3),(RATE_FIRST,3)];for (base,n) in ranges{for i in 0..n{let c=ctrl(&d,base+i);assert_eq!(class(c),"button");assert_ne!(unsafe{GetWindowLongPtrW(c,-16)}&0x10000,0,"missing TabStop");}}
+ for id in [SHAPES_ID,SOUNDS_ID,BAKED_ID,QUIET_ID,STARTUP_ID,UPDATES_ID,PREVIEW_ID,PAUSE_ID,RESET_ID,APPLY_ID].into_iter().chain(TIGHT_FIRST..=TIGHT_LAST){let c=ctrl(&d,id);assert_eq!(class(c),"button");assert_ne!(unsafe{GetWindowLongPtrW(c,-16)}&0x10000,0);}
  assert_eq!(class(ctrl(&d,LANGUAGE_ID)),"combobox");assert_eq!(class(ctrl(&d,OPACITY_ID)),"msctls_trackbar32");
  // Capture true live native settings window, with no fabricated FPS/status.
  d.set_theme_for_test(false);let light=actual_screenshot(&d,"modern-light-top.bmp");let panel=unsafe{GetParent(ctrl(&d,QUIET_ID))};msg(panel,0x115,7,0);let _=actual_screenshot(&d,"modern-light-bottom.bmp");msg(panel,0x115,6,0);
  d.set_theme_for_test(true);let dark=actual_screenshot(&d,"modern-dark-top.bmp");assert!(light-dark>45.,"themes must produce distinct actual client brightness");msg(panel,0x115,7,0);let _=actual_screenshot(&d,"modern-dark-bottom.bmp");msg(panel,0x115,6,0);
  // Native click messages stage changes, and exactly one packed atomic Apply event commits each coat.
- for i in (1..12).chain(std::iter::once(0)){tap(&d,CARD_FIRST+i);assert!(raw().is_empty(),"draft changes must not affect running App yet");tap(&d,APPLY_ID);let a=raw();assert_eq!(a.len(),1);assert_eq!(a[0].0,APPLY_MODERN);s=decode_apply(a[0].1).expect("valid packed preferences");assert_eq!(s.coat,i as u8);d.refresh(&s,false,startup,"");no_event();}
+ for i in (1..15).chain(std::iter::once(0)){tap(&d,CARD_FIRST+i);assert!(raw().is_empty(),"draft changes must not affect running App yet");tap(&d,APPLY_ID);let a=raw();assert_eq!(a.len(),1);assert_eq!(a[0].0,APPLY_MODERN);s=decode_apply(a[0].1).expect("valid packed preferences");assert_eq!(s.coat,i as u8);d.refresh(&s,false,startup,"");no_event();}
+ assert!(unsafe{IsWindowEnabled(ctrl(&d,TIGHT_FIRST))}!=0);assert_eq!(unsafe{IsWindowEnabled(ctrl(&d,TIGHT_FIRST+1))},0);
+ tap(&d,TIGHT_FIRST);for j in 1..7{assert_ne!(unsafe{IsWindowEnabled(ctrl(&d,TIGHT_FIRST+j))},0);tap(&d,TIGHT_FIRST+j);}
+ assert!(raw().is_empty());tap(&d,APPLY_ID);let a=raw();assert_eq!(a.len(),1);s=decode_apply(a[0].1).unwrap();assert_eq!(s.tight_options(),[true,false,false,false,true,true,true]);d.refresh(&s,false,startup,"");no_event();
+ tap(&d,CARD_FIRST+11);assert_eq!(unsafe{IsWindowEnabled(ctrl(&d,TIGHT_FIRST))},0);tap(&d,TIGHT_FIRST+1);assert!(raw().is_empty());tap(&d,APPLY_ID);let a=raw();assert_eq!(a.len(),1);s=decode_apply(a[0].1).unwrap();assert_eq!(s.coat,11);assert!(s.tight_follow&&!s.tight_follow_enabled());d.refresh(&s,false,startup,"");
+ tap(&d,RESET_ID);tap(&d,APPLY_ID);let a=raw();assert_eq!(a.len(),1);s=decode_apply(a[0].1).unwrap();assert_eq!(s,Settings::default());d.refresh(&s,false,startup,"");no_event();
  tap(&d,POINTER_FIRST);tap(&d,SIZE_FIRST+2);tap(&d,RATE_FIRST+2);tap(&d,QUIET_ID);tap(&d,UPDATES_ID);tap(&d,BAKED_ID);tap(&d,STARTUP_ID);set_language(&d,1);set_opacity(&d,55);assert!(raw().is_empty());tap(&d,APPLY_ID);let a=raw();assert_eq!(a.len(),2);assert_eq!(a[0].0,APPLY_MODERN);assert_eq!(a[1],(8,1));s=decode_apply(a[0].1).unwrap();assert_eq!((s.pointer,s.size,s.rate,s.auto_quiet,s.updates,s.baked,s.english,s.opacity),(PointerMode::Laser,116,RateMode::Fps30,false,false,true,true,55));startup=true;d.refresh(&s,false,startup,"");no_event();
  // Restore/defaults is staged and then committed, and startup only emits an explicit owner message.
  tap(&d,RESET_ID);assert!(raw().is_empty());tap(&d,APPLY_ID);let a=raw();assert_eq!(a.len(),2);assert_eq!(a[0].0,APPLY_MODERN);assert_eq!(a[1],(8,0));s=decode_apply(a[0].1).unwrap();assert_eq!(s,Settings::default());startup=false;d.refresh(&s,false,startup,"");no_event();
@@ -252,7 +300,7 @@ pub fn run(){
  tap(&d,PAUSE_ID);assert_eq!(raw(),vec![(11,0)]);
  // No production App actions or actual sounds/registry changes occur in this harness.
  d.close();let a=raw();assert_eq!(a.len(),1);assert_eq!(a[0].0,12);assert!(!d.is_open());
- println!("PASS modern actual native owner-draw UI, 12 animal cards, packed atomic apply/reset, pointer/rate/size/opacity/toggles/language, startup event only, preview/paused/quiet/draft-sound guards, both theme screenshots and scroll.");
+ println!("PASS modern actual native owner-draw UI, 15 animal cards, packed atomic apply/reset, pointer/rate/size/opacity/toggles/language, startup event only, preview/paused/quiet/draft-sound guards, both theme screenshots and scroll.");
 }
 }
 #[cfg(windows)]fn main(){win::scroll_regression();}
