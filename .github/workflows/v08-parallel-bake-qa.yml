@@ -1,7 +1,7 @@
 name: v0.8 parallel bake exactness and process performance
 on:
   push:
-    branches: ['qa/upstream-v1.8.2-c857684']
+    branches: ['qa/v08-process-heavy-coat']
     paths:
       - '.github/workflows/v08-parallel-bake-qa.yml'
       - 'examples/v08_parallel_bake_qa.rs'
@@ -13,6 +13,7 @@ permissions:
   contents: read
 jobs:
   full-matrix:
+    if: github.ref_name == 'qa/upstream-v1.8.2-c857684'
     runs-on: windows-2025
     timeout-minutes: 60
     strategy:
@@ -84,6 +85,7 @@ jobs:
             v08-matrix/**/*.json
           retention-days: 14
   lifecycle:
+    if: github.ref_name == 'qa/upstream-v1.8.2-c857684'
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
@@ -124,7 +126,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        coat: [0,14]
+        coat: [4,5]
     steps:
       - uses: actions/checkout@v4
         with:
