@@ -46,12 +46,12 @@ fn known_folder(id:&GUID)->Option<PathBuf>{unsafe{
 unsafe fn path_from_com(p:PWSTR)->Option<PathBuf>{
  if p.is_null(){return None}
  let s=p.as_wide();let out=PathBuf::from(OsString::from_wide(s));
- CoTaskMemFree(Some(p.0.cast()));Some(out)
+ CoTaskMemFree(Some(p.0.cast()));(!out.as_os_str().is_empty()).then_some(out)
 }
 fn storage_dir()->Option<PathBuf>{std::env::var_os("LOCALAPPDATA").filter(|v|!v.is_empty()).map(PathBuf::from).or_else(||known_folder(&FOLDERID_LocalAppData)).map(|p|p.join("CatCursorPure"))}
 fn record_path()->Option<PathBuf>{Some(storage_dir()?.join("install.txt"))}
 fn remembered()->Option<PathBuf>{
- let p=record_path()?;let text=fs::read_to_string(p).ok()?;
+ let p=record_path()?;use std::io::Read;let mut text=String::new();fs::File::open(p).ok()?.take(131073).read_to_string(&mut text).ok()?;
  if text.len()>131072{return None}
  let first=text.lines().next()?;
  (!first.is_empty()&&!first.contains('\0')).then(||PathBuf::from(first))
@@ -60,12 +60,24 @@ fn remember(target:&Path)->Result<(),String>{
  let p=record_path().ok_or("LOCALAPPDATA unavailable")?;
  let target=target.to_str().ok_or("Install path is not valid Unicode")?;
  fs::create_dir_all(p.parent().ok_or("Missing record directory")?).map_err(|e|e.to_string())?;
- let tmp=p.with_extension(format!("tmp-{}",std::process::id()));
- let result=(||{use std::io::Write;let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(|e|e.to_string())?;
- file.write_all(target.as_bytes()).map_err(|e|e.to_string())?;file.sync_all().map_err(|e|e.to_string())?;drop(file);
- if unsafe{MoveFileExW(wide(&tmp).as_ptr(),wide(&p).as_ptr(),0x1|0x8)}==0{return Err(io::Error::last_os_error().to_string())}
- Ok(())})();
- if result.is_err(){let _=fs::remove_file(&tmp);}result
+ use std::{io::Write,sync::atomic::{AtomicU64,Ordering}};
+ static SEQ:AtomicU64=AtomicU64::new(0);
+ let mut last_error=None;
+ for _ in 0..16{
+  let tmp=p.with_extension(format!("tmp-{}-{}",std::process::id(),SEQ.fetch_add(1,Ordering::Relaxed)));
+  let mut file=match fs::OpenOptions::new().write(true).create_new(true).open(&tmp){
+   Ok(file)=>file,
+   Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>{last_error=Some(e);continue},
+   Err(e)=>return Err(e.to_string())
+  };
+  // Clean only our uniquely reserved temporary file, not somebody else's.
+  let result=(||{
+   file.write_all(target.as_bytes()).map_err(|e|e.to_string())?;file.sync_all().map_err(|e|e.to_string())?;drop(file);
+   if unsafe{MoveFileExW(wide(&tmp).as_ptr(),wide(&p).as_ptr(),0x1|0x8)}==0{return Err(io::Error::last_os_error().to_string())}
+   Ok(())})();
+  if result.is_err(){let _=fs::remove_file(&tmp);}return result
+ }
+ Err(last_error.map(|e|e.to_string()).unwrap_or("Could not reserve install record temporary file".into()))
 }
 fn temporary(path:&Path)->bool{
  let actual=resolved(path);
