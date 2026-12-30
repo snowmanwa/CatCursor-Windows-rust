@@ -1,0 +1,109 @@
+name: Publish verified v0.8.1 manual pre-release only
+on:
+  push:
+    branches: ['main']
+    paths: ['.github/workflows/release-v081.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact tested candidate; package and publish manual pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SOURCE=4120db11dc42670e74b23b9c87e46509a257d326
+          RUN=52730388669
+          ARTIFACT=18233130405
+          ARTIFACT_HASH=63cf5051231aca5e2a6c66428db6bbe994a7a150e86643f84b78ff5ff674dae7
+          EXE_HASH=7d150ec223de1edf87e12266faa4ff184fbe0cd4fa71bc8467a565353e052d5e
+          NAME=CatCursor-Rust-v0.8.1-Windows-x64
+          export SOURCE RUN ARTIFACT ARTIFACT_HASH EXE_HASH NAME
+          git merge-base --is-ancestor "$SOURCE" "$GITHUB_SHA"
+          git diff --name-only "$SOURCE" "$GITHUB_SHA" | python3 -c 'import sys; changed=set(sys.stdin.read().splitlines()); assert changed=={"README.md","README.en.md","docs/RELEASE-v0.8.1.md",".github/workflows/release-v081.yml"},changed'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg source "$SOURCE" '.head_sha==$source and .conclusion=="success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?per_page=100" | jq -e '.jobs as $j | ($j|length)==11 and all($j[];.conclusion=="success") and ([$j[]|select(.name|startswith("exact ("))]|length)==8 and ([$j[]|select(.name|startswith("cache ("))]|length)==2 and any($j[];.name=="candidate")'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT" | jq -e --argjson run "$RUN" '.name=="v081-standalone-candidate-ui-and-process" and .expired==false and .workflow_run.id==$run'
+          # The user's update checker targets stable releases/latest. Abort if stable changes.
+          curl -fsS -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" | jq -e '.tag_name=="v0.8.0" and .prerelease==false and .draft==false'
+          if gh release view v0.8.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release exists; refusing to overwrite or publish another release.' >&2; exit 1
+          fi
+          mkdir -p release-assets roundtrip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > verified-native.zip
+          echo "$ARTIFACT_HASH  verified-native.zip" | sha256sum -c -
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,zipfile
+          e=os.environ
+          out=pathlib.Path('release-assets')
+          name=e['NAME']
+          sha=lambda x:hashlib.sha256(x).hexdigest()
+          with zipfile.ZipFile('verified-native.zip') as z:
+              assert z.testzip() is None
+              exe=z.read('candidate/CatCursor-Rust-v0.8.1-candidate-Windows-x64.exe')
+              expected=z.read('candidate/SHA256.txt').decode().split()[0]
+              native=json.loads(z.read('candidate/build-manifest.json').decode('utf-8-sig'))
+          assert native['source_commit']==e['SOURCE'] and native['release']==False and native['version']=='0.8.1'
+          assert sha(exe)==expected==e['EXE_HASH']==native['sha256']
+          assert len(exe)==native['bytes']==7922688 and exe[:2]==b'MZ'
+          (out/(name+'.exe')).write_bytes(exe)
+          members={'CatCursorRust.exe':exe,'LICENSE':pathlib.Path('LICENSE').read_bytes(),'README.txt':pathlib.Path('docs/RELEASE-v0.8.1.md').read_bytes(),'SHA256.txt':(sha(exe)+'  CatCursorRust.exe\r\n').encode()}
+          with zipfile.ZipFile(out/(name+'.zip'),'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
+              for file,data in members.items():
+                  info=zipfile.ZipInfo(file,(2026,12,30,0,0,0))
+                  info.compress_type=zipfile.ZIP_DEFLATED
+                  info.external_attr=0o100644<<16
+                  z.writestr(info,data)
+          with zipfile.ZipFile(out/(name+'.zip')) as z:
+              assert z.testzip() is None and z.read('CatCursorRust.exe')==exe
+          zipbytes=(out/(name+'.zip')).read_bytes()
+          checks=f"{sha(exe)}  {name}.exe\n{sha(zipbytes)}  {name}.zip\n"
+          (out/'SHA256SUMS.txt').write_text(checks,encoding='ascii')
+          info={'version':'0.8.1','upstream_commit':'c85768424807b92f77076855cda4f920c4a88ca2','source_commit':e['SOURCE'],'release_commit':e['GITHUB_SHA'],'artifact_id':int(e['ARTIFACT']),'artifact_sha256':e['ARTIFACT_HASH'],'native_ci_run':int(e['RUN']),'strict_samples':3630,'strict_matches':3630,'production_tests':114,'native_ci_jobs':11,'exe_sha256':sha(exe),'zip_sha256':sha(zipbytes),'exe_bytes':len(exe),'zip_bytes':len(zipbytes),'embedded_exe_identical':True,'physical_win11_tested':False,'runner':'Windows Server 2025 cloud CI','prerelease':True,'automatic_update_notification':False,'stable_latest':'v0.8.0'}
+          (out/'build-manifest.json').write_text(json.dumps(info,indent=2)+'\n')
+          print(checks,json.dumps(info,indent=2))
+          PY
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+          # Keep the release private until the uploaded binaries round-trip exactly.
+          gh release create v0.8.1 "release-assets/$NAME.exe" "release-assets/$NAME.zip" release-assets/SHA256SUMS.txt release-assets/build-manifest.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'CatCursor Rust v0.8.1 — 即时设置 / Live settings (manual pre-release)' --draft --prerelease --latest=false --notes-file docs/RELEASE-v0.8.1.md
+          gh release view v0.8.1 --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease | jq -e '.isDraft==true and .isPrerelease==true'
+          gh release download v0.8.1 --repo "$GITHUB_REPOSITORY" --pattern "$NAME.exe" --pattern "$NAME.zip" --pattern 'SHA256SUMS.txt' --pattern 'build-manifest.json' --dir roundtrip
+          cmp release-assets/SHA256SUMS.txt roundtrip/SHA256SUMS.txt
+          cmp release-assets/build-manifest.json roundtrip/build-manifest.json
+          (cd roundtrip && sha256sum -c SHA256SUMS.txt)
+          unzip -p "roundtrip/$NAME.zip" CatCursorRust.exe | sha256sum | grep -F "$EXE_HASH"
+          gh release edit v0.8.1 --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+          gh release view v0.8.1 --repo "$GITHUB_REPOSITORY" --json url,tagName,isPrerelease,isDraft,assets | tee release-status.json | jq -e '.tagName=="v0.8.1" and .isPrerelease==true and .isDraft==false and (.assets|length)==4'
+          # Verify both public APIs after publishing; no token, no update push.
+          for i in {1..8}; do
+            if curl -fsS -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v0.8.1" > public-prerelease.json && jq -e '.tag_name=="v0.8.1" and .prerelease==true and .draft==false' public-prerelease.json && curl -fsS -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" > public-latest.json && jq -e '.tag_name=="v0.8.0" and .prerelease==false' public-latest.json; then break; fi
+            if [ "$i" -eq 8 ]; then echo 'Public release status did not verify' >&2; exit 1; fi
+            sleep 3
+          done
+          # Public downloads, not just the authenticated draft artifact.
+          mkdir public-downloads
+          curl -fLsS "https://github.com/$GITHUB_REPOSITORY/releases/download/v0.8.1/$NAME.exe" -o "public-downloads/$NAME.exe"
+          curl -fLsS "https://github.com/$GITHUB_REPOSITORY/releases/download/v0.8.1/$NAME.zip" -o "public-downloads/$NAME.zip"
+          cp release-assets/SHA256SUMS.txt public-downloads/
+          (cd public-downloads && sha256sum -c SHA256SUMS.txt)
+          unzip -p "public-downloads/$NAME.zip" CatCursorRust.exe | sha256sum | grep -F "$EXE_HASH"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v081-publication-verification
+          path: |
+            release-assets/SHA256SUMS.txt
+            release-assets/build-manifest.json
+            release-status.json
+            public-prerelease.json
+            public-latest.json
+          retention-days: 14

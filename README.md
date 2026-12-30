@@ -2,7 +2,7 @@
 
 [中文](#中文) | [English](#english) | [English README](README.en.md)
 
-[![Release v0.8.0](https://img.shields.io/badge/Release-v0.8.0-2176ae)](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.8.0)
+[![Stable Release v0.8.0](https://img.shields.io/badge/Release-v0.8.0-2176ae)](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.8.0)
 ![Rust + Win32 + Direct2D](https://img.shields.io/badge/Rust-Win32%20%2B%20Direct2D-e7825d)
 [![MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
@@ -10,7 +10,7 @@
 
 轻量原生 Windows 桌面宠物，完全使用 **Rust + Win32 + Direct2D**。15 款动物实时生成骨骼、动作与材质；不依赖 WebView2、Electron、Node.js 或 Python，不使用预先绘制的动画帧冒充实时渲染。
 
-### 下载 v0.8.0
+### 稳定版 v0.8.0（自动更新仍指向此版本）
 
 | 版本 | 下载 |
 |---|---|
@@ -21,6 +21,22 @@
 [完整更新记录](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.8.0)
 
 先退出旧版，再运行独立 EXE 或解压便携包。兼容旧设置；v0.8 使用独立 v8 缓存目录。首次打开某皮肤、尺寸或 DPI 会重新生成一次缓存，旧 v7 缓存不删除、不覆盖。
+
+### v0.8.1 手动测试版（Pre-release，不推送自动更新）
+
+> **重要：v0.8.1 未经过实体 Windows 11 实机测试，仅通过 Windows Server 2025 / 云端 CI。若出现异常，先退出新版，删除或卸载新版程序，重新下载 [v0.8.0 稳定版](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.8.0)。保留设置和缓存，无需删档。** 本次发布为预发行版，不会被自动更新提醒推送。
+
+| v0.8.1 手动测试下载 | 链接 |
+|---|---|
+| Windows x64 独立 EXE | [下载测试版 EXE](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.1/CatCursor-Rust-v0.8.1-Windows-x64.exe) |
+| Windows x64 便携 ZIP | [下载测试版 ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.1/CatCursor-Rust-v0.8.1-Windows-x64.zip) |
+| 校验与来源 | [SHA256SUMS.txt](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.1/SHA256SUMS.txt) · [build-manifest.json](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.1/build-manifest.json) |
+
+**本轮变化：** 动物、尺寸、指针模式、透明度即时生效；尺寸快速切换时仅在未缓存目标停留 200 ms 后触发冷烘焙，缓存已完成的目标即时使用。其他偏好仍按原设置流程确认，不回退已即时生效的值。保持 v8 缓存、16 MiB 烘焙内存预算与实时精确渲染。
+
+**本轮原生 CI：** [11/11 任务通过](https://github.com/snowmanwa/CatCursor-Windows-rust/actions/runs/52730388669)，114 项生产单测、3,630/3,630 独立命令流/BGRA/生产裁剪 SHA 一致，原生设置与缓存生命周期回归通过。灰兔 1,698 帧在 1/2/4/6 worker 的全量缓存重复验证一致；v0.8.0 的 232,308 条矩阵证据保留为历史数据，不冒充新版。实际原生图未改变。
+
+[详细 v0.8.1 更新记录](docs/RELEASE-v0.8.1.md) · [GitHub 手动测试发行页](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.8.1)
 
 ### 15 款动物 · 实际原生渲染
 
@@ -80,12 +96,20 @@
 
 **CatCursor Rust v0.8.0** is a lightweight native Windows desktop pet with 15 independently generated animals. It uses Rust, Win32 and Direct2D, with no browser engine or prerecorded animation playback.
 
-### Download
+### Stable download (v0.8.0)
 - [Standalone Windows x64 EXE](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.0/CatCursor-Rust-v0.8.0-Windows-x64.exe)
 - [Portable ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.0/CatCursor-Rust-v0.8.0-Windows-x64.zip)
 - [SHA-256 checksums](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.0/SHA256SUMS.txt) · [Release notes](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.8.0)
 
-### What's new
+### v0.8.1 manual test build (pre-release)
+
+> **Important: v0.8.1 has not been tested on a physical Windows 11 device. It has only passed Windows Server 2025 / cloud CI. If problems occur, exit it, remove or uninstall this build, and download [stable v0.8.0](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.8.0). Keep existing preferences and caches; no data deletion is required.** The pre-release is not offered by the automatic update notification.
+
+- [Manual standalone EXE](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.1/CatCursor-Rust-v0.8.1-Windows-x64.exe) · [Manual portable ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.1/CatCursor-Rust-v0.8.1-Windows-x64.zip) · [SHA-256 checksums](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.1/SHA256SUMS.txt)
+- Live animal, size, pointer mode, and opacity controls. For uncached size targets, a 200 ms trailing delay avoids repeated cold baking; ready targets are reused immediately.
+- [Native CI](https://github.com/snowmanwa/CatCursor-Windows-rust/actions/runs/52730388669): all 11 jobs, 114 production unit tests, all 3,630 independent command/BGRA/production-crop SHA comparisons, targeted cache lifecycle and full rabbit worker-pack parity succeeded. See [full v0.8.1 notes](docs/RELEASE-v0.8.1.md). The v0.8.0 extensive matrix below is historical evidence.
+
+### What's new in stable v0.8.0
 - Adaptive parallel local baking with up to six independent low-priority workers, deterministic frame ordering, bounded staged output, cancellation and atomic publication.
 - Follows upstream 1.8.1/1.8.2 at `c857684`; software Direct2D, fresh canvas per frame, rabbit ear state attached to the pose. Legacy v7 cache files are left untouched; the new v8 cache is rebuilt once for each new target.
 - Reduced deep-rest cache budget, resource release after baking, existing 16 MiB hot baked-cache budget, native Windows acrylic settings with system light/dark and readable fallback.

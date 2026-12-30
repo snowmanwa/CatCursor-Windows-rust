@@ -4,7 +4,7 @@
 
 A lightweight native Windows desktop pet, built in **Rust + Win32 + Direct2D**. All 15 animals are generated in real time: skeletal motion, vector paths and coat details are computed natively. No WebView2, Electron, Node.js or Python runtime, and no prerecorded frame playback pretending to be live rendering.
 
-## Download v0.8.0
+## Stable download v0.8.0 (automatic updates remain on stable)
 
 | Package | Link |
 |---|---|
@@ -16,13 +16,21 @@ A lightweight native Windows desktop pet, built in **Rust + Win32 + Direct2D**. 
 
 Exit any running older instance, then run the EXE directly or extract the ZIP. Preferences remain compatible. v0.8 creates an independent v8 cache because deterministic upstream output changed; previously generated v7 data is preserved. The first use of an uncached skin, size or DPI requires a new bake.
 
+## v0.8.1 manual test build (pre-release)
+
+> **Important: v0.8.1 has not been tested on a physical Windows 11 device. It has only passed Windows Server 2025 / cloud CI. If problems occur, exit it, remove or uninstall this build, and download [stable v0.8.0](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.8.0). Keep existing preferences and caches; no data deletion is required.** The pre-release is not offered by the automatic update notification.
+
+- [Manual standalone EXE](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.1/CatCursor-Rust-v0.8.1-Windows-x64.exe) · [Manual portable ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.1/CatCursor-Rust-v0.8.1-Windows-x64.zip) · [SHA-256 checksums](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.1/SHA256SUMS.txt)
+- Live animal, size, pointer mode, and opacity controls. For uncached size targets, a 200 ms trailing delay avoids repeated cold baking; ready targets are reused immediately.
+- [Native CI](https://github.com/snowmanwa/CatCursor-Windows-rust/actions/runs/52730388669): all 11 jobs, 114 production unit tests, all 3,630 independent command/BGRA/production-crop SHA comparisons, targeted cache lifecycle and full rabbit worker-pack parity succeeded. See [full v0.8.1 notes](docs/RELEASE-v0.8.1.md). The v0.8.0 extensive matrix below is historical evidence.
+
 ## The 15 pets
 
 ![Actual v0.8 native render previews](docs/v08-15-native-pets.png)
 
 Black, orange, calico, golden, panda, maodie, dog, pug, dachshund, retriever, hamster, rabbit, silver, Devon and blue-gray longhair. [Individual original 600×600 PNG exports](docs/v08-native-pets/) · [per-preview raw BGRA SHA-256](docs/v08-preview-sha256.csv).
 
-## What's new in v0.8
+## What's new in stable v0.8
 
 - Follows upstream [1.8.1 and 1.8.2](https://github.com/libook/CatCursor-Windows/blob/c85768424807b92f77076855cda4f920c4a88ca2/docs/releases/v1.8.2.md), pinned to `c85768424807b92f77076855cda4f920c4a88ca2`. This is Rust **0.8.0**, not the upstream version number.
 - Parallel local baking: up to six independent low-priority render contexts dynamically claim work. A bounded ordered staging writer makes complete packs deterministic; cancellation, generation checks, flush/validation, atomic publication and hot reuse are retained.
