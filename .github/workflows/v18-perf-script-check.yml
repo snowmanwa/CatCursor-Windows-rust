@@ -1,0 +1,28 @@
+name: v1.8 physical QA script syntax
+on:
+  push:
+    branches: ['qa/v18-cache']
+    paths: ['qa/v18/perf-app.ps1','.github/workflows/v18-perf-script-check.yml']
+permissions:
+  contents: read
+jobs:
+  syntax:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Parse Windows PowerShell 5.1 file (no execution)
+        shell: powershell
+        run: |
+          $tokens=$null; $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/qa/v18/perf-app.ps1",[ref]$tokens,[ref]$errors)
+          if($errors.Count -gt 0){$errors | Format-List *;throw 'PS5 parser failure'}
+          Write-Host "Windows PowerShell parser passed: $($tokens.Count) tokens; no EXE launched"
+      - name: Parse PowerShell 7 file (no execution)
+        shell: pwsh
+        run: |
+          $tokens=$null; $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/qa/v18/perf-app.ps1",[ref]$tokens,[ref]$errors)
+          if($errors.Count -gt 0){$errors | Format-List *;throw 'PS7 parser failure'}
+          Write-Host "PowerShell 7 parser passed: $($tokens.Count) tokens; no EXE launched"
