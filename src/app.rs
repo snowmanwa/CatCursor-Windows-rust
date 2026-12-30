@@ -27,6 +27,7 @@ impl SaveDebounce{
  fn cap_wait(&self,now:f64,wait:Option<Duration>)->Option<Duration>{match self.deadline{Some(d)=>{let until=Duration::from_secs_f64((d-now).max(0.001));Some(wait.map_or(until,|w|w.min(until)))},None=>wait}}
 }
 fn appearance_action(a:SettingAction)->bool{matches!(a,SettingAction::Coat(_)|SettingAction::Size(_)|SettingAction::Opacity(_)|SettingAction::Pointer(_))}
+fn cap_timeout(wait:Option<Duration>,pending:Option<Duration>)->Option<Duration>{match (wait,pending){(Some(a),Some(b))=>Some(a.min(b)),(Some(a),None)|(None,Some(a))=>Some(a),(None,None)=>None}}
 struct App{
  // Field drop order keeps every native resource alive until its owner is released.
  dialog:Option<SettingsDialog>,update_checker:crate::updates::Checker,volume:Option<Volume>,pet:Pet,dot:Dot,cursor:Cursor,scheduler:Scheduler,host:host::Host,
@@ -83,8 +84,9 @@ impl App{
   }
   self.settings=new;
   if matches!(a,SettingAction::Pointer(_)){self.apply_pointer(false);}
-  if matches!(a,SettingAction::Coat(_)|SettingAction::Size(_))&&self.inactive(){
-   self.pet.cancel_bake();self.bake=BakeStatus::default();
+  if matches!(a,SettingAction::Coat(_)|SettingAction::Size(_)){
+   if self.inactive(){self.pet.cancel_bake();}
+   self.bake=BakeStatus::default();self.next_bake_poll=host::now();
   }
   self.dirty=true;
   if matches!(a,SettingAction::Opacity(_)){self.save_debounce.defer(host::now());}
@@ -159,7 +161,7 @@ impl App{
   loop{
    let dialog=self.dialog.as_ref().filter(|d|d.is_open()).map(|d|d.hwnd());if drain_messages(64,dialog){self.quit=true;}self.update_auto_quiet(host::now(),false);for e in host::events(){self.event(e)}if self.quit{break}
    let t=host::now();if self.save_debounce.due(t){self.flush_pending_settings();}if t-self.last_ui_status>=1.{self.last_ui_status=t;let fps=if self.inactive()||self.sleeping{None}else{self.measured_fps};let elapsed=t-self.start;if let Some(d)=self.dialog.as_mut(){d.set_status(fps,elapsed,self.quiet);}}if self.mode.benchmark()&&t-self.start>=(match self.mode{Mode::Idle=>20.,Mode::Sleep=>65.,_=>10.}){return self.benchmark_finish(t)}
-   if !self.inactive()&&t>=self.next_bake_poll{self.next_bake_poll=t+0.25;self.poll_bake()}
+   if !self.inactive()&&(t>=self.next_bake_poll||self.pet.bake_delay_remaining().is_some_and(|d|d.is_zero())){self.next_bake_poll=t+0.25;self.poll_bake()}
    if !self.mode.benchmark()&&!self.cursor.alive(){let _=self.cursor.restore();return Err("cursor recovery stopped; application exits safely".into())}
    if !self.inactive(){
     if t-self.last_repair>=2.{self.repair_overlay();self.refresh_rate(true);self.refresh_audio(false);self.last_repair=t;}
@@ -170,7 +172,7 @@ impl App{
     if !self.sleeping&&t>=self.next{
      let p=if self.mode.benchmark(){self.benchmark_position(t)}else{host::cursor_pos().unwrap_or_else(||{let p=self.pet.state();(p.x,p.y)})};
      if !self.mode.benchmark(){let pressed=unsafe{host::GetAsyncKeyState(1)}<0;let f=self.input.sample(p,Some(pressed));self.effects(f,t);}
-     self.pet.set_audible(self.volume.as_ref().map_or(false,|v|v.audible()));let dt=(t-self.last).clamp(0.001,0.1);let slot=self.next;if self.mode==Mode::Idle&&(9.0..18.0).contains(&(t-self.start)){self.sleep_frames+=1;self.rest_observed|=self.pet.rest_observed();}let period=self.pet.render(p,t,dt)?;if self.mode==Mode::Sleep{self.sleep_probe.frame(host::now(),self.start,self.pet.deep_sleep(),self.pet.diagnostic_cache());}self.refresh_rate(false);
+     self.pet.set_audible(self.volume.as_ref().map_or(false,|v|v.audible()));let dt=(t-self.last).clamp(0.001,0.1);let slot=self.next;if self.mode==Mode::Idle&&(9.0..18.0).contains(&(t-self.start)){self.sleep_frames+=1;self.rest_observed|=self.pet.rest_observed();}let period=self.pet.render(p,t,dt)?;if self.settings.baked&&self.bake.state==0{self.poll_bake();}if self.mode==Mode::Sleep{self.sleep_probe.frame(host::now(),self.start,self.pet.deep_sleep(),self.pet.diagnostic_cache());}self.refresh_rate(false);
      if !self.mode.benchmark()&&self.settings.pointer==PointerMode::SystemDot&&!self.input.dragging{self.dot.show(p)?}else{self.dot.hide()}
      if self.total>0{let gap=t-self.last;self.shortest=self.shortest.min(gap);self.worst=self.worst.max(gap);if self.mode.benchmark(){self.intervals.push(gap)}}
      self.total+=1;self.frames+=1;self.last=t;self.next=desktop_policy::advance_deadline(slot,self.interval(),period,host::now());self.dirty=false;
@@ -178,15 +180,15 @@ impl App{
      else if !self.mode.benchmark()&&t-self.last_tip>=2.{self.measured_fps=Some(self.frames as f64/(t-self.last_tip));let tip=if self.bake.state==1{self.hint()}else{format!("{:.1} FPS · {:.0}ms",self.frames as f64/(t-self.last_tip),self.worst*1000.)};self.tooltip(&tip);self.frames=0;self.worst=0.;self.last_tip=t;}
     }
    }
-   let now=host::now();let extra=self.cursor.guard_handle();let wake=if self.inactive()||self.sleeping{
+   let now=host::now();let extra=self.cursor.guard_handle();let bake_wait=if self.inactive(){None}else{self.pet.bake_delay_remaining()};let wake=if self.inactive()||self.sleeping{
     // Active local bake polling only; truly idle pet uses ordinary one-second waits (no active timer).
-    let timeout=if self.quiet{Some(Duration::from_secs_f64((self.last_quiet_check+QUIET_POLL-now).max(0.001)))}else if self.paused{None}else{let ordinary:f64=if self.bake.state==1{0.25}else{1.};let wait=if self.settings.auto_quiet&&!self.mode.benchmark(){ordinary.min((self.last_quiet_check+QUIET_POLL-now).max(0.001))}else{ordinary};Some(Duration::from_secs_f64(wait))};self.scheduler.wait_idle(self.save_debounce.cap_wait(now,timeout),extra.as_slice())
-   }else{{let deadline=if self.mode==Mode::Sleep&&self.sleep_probe.wake_trigger.is_none(){self.next.min(self.start+60.)}else{self.next};self.scheduler.wait(self.save_debounce.cap_wait(now,Some(Duration::from_secs_f64((deadline-now).max(0.)))),extra.as_slice())}}.map_err(|e|e.to_string())?;
+    let timeout=if self.quiet{Some(Duration::from_secs_f64((self.last_quiet_check+QUIET_POLL-now).max(0.001)))}else if self.paused{None}else{let ordinary:f64=if self.bake.state==1{0.25}else{1.};let wait=if self.settings.auto_quiet&&!self.mode.benchmark(){ordinary.min((self.last_quiet_check+QUIET_POLL-now).max(0.001))}else{ordinary};Some(Duration::from_secs_f64(wait))};self.scheduler.wait_idle(cap_timeout(self.save_debounce.cap_wait(now,timeout),bake_wait),extra.as_slice())
+   }else{{let deadline=if self.mode==Mode::Sleep&&self.sleep_probe.wake_trigger.is_none(){self.next.min(self.start+60.)}else{self.next};self.scheduler.wait(cap_timeout(self.save_debounce.cap_wait(now,Some(Duration::from_secs_f64((deadline-now).max(0.)))),bake_wait),extra.as_slice())}}.map_err(|e|e.to_string())?;
    if matches!(wake,Wake::External(_)){let _=self.cursor.restore();return Err("cursor recovery exited".into())}
   }self.flush_pending_settings();Ok(())
  }
 }
-impl Drop for App{fn drop(&mut self){self.dialog.take();self.volume.take();let _=host::listen(false);self.pet.cancel_bake();self.pet.stop();self.pet.hide();self.dot.hide();let _=self.cursor.restore();self.flush_pending_settings();self.update_checker.shutdown();}}
+impl Drop for App{fn drop(&mut self){self.dialog.take();self.volume.take();let _=host::listen(false);self.pet.cancel_bake();self.pet.stop();self.pet.hide();self.dot.hide();let _=self.cursor.restore();self.update_checker.shutdown();self.flush_pending_settings();}}
 pub fn entry()->i32{
  let args:Vec<String>=std::env::args().skip(1).collect();if args.first().map(String::as_str)==Some("--guard"){return crate::cursor::guard_entry(&args[1..])}if args.first().map(String::as_str)==Some("--restore"){return if crate::cursor::restore_scheme(){0}else{1}}
  let mode=match args.first().map(String::as_str){Some("--benchmark")=>Mode::Bench,Some("--benchmark-baked"|"--benchmark-30")=>Mode::Baked,Some("--benchmark-idle")=>Mode::Idle,Some("--benchmark-sleep")=>Mode::Sleep,Some("--benchmark-fps30")=>Mode::Fps30,Some("--benchmark-auto")=>Mode::Auto,Some("--startup"|"--elevated")|None=>Mode::Normal,_=>{host::message("Unknown command. Use --benchmark, --benchmark-baked, --benchmark-idle, --benchmark-sleep, --benchmark-fps30, --benchmark-auto, or --restore.");return 2}};
@@ -202,6 +204,13 @@ pub fn entry()->i32{
   let capped=d.cap_wait(1.15,None).unwrap();assert!((capped.as_secs_f64()-0.1).abs()<1e-9);
   assert_eq!(d.cap_wait(1.15,Some(Duration::from_millis(10))),Some(Duration::from_millis(10)));
   assert!(d.take());assert!(!d.take());assert_eq!(d.cap_wait(2.,None),None);
+ }
+ #[test]fn pending_bake_caps_idle_wait_without_changing_quiet_policy(){
+  let delay=Some(Duration::from_millis(200));
+  assert_eq!(cap_timeout(None,delay),delay);
+  assert_eq!(cap_timeout(Some(Duration::from_secs(1)),delay),delay);
+  assert_eq!(cap_timeout(Some(Duration::from_millis(10)),delay),Some(Duration::from_millis(10)));
+  assert_eq!(cap_timeout(None,None),None);
  }
  #[test]fn only_four_appearance_actions(){
   assert!(appearance_action(SettingAction::Coat(0)));assert!(appearance_action(SettingAction::Size(55)));
