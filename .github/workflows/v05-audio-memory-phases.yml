@@ -1,0 +1,45 @@
+name: v0.5 actual v0.4 native audio phase diagnostic
+on:
+  push:
+    branches: ['qa/v0.5-audio-memory-phases']
+permissions:
+  contents: read
+jobs:
+  phases:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build exact v0.4 audio phase profiler
+        shell: pwsh
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs=(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+          $vcvars=Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          $batch=Join-Path $env:RUNNER_TEMP 'catcursor-v05-msvc.cmd'
+          @('@echo off', ('call "'+$vcvars+'" >nul'), 'if errorlevel 1 exit /b 1', 'set') | Set-Content -Encoding ascii $batch
+          $lines=& cmd.exe /d /c $batch
+          if($LASTEXITCODE -ne 0){throw 'MSVC environment initialization failed'}
+          foreach($line in $lines){if($line -match '^([^=]+)=(.*)$'){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')}}
+          cargo build --locked --release --target x86_64-pc-windows-msvc --example memory_audio_phases
+          if($LASTEXITCODE -ne 0){throw 'audio phase diagnostic build failed'}
+      - name: Actual endpoint observation without audio or volume changes
+        shell: pwsh
+        run: |
+          & "$PWD/target/x86_64-pc-windows-msvc/release/examples/memory_audio_phases.exe" 1> audio-phase.csv 2> audio-phase.log
+          if($LASTEXITCODE -ne 0){throw 'diagnostic failure'}
+          Get-Content audio-phase.csv
+          Get-Content audio-phase.log
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: v05-audio-phase-diagnostic
+          path: |
+            target/x86_64-pc-windows-msvc/release/examples/memory_audio_phases.exe
+            audio-phase.csv
+            audio-phase.log
+          retention-days: 14
