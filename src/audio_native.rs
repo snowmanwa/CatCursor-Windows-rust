@@ -297,7 +297,8 @@ impl CallGate{
 #[cfg(windows)] pub use win::{AudioPlayer,Volume,VOLUME_MESSAGE,DEVICE_MESSAGE,MUTE_MESSAGE};
 #[cfg(test)] mod tests {use super::*;
  #[test] fn all_original_wavs_are_pcm(){let path=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/Sounds");let mut n=0;for f in std::fs::read_dir(path).unwrap(){let f=f.unwrap();if f.path().extension().and_then(|x|x.to_str())!=Some("wav"){continue;}let bytes=std::fs::read(f.path()).unwrap();let w=parse_wav(&bytes).unwrap_or_else(||panic!("bad resource {:?}",f.path()));assert!(w.seconds>0.0&&w.data.len()%2==0);assert!(parse_wav(&bytes[..11]).is_none());n+=1;}assert_eq!(n,36);}
- #[test] fn species_coverage(){let mut ids=std::collections::BTreeSet::new();for c in 0..12{let p=pack(c);assert!(!p.up.is_empty()&&!p.down.is_empty());ids.extend(p.up.iter().copied());ids.extend(p.down.iter().copied());ids.insert(p.happy);}assert_eq!(ids,(200..=235).collect());}
+ #[test] fn species_coverage(){let mut ids=std::collections::BTreeSet::new();for c in 0..15{let p=pack(c);assert!(!p.up.is_empty()&&!p.down.is_empty());ids.extend(p.up.iter().copied());ids.extend(p.down.iter().copied());ids.insert(p.happy);}assert_eq!(ids,(200..=235).collect());}
+ #[test] fn upstream_new_cats_share_original_cat_sound_pack(){let ordinary=pack(0);for c in [12,13,14]{let p=pack(c);assert_eq!(p.up,ordinary.up);assert_eq!(p.down,ordinary.down);assert_eq!(p.happy,ordinary.happy);}}
  #[test]fn volume_baseline_direction_mute(){
   let half=sample(0.5,false).unwrap();let more=sample(0.7,false).unwrap();let less=sample(0.2,false).unwrap();let zero=sample(0.0,false).unwrap();
   assert_eq!(volume_delta(0,half),VolumeDelta{mute:false,direction:None});
