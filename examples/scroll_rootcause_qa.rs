@@ -67,7 +67,7 @@ fn set_opacity(d:&SettingsWindow,n:usize){let c=ctrl(d,OPACITY_ID);msg(c,0x405,1
  fn WindowFromPoint(p:Size)->H;fn IsChild(parent:H,child:H)->i32;
 }
 #[link(name="gdi32")]extern "system"{fn BitBlt(dst:H,x:i32,y:i32,w:i32,h:i32,src:H,sx:i32,sy:i32,rop:u32)->i32;}
-fn settle(){pump();unsafe{DwmFlush();GdiFlush();}std::thread::sleep(std::time::Duration::from_millis(40));pump();}
+fn settle(){pump();unsafe{GdiFlush();DwmFlush();}std::thread::sleep(std::time::Duration::from_millis(40));pump();unsafe{GdiFlush();DwmFlush();}}
 fn capture(panel:H,path:&str)->Option<(i32,i32,Vec<u8>)>{unsafe{
  let mut r=Rect::default();let mut p=Size::default();if GetClientRect(panel,&mut r)==0||ClientToScreen(panel,&mut p)==0{return None}
  let (w,h)=(r.r-r.l,r.b-r.t);if w<=0||h<=0||w>4096||h>4096{return None}
@@ -86,15 +86,18 @@ pub fn run(){
  let owner=Owner::new();let settings=Settings::default();let mut d=SettingsWindow::open(owner.inst,owner.h,&settings,false,false,"").unwrap();assert!(d.is_modern());let panel=unsafe{GetParent(ctrl(&d,QUIET_ID))};
  unsafe{SetWindowPos(d.hwnd().0,null_mut(),32,32,900,650,0x4|0x10);}
  settle();println!("actual monitor DPI {}",unsafe{GetDpiForWindow(d.hwnd().0)});
- for dark in [false,true]{d.set_theme_for_test(dark);msg(panel,0x115,6,0);unsafe{RedrawWindow(panel,null(),null_mut(),0x185);}settle();let theme=if dark{"dark"}else{"light"};
+ for dpi in [96u32,120,144,168,192]{let mut proposed=Rect::default();unsafe{GetWindowRect(d.hwnd().0,&mut proposed);};msg(d.hwnd().0,0x02e0,(dpi|(dpi<<16))as usize,(&proposed as *const Rect)as isize);settle();println!("SIMULATED WM_DPICHANGED dpi={dpi}, OS monitor still {}",unsafe{GetDpiForWindow(d.hwnd().0)});
+ for dark in [false,true]{d.set_theme_for_test(dark);msg(panel,0x115,6,0);unsafe{RedrawWindow(panel,null(),null_mut(),0x185);}settle();let theme=if dark{format!("{dpi}-dark")}else{format!("{dpi}-light")};
  let _=capture(panel,&format!("{theme}-clean-top.bmp"));let _=qa_take_skipped_paints();
- for (n,seq) in [(0,vec![1usize]),(1,vec![1,1,1]),(2,vec![7,6,7,6,7]),(3,vec![0,0,1,0,1])]{
-  for v in seq{msg(panel,0x115,v,0);}settle();let skipped=qa_take_skipped_paints();
+ for (n,seq) in [(0,vec![1usize]),(1,vec![1,1,1]),(2,vec![7,6,7,6,7]),(3,vec![0,0,1,0,1]),(4,vec![1,1,1]),(5,vec![7,6,7])]{
+  // Queue invalidation (no UPDATENOW) to emulate pending re-paint when a user scrolls.
+  if n>=4{unsafe{RedrawWindow(panel,null(),null_mut(),0x81);}}for v in seq{msg(panel,0x115,v,0);}settle();let skipped=qa_take_skipped_paints();
   let observed=capture(panel,&format!("{theme}-{n}-observed.bmp"));
   unsafe{RedrawWindow(panel,null(),null_mut(),0x185);}settle();let corrected=capture(panel,&format!("{theme}-{n}-forced.bmp"));
   let diff=match(observed,corrected){(Some((w,h,a)),Some((ww,hh,b)))if w==ww&&h==hh=>Some(a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a,b)|a[..3]!=b[..3]).count()),_=>None};
   println!("BASELINE theme={theme} scenario={n} skipped_paint={} skipped_drawitem={} live_vs_forced_changed_pixels={diff:?}",skipped.0,skipped.1);
   println!("forced repaint skips {:?}",qa_take_skipped_paints());
+ }
  }
  }
  d.close();pump();
