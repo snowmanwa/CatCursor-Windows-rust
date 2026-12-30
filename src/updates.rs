@@ -19,7 +19,7 @@ const TAG_PATH: &str = "/snowmanwa/CatCursor-Windows-rust/releases/tag/";
 const TAG_URL: &str = "https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/";
 pub const INSTALLED_VERSION: &str = match option_env!("CARGO_PKG_VERSION") {
     Some(v) => v,
-    None => "0.5.0", // Standalone source-test harness only.
+    None => "0.6.0", // Standalone source-test harness only.
 };
 pub const CHECK_SECS: u64 = 24 * 60 * 60;
 const MAX_STATE: u64 = 4096;

@@ -4,9 +4,10 @@ Windows 原生桌面动物伙伴。基于 [libook/CatCursor-Windows](https://git
 
 ## 下载 / Download
 
-- [v0.5.0 Windows x64](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.5.0)
-- [单文件 EXE（Windows x64，无需解压）](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.5.0/CatCursor-Rust-v0.5.0-Windows-x64.exe)
-- [便携 ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.5.0/CatCursor-Rust-v0.5.0-Windows-x64.zip)
+- [v0.6.0 Windows x64](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.6.0)
+- [单文件 EXE（Windows x64，无需解压）](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.6.0/CatCursor-Rust-v0.6.0-Windows-x64.exe)
+- [便携 ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.6.0/CatCursor-Rust-v0.6.0-Windows-x64.zip)
+- [历史 v0.5.0](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.5.0)
 - [历史 v0.4.0](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.4.0)
 - [历史 v0.3.0](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.3.0)
 
@@ -14,7 +15,16 @@ Windows 原生桌面动物伙伴。基于 [libook/CatCursor-Windows](https://git
 
 ![12种动物实际Windows原生渲染](docs/actual-live-preview.png)
 
-## v0.5 · 内存与响应优化
+## v0.6 · 设置窗口滚动修复
+
+- 修复同步移动子控件时重入自绘导致的丢绘风险，统一延迟刷新和子窗口无效区补绘；设置设计、控件功能、动物绘制与烘焙内存优化不变。
+- Windows Server 云端候选回归：24 个原生交互场景、168 个截图检查点；原版 1,516 个样本、烘焙 1,698 帧零像素差异。
+- Windows 11 实机候选报告：20 分钟私有内存均值 **11.61 MiB**；设置窗口平均 **19.82 MiB**，10 轮开关未见资源持续增长；实时帧率基本一致。
+- 限制：实际 100–200% DPI、明暗主题的目视验收尚未完成；冷烘焙 CPU 19.22%→23.59%，原因待复核。云端强制重入复现不等于原始物理环境自然复现。毛玻璃升级不在本次范围。
+
+[更新说明](docs/RELEASE-v0.6.0.md) · [云端 QA](docs/v06-scroll-qa-report.md) · [实机性能报告](docs/v06-physical-performance-report.md)
+
+## v0.5 · 内存与响应优化（历史更新）
 
 - 本地烘焙完成后，释放前台和烘焙工作线程的实时渲染资源；已有有效缓存的热启动直接加载，不重复创建完整 Direct2D 渲染器。
 - 烘焙缓存驻留预算调整为 16 MiB（实时模式原预算不变），降低图像解码复制与重复分配；保留旧缓存格式和原版画面。
@@ -39,7 +49,7 @@ Windows 原生桌面动物伙伴。基于 [libook/CatCursor-Windows](https://git
 
 ### v0.5 已知问题
 
-新版设置窗口滚动时，在部分 Windows 环境可能出现卡片或控件重绘残影、重复、截断和错位。当前版本保留原设置 UI，计划 v0.6 修复；界面逻辑未改，若出现异常可尝试重新打开窗口。根因及具体受影响 DPI 组合待验证。
+新版设置窗口滚动时，在部分 Windows 环境可能出现卡片或控件重绘残影、重复、截断和错位。当前版本保留原设置 UI；v0.6 针对重绘机制实施修复，实体显示验收仍待完成。
 
 ## v0.4 · 跟进原版 1.6（历史更新）
 
@@ -109,7 +119,7 @@ cd CatCursor-Windows-rust
 
 ## English
 
-Native Rust port of the MIT-licensed CatCursor desktop pet. v0.5 focuses on baked-cache memory lifecycle and lazy resources; the physical 21-minute test recorded 17.25 MiB mean private memory and 0.394% one-core CPU in the main process, down from 174.6 MiB and 1.917% in the earlier v0.4 run on the same machine. Settings scrolling repaint artifacts are a known issue planned for v0.6. v0.4 follows upstream Windows 1.6 behavior, restores volume-directed animal sounds, checks the fork's own official releases, and provides a native system-theme-aware settings window. The runner uses actual independent original MSVC/Rust command and pixel comparisons; see the linked QA report for measured coverage and physical-device limitations. A separate [20-minute physical Windows PC resource monitor](docs/v04-real-pc-performance.md) covers 123 samples: 1.92% equivalent single-core CPU utilization, 174.6 MB mean private memory (main process), with no sustained memory growth observed during that window.
+Native Rust port of the MIT-licensed CatCursor desktop pet. v0.5 focuses on baked-cache memory lifecycle and lazy resources; the physical 21-minute test recorded 17.25 MiB mean private memory and 0.394% one-core CPU in the main process, down from 174.6 MiB and 1.917% in the earlier v0.4 run on the same machine. v0.6 targets settings scrolling repaint artifacts without changing layout or renderer; physical visual acceptance and cold-bake CPU variance remain outstanding. v0.4 follows upstream Windows 1.6 behavior, restores volume-directed animal sounds, checks the fork's own official releases, and provides a native system-theme-aware settings window. The runner uses actual independent original MSVC/Rust command and pixel comparisons; see the linked QA report for measured coverage and physical-device limitations. A separate [20-minute physical Windows PC resource monitor](docs/v04-real-pc-performance.md) covers 123 samples: 1.92% equivalent single-core CPU utilization, 174.6 MB mean private memory (main process), with no sustained memory growth observed during that window.
 
 ## License
 

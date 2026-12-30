@@ -1,0 +1,174 @@
+name: v0.6.0 scroll-only release build and exact verification
+on:
+  push:
+    branches: ['release/v0.6.0']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify frozen v0.6.0 production binary
+        shell: pwsh
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          $ErrorActionPreference='Stop'
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs=(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+          $vcvars=Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          $batch=Join-Path $env:RUNNER_TEMP 'catcursor-v06-release-msvc.cmd'
+          @('@echo off', ('call "'+$vcvars+'" >nul'), 'if errorlevel 1 exit /b 1', 'set') | Set-Content -Encoding ascii $batch
+          $lines=& cmd.exe /d /c $batch
+          if($LASTEXITCODE -ne 0){throw 'MSVC environment initialization failed'}
+          foreach($line in $lines){if($line -match '^([^=]+)=(.*)$'){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')}}
+          rustc -vV
+          cargo test --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust -- --test-threads=1
+          if($LASTEXITCODE -ne 0){throw 'unit test failure'}
+          cargo build --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust --example baked_memory_qa --example cache_qa --example modern_ui_qa --example ui_contract_qa
+          if($LASTEXITCODE -ne 0){throw 'build failure'}
+          $exe="$PWD/target/x86_64-pc-windows-msvc/release/CatCursorRust.exe"
+          $version=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+          if($version.FileVersion -ne '0.6.0' -or $version.ProductVersion -ne '0.6.0'){throw 'incorrect EXE metadata'}
+          $out="$PWD/release-proof";New-Item -ItemType Directory $out|Out-Null
+          $env:LOCALAPPDATA="$out/appdata";New-Item -ItemType Directory $env:LOCALAPPDATA|Out-Null
+          Push-Location $out
+          try{
+            $p=Start-Process $exe -ArgumentList '--benchmark' -PassThru
+            if(!$p.WaitForExit(30000)){Stop-Process -Id $p.Id -Force;throw 'smoke timeout'}
+            if($p.ExitCode -ne 0){throw 'smoke failure'}
+            if(!(Test-Path benchmark.txt)){throw 'missing actual benchmark'}
+            Get-Content benchmark.txt
+          }finally{Pop-Location}
+          & "$PWD/target/x86_64-pc-windows-msvc/release/examples/baked_memory_qa.exe" "$out/small100" 0.275
+          if($LASTEXITCODE -ne 0){throw 'small cache lifecycle failed'}
+          & "$PWD/target/x86_64-pc-windows-msvc/release/examples/cache_qa.exe" "$out/full-cache"
+          if($LASTEXITCODE -ne 0){throw 'full 1698 cache failed'}
+          Push-Location $out
+          try{
+            & "$PWD/../target/x86_64-pc-windows-msvc/release/examples/modern_ui_qa.exe"
+            if($LASTEXITCODE -ne 0){throw 'native settings test failed'}
+            & "$PWD/../target/x86_64-pc-windows-msvc/release/examples/ui_contract_qa.exe"
+            if($LASTEXITCODE -ne 0){throw 'native legacy settings test failed'}
+          }finally{Pop-Location}
+          $pkg="$PWD/package-content";$pub="$PWD/release-assets";New-Item -ItemType Directory $pkg,$pub|Out-Null
+          $hash=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          Copy-Item $exe "$pkg/CatCursorRust.exe"
+          Copy-Item LICENSE "$pkg/LICENSE"
+          Copy-Item docs/RELEASE-v0.6.0.md "$pkg/README.txt"
+          "$hash  CatCursorRust.exe"|Set-Content -Encoding ascii "$pkg/SHA256.txt"
+          $name='CatCursor-Rust-v0.6.0-Windows-x64'
+          Copy-Item $exe "$pub/$name.exe"
+          Compress-Archive -Path "$pkg/*" -DestinationPath "$pub/$name.zip" -CompressionLevel Optimal
+          Expand-Archive -LiteralPath "$pub/$name.zip" -DestinationPath "$out/verify"
+          if((Get-FileHash "$out/verify/CatCursorRust.exe" -Algorithm SHA256).Hash.ToLower() -ne $hash){throw 'ZIP EXE mismatch'}
+          if((Get-FileHash "$pub/$name.exe" -Algorithm SHA256).Hash.ToLower() -ne $hash){throw 'standalone EXE mismatch'}
+          $zipHash=(Get-FileHash "$pub/$name.zip" -Algorithm SHA256).Hash.ToLower()
+          @("$hash  $name.exe","$zipHash  $name.zip")|Set-Content -Encoding ascii "$pub/SHA256SUMS.txt"
+          [ordered]@{source_commit=$env:GITHUB_SHA;version=$version.ProductVersion;exe_sha256=$hash;zip_sha256=$zipHash;exe_bytes=(Get-Item "$pub/$name.exe").Length;zip_bytes=(Get-Item "$pub/$name.zip").Length;embedded_exe_identical=$true;physical_candidate_sha256='2161c31f981f35647a1ac4b4487f2f61b1ec892af6b9174493b663bab031d574'}|ConvertTo-Json|Tee-Object -FilePath "$pub/build-manifest.json"
+          Get-Content "$pub/SHA256SUMS.txt"
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: v06-release-assets
+          path: release-assets/
+          retention-days: 14
+  native-parity:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        start: [0,379,758,1137]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Independently generate original v1.6 MSVC and pure Rust commands + render
+        shell: pwsh
+        run: |
+          & .\qa\v16\run-ci.ps1 -RustProject $PWD -Manifest .\qa\v16\golden108.csv -OutDir .\native-results -Start ${{ matrix.start }} -Count 379 -Jobs 2 -KeepFailures 6
+      - name: Full SHA table
+        if: always()
+        shell: pwsh
+        run: if(Test-Path .\native-results\comparison\report.csv){Get-Content .\native-results\comparison\report.csv}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v06-release-native-parity-${{ matrix.start }}
+          path: |
+            native-results/comparison
+            native-results/native-build/native-build.json
+            native-results/rust-build-info.txt
+          retention-days: 14
+
+  scroll:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 01804df39da4f9b0a1ae407b4edb526f7d86fc92
+          path: baseline
+          persist-credentials: false
+      - name: True visible pixels and native scroll/click matrix baseline vs candidate
+        shell: pwsh
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          $ErrorActionPreference='Stop'
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs=(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+          $vcvars=Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          $batch=Join-Path $env:RUNNER_TEMP 'catcursor-v06-msvc.cmd'
+          @('@echo off', ('call "'+$vcvars+'" >nul'), 'if errorlevel 1 exit /b 1', 'set') | Set-Content -Encoding ascii $batch
+          $lines=& cmd.exe /d /c $batch
+          if($LASTEXITCODE -ne 0){throw 'MSVC environment initialization failed'}
+          foreach($line in $lines){if($line -match '^([^=]+)=(.*)$'){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')}}
+          $root=$PWD.Path
+          Copy-Item "$root/examples/modern_scroll_qa.rs" "$root/baseline/examples/modern_scroll_qa.rs"
+          Push-Location baseline
+          try{cargo build --locked --release --target x86_64-pc-windows-msvc --example modern_scroll_qa;if($LASTEXITCODE -ne 0){throw 'baseline QA build failed'}}finally{Pop-Location}
+          cargo build --locked --release --target x86_64-pc-windows-msvc --example modern_scroll_qa
+          if($LASTEXITCODE -ne 0){throw 'candidate QA build failed'}
+          & "$root/baseline/target/x86_64-pc-windows-msvc/release/examples/modern_scroll_qa.exe" baseline "$root/scroll-old"
+          $a=$LASTEXITCODE
+          & "$root/target/x86_64-pc-windows-msvc/release/examples/modern_scroll_qa.exe" fixed "$root/scroll-new"
+          $b=$LASTEXITCODE
+          if((Test-Path scroll-old/summary.txt) -and (Test-Path scroll-new/summary.txt)){Get-Content scroll-old/summary.txt;Get-Content scroll-new/summary.txt}
+          if($a -ne 0 -or $b -ne 0){throw "native visual regression incomplete or failed: baseline=$a candidate=$b"}
+      - name: Compress screenshot evidence without changing pixels
+        if: always()
+        shell: pwsh
+        run: |
+          python -m pip install pillow
+          if($LASTEXITCODE -ne 0){throw 'Pillow install failed'}
+          @'
+          from pathlib import Path
+          from PIL import Image
+          for root in ['scroll-old','scroll-new']:
+              for p in Path(root).rglob('*.bmp'):
+                  Image.open(p).save(p.with_suffix('.png'))
+                  p.unlink()
+          '@ | python -
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v06-release-live-scroll-matrix
+          path: |
+            scroll-old/**/*.csv
+            scroll-old/**/*.txt
+            scroll-old/**/*.png
+            scroll-old/**/*.bmp
+            scroll-new/**/*.csv
+            scroll-new/**/*.txt
+            scroll-new/**/*.png
+            scroll-new/**/*.bmp
+          retention-days: 14
