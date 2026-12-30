@@ -161,6 +161,12 @@ fn draw_rest_question(ctx:&mut DrawSink,sk:&Skeleton,t:f64){
    let f=self.raster.rasterize(scale,k,|sink|{result=rig.commands(id,scale,sink);});
    result?;f
   }
+  /// Background pack encoder only: same exact rig, D2D and crop, no unused placement edges.
+  pub(crate) fn render_bake(&mut self,id:u32,scale:f64)->Result<Frame,String>{let (_,_,_,k)=LiveRig::draw_params(id,scale)?;
+   let rig=&mut self.rig;let mut result=Ok(());
+   let f=self.raster.rasterize_bake(scale,k,|sink|{result=rig.commands(id,scale,sink);});
+   result?;f
+  }
   /// Transient single-skeleton render. Caller must never enter this into
   /// persistent baked caches or static sprite-ID LRU.
   pub fn render_smoothed_gait(&mut self,target_id:u32,p:&[f64;70],scale:f64)->Result<Frame,String>{
