@@ -1,0 +1,52 @@
+name: v0.4 baseline actual small baked memory trace
+on:
+  push:
+    branches: ['qa/v0.5-baseline-bake-trace']
+permissions:
+  contents: read
+jobs:
+  trace:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build diagnostic-only exact v0.4 app
+        shell: pwsh
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs=(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+          $vcvars=Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          $batch=Join-Path $env:RUNNER_TEMP 'catcursor-v05-msvc.cmd'
+          @('@echo off', ('call "'+$vcvars+'" >nul'), 'if errorlevel 1 exit /b 1', 'set') | Set-Content -Encoding ascii $batch
+          $lines=& cmd.exe /d /c $batch
+          if($LASTEXITCODE -ne 0){throw 'MSVC environment initialization failed'}
+          foreach($line in $lines){if($line -match '^([^=]+)=(.*)$'){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')}}
+          cargo build --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust
+          if($LASTEXITCODE -ne 0){throw 'trace build failed'}
+      - name: Exercise actual settings transition and baked-ready runtime
+        shell: pwsh
+        run: |
+          $root=$PWD.Path
+          $out="$root/bake-trace";New-Item -ItemType Directory $out | Out-Null
+          $env:LOCALAPPDATA="$out/isolated"
+          New-Item -ItemType Directory "$env:LOCALAPPDATA/CatCursorPure" -Force | Out-Null
+          @("black","55","1","fps=60","sounds=0","opacity=100","pointer=1","baked=0","updates=0","updates_schema=1","language=en","rate=60","autoquiet=0")|Set-Content -Encoding ascii "$env:LOCALAPPDATA/CatCursorPure/preferences.txt"
+          $exe="$root/target/x86_64-pc-windows-msvc/release/CatCursorRust.exe"
+          $p=Start-Process $exe -ArgumentList @('--qa-small-bake-cold','700','500','200') -WorkingDirectory $out -Wait -PassThru
+          if($p.ExitCode -ne 0){throw "trace run failed: $($p.ExitCode)"}
+          $rows=@(Import-Csv "$out/bake-lifecycle.csv")
+          if(!($rows|Where-Object{$_.phase -eq 'live'}) -or !($rows|Where-Object{$_.phase -eq 'cold_ready' -and [int]$_.baked_state -eq 2 -and [int]$_.done -eq 1698})){throw 'missing actual live to baked-ready transition'}
+          Get-Content "$out/memory-startup.csv"
+          $rows | Group-Object phase | ForEach-Object{[pscustomobject]@{phase=$_.Name;count=$_.Count;private_mean=($_.Group|Measure-Object -Property private_mib -Average).Average;private_peak=($_.Group|Measure-Object -Property private_mib -Maximum).Maximum}} | Format-Table
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v04-small-bake-baseline-trace
+          path: |
+            bake-trace/*.csv
+            target/x86_64-pc-windows-msvc/release/CatCursorRust.exe
+          retention-days: 14

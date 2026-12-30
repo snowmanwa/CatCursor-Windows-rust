@@ -3,6 +3,7 @@ pub use crate::clip_index::{Clip,CLIPS,frame_ids,sprite_id};
 #[derive(Clone,Debug)]
 pub struct Frame {pub width:u32,pub height:u32,pub x:i32,pub y:i32,pub pixels:Vec<u8>,edge:Vec<(f32,f32)>,top:f32}
 impl Frame{
+ pub(crate) fn qa_allocated_bytes(&self)->usize{self.pixels.capacity()+self.edge.capacity()*std::mem::size_of::<(f32,f32)>()+std::mem::size_of::<Self>()}
  pub fn from_pixels(width:u32,height:u32,x:i32,y:i32,pixels:Vec<u8>)->Result<Self,String>{
   if width==0||height==0||width>2048||height>2048||pixels.len()!=width as usize*height as usize*4{return Err("invalid frame dimensions".into())}
   if pixels.chunks_exact(4).any(|p|p[0]>p[3]||p[1]>p[3]||p[2]>p[3]){return Err("non-premultiplied BGRA frame".into())}

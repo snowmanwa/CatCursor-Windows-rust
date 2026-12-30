@@ -30,6 +30,7 @@ mod audio_native;
 #[cfg(windows)] mod host;
 #[cfg(windows)] mod cursor;
 #[cfg(windows)] mod app;
+#[cfg(windows)] mod memory_trace;
 #[cfg(windows)] mod settings_ui;
 #[cfg(windows)] mod modern_settings;
 #[cfg(windows)] fn main(){std::process::exit(app::entry())}
