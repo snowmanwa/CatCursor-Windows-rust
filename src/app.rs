@@ -15,17 +15,29 @@ impl SleepProbe{
   if let Some(trigger)=self.wake_trigger{self.wake_first_ms.get_or_insert((done-trigger)*1000.);if let Some(prev)=self.last_wake_done.replace(done){self.wake_max_ms=self.wake_max_ms.max((done-prev)*1000.);}}
  }
 }
+// Slider input may post many WM_APP events per drag. Native appearance
+// follows every event, but durable preferences need only the latest value.
+const OPACITY_SAVE_DELAY:f64=0.15;
+#[derive(Default)]
+struct SaveDebounce{deadline:Option<f64>}
+impl SaveDebounce{
+ fn defer(&mut self,now:f64){self.deadline=Some(now+OPACITY_SAVE_DELAY);}
+ fn due(&self,now:f64)->bool{self.deadline.is_some_and(|d|now>=d)}
+ fn take(&mut self)->bool{self.deadline.take().is_some()}
+ fn cap_wait(&self,now:f64,wait:Option<Duration>)->Option<Duration>{match self.deadline{Some(d)=>{let until=Duration::from_secs_f64((d-now).max(0.001));Some(wait.map_or(until,|w|w.min(until)))},None=>wait}}
+}
+fn appearance_action(a:SettingAction)->bool{matches!(a,SettingAction::Coat(_)|SettingAction::Size(_)|SettingAction::Opacity(_)|SettingAction::Pointer(_))}
 struct App{
  // Field drop order keeps every native resource alive until its owner is released.
  dialog:Option<SettingsDialog>,update_checker:crate::updates::Checker,volume:Option<Volume>,pet:Pet,dot:Dot,cursor:Cursor,scheduler:Scheduler,host:host::Host,
- settings:Settings,input:InputState,mode:Mode,paused:bool,quiet:bool,last_quiet_check:f64,rate_monitor:usize,display_hz:u32,dirty:bool,quit:bool,sleeping:bool,sleep_reclaim_at:Option<f64>,start:f64,last:f64,next:f64,next_probe:f64,last_repair:f64,last_tip:f64,last_ui_status:f64,measured_fps:Option<f64>,next_bake_poll:f64,bake:BakeStatus,frames:u64,total:u64,worst:f64,shortest:f64,sleep_frames:u64,rest_observed:bool,intervals:Vec<f64>,bench_drag:bool,bench_rolled:bool,sleep_probe:SleepProbe,
+ settings:Settings,save_debounce:SaveDebounce,input:InputState,mode:Mode,paused:bool,quiet:bool,last_quiet_check:f64,rate_monitor:usize,display_hz:u32,dirty:bool,quit:bool,sleeping:bool,sleep_reclaim_at:Option<f64>,start:f64,last:f64,next:f64,next_probe:f64,last_repair:f64,last_tip:f64,last_ui_status:f64,measured_fps:Option<f64>,next_bake_poll:f64,bake:BakeStatus,frames:u64,total:u64,worst:f64,shortest:f64,sleep_frames:u64,rest_observed:bool,intervals:Vec<f64>,bench_drag:bool,bench_rolled:bool,sleep_probe:SleepProbe,
 }
 impl App{
  fn new(mode:Mode)->Result<Self,String>{
   let benchmark=mode.benchmark();let host=host::Host::new(benchmark)?;let mut pet=Pet::new(host.cat,host.yarn)?;let mut settings=if benchmark{Settings::default()}else{Settings::load().unwrap_or_else(|_|{let mut s=Settings::default();s.updates=false;s})};
   if benchmark{settings.pointer=PointerMode::System;settings.sounds=false;settings.updates=false;settings.baked=mode==Mode::Baked;settings.rate=if mode==Mode::Fps30{RateMode::Fps30}else if mode==Mode::Auto{RateMode::Auto}else{RateMode::Fps60};settings.auto_quiet=false;}
   pet.config(&settings)?;let dot=Dot::new(host.dot)?;let scheduler=Scheduler::new().map_err(|e|e.to_string())?;
-  let volume=if benchmark{None}else{Volume::new(host.control)};pet.set_audible(volume.as_ref().map_or(false,|v|v.audible()));let t=host::now();let update_checker=crate::updates::Checker::new(host.control as usize,!benchmark&&settings.updates);let mut app=Self{dialog:None,update_checker,volume,pet,dot,cursor:Cursor::new(),scheduler,host,settings,input:InputState::default(),mode,paused:false,quiet:false,last_quiet_check:-10.,rate_monitor:0,display_hz:60,dirty:true,quit:false,sleeping:false,sleep_reclaim_at:None,start:t,last:t-1./60.,next:t,next_probe:t,last_repair:t,last_tip:t,last_ui_status:t-2.,measured_fps:None,next_bake_poll:t,bake:BakeStatus::default(),frames:0,total:0,worst:0.,shortest:f64::INFINITY,sleep_frames:0,rest_observed:false,intervals:Vec::new(),bench_drag:false,bench_rolled:false,sleep_probe:SleepProbe::default()};
+  let volume=if benchmark{None}else{Volume::new(host.control)};pet.set_audible(volume.as_ref().map_or(false,|v|v.audible()));let t=host::now();let update_checker=crate::updates::Checker::new(host.control as usize,!benchmark&&settings.updates);let mut app=Self{dialog:None,update_checker,volume,pet,dot,cursor:Cursor::new(),scheduler,host,settings,save_debounce:SaveDebounce::default(),input:InputState::default(),mode,paused:false,quiet:false,last_quiet_check:-10.,rate_monitor:0,display_hz:60,dirty:true,quit:false,sleeping:false,sleep_reclaim_at:None,start:t,last:t-1./60.,next:t,next_probe:t,last_repair:t,last_tip:t,last_ui_status:t-2.,measured_fps:None,next_bake_poll:t,bake:BakeStatus::default(),frames:0,total:0,worst:0.,shortest:f64::INFINITY,sleep_frames:0,rest_observed:false,intervals:Vec::new(),bench_drag:false,bench_rolled:false,sleep_probe:SleepProbe::default()};
   app.refresh_rate(true);if !benchmark{host::listen(true)?;app.update_auto_quiet(t,true);if !app.quiet{app.apply_pointer(false);app.tooltip("ready");}}Ok(app)
  }
  fn tr<'a>(&self,zh:&'a str,en:&'a str)->&'a str{if self.settings.english{en}else{zh}}
@@ -44,8 +56,44 @@ impl App{
  fn suspend(&mut self,t:f64){self.measured_fps=None;self.input.set_paused(true);self.pet.drag(false,t);let _=host::listen(false);self.pet.cancel_bake();self.bake=BakeStatus::default();self.pet.hide();self.dot.hide();self.pet.stop();self.pet.reset();self.pet.clear();self.pet.release_render_resources();self.sleep_reclaim_at=None;self.scheduler.disarm();if let Err(e)=self.cursor.restore(){self.quit=true;host::message(&format!("Could not restore the system pointer; exiting safely: {e}"));}}
  fn resume_active(&mut self,t:f64){if self.inactive(){return;}if let Err(e)=host::listen(true){self.paused=true;self.suspend(t);host::message(&e);return;}self.input.set_paused(false);self.pet.reset();self.refresh_rate(true);let hz=self.hz();self.pet.set_cap_hz(hz);self.last=t-self.interval();self.next=t;self.next_probe=t;self.next_bake_poll=t;self.last_tip=t;self.frames=0;self.worst=0.;self.dirty=true;self.sleeping=false;self.sleep_reclaim_at=None;self.refresh_audio(false);self.apply_pointer(false);self.poll_update();}
  fn update_auto_quiet(&mut self,t:f64,force:bool){if self.mode.benchmark(){return;}if !self.quiet&&(self.paused||!self.settings.auto_quiet){return;}if !force&&t-self.last_quiet_check<QUIET_POLL{return;}self.last_quiet_check=t;let fg=desktop_policy::observe_foreground();if let Some(on)=desktop_policy::quiet_transition(self.quiet,self.paused,self.settings.auto_quiet,fg){self.quiet=on;if on{self.suspend(t);}else if !self.paused{self.resume_active(t);}self.refresh_status();}}
- fn apply_settings(&mut self,new:Settings){let old=self.settings;let old_hz=self.hz();self.settings=new;if let Err(e)=self.pet.config(&self.settings){self.settings=old;let _=self.pet.config(&old);host::message(&e);return}if !self.settings.sounds{self.pet.stop()}
-  if self.inactive(){self.pet.cancel_bake();self.bake=BakeStatus::default();}let hz=self.hz();self.pet.set_cap_hz(hz);if hz!=old_hz&&!self.sleeping&&!self.inactive(){self.next=self.last+1./f64::from(hz);}if !self.settings.updates{self.update_checker.set_enabled(false);}let now=host::now();if !self.settings.auto_quiet&&self.quiet{self.quiet=false;if !self.paused{self.resume_active(now);}}else if self.settings.auto_quiet&&!old.auto_quiet{self.update_auto_quiet(now,true);}self.apply_pointer(false);match self.settings.save(){Ok(())=>self.update_checker.set_enabled(!self.mode.benchmark()&&self.settings.updates),Err(e)=>{if !old.updates&&self.settings.updates{self.settings.updates=false;self.update_checker.set_enabled(false);}host::message(&format!("Settings could not be saved: {e}"));}}self.dirty=true;self.refresh_status();}
+ // Preserve the established fail-closed behavior when turning updates on:
+ // no network check until the setting has been durably committed.
+ fn persist_settings(&mut self,old_updates:bool){
+  self.save_debounce.take();
+  if self.mode.benchmark(){return;}
+  match self.settings.save(){
+   Ok(())=>self.update_checker.set_enabled(self.settings.updates),
+   Err(e)=>{if !old_updates&&self.settings.updates{self.settings.updates=false;self.update_checker.set_enabled(false);}host::message(&format!("Settings could not be saved: {e}"));}
+  }
+ }
+ fn flush_pending_settings(&mut self){
+  if self.save_debounce.take(){let old_updates=self.settings.updates;self.persist_settings(old_updates);}
+ }
+ fn apply_live(&mut self,a:SettingAction)->bool{
+  let old=self.settings;let mut new=old;
+  if !a.apply(&mut new){return true;}
+  let result=match a{
+   SettingAction::Opacity(_)=>self.pet.set_opacity_live(new.opacity),
+   SettingAction::Pointer(_)=>Ok(()), // pointer replacement belongs to this App, not the rig
+   _=>self.pet.config(&new),
+  };
+  if let Err(e)=result{
+   if !matches!(a,SettingAction::Opacity(_)|SettingAction::Pointer(_)){let _=self.pet.config(&old);}
+   host::message(&e);return false;
+  }
+  self.settings=new;
+  if matches!(a,SettingAction::Pointer(_)){self.apply_pointer(false);}
+  if matches!(a,SettingAction::Coat(_)|SettingAction::Size(_))&&self.inactive(){
+   self.pet.cancel_bake();self.bake=BakeStatus::default();
+  }
+  self.dirty=true;
+  if matches!(a,SettingAction::Opacity(_)){self.save_debounce.defer(host::now());}
+  else{self.persist_settings(old.updates);}
+  // Report actual state to the UI, including the recovery-to-System cursor path.
+  self.settings==new
+ }
+ fn apply_settings(&mut self,new:Settings){let old=self.settings;if old==new{self.flush_pending_settings();return;}let old_hz=self.hz();self.settings=new;if let Err(e)=self.pet.config(&self.settings){self.settings=old;let _=self.pet.config(&old);host::message(&e);self.refresh_status();return}if !self.settings.sounds{self.pet.stop()}
+  if self.inactive(){self.pet.cancel_bake();self.bake=BakeStatus::default();}let hz=self.hz();self.pet.set_cap_hz(hz);if hz!=old_hz&&!self.sleeping&&!self.inactive(){self.next=self.last+1./f64::from(hz);}if !self.settings.updates{self.update_checker.set_enabled(false);}let now=host::now();if !self.settings.auto_quiet&&self.quiet{self.quiet=false;if !self.paused{self.resume_active(now);}}else if self.settings.auto_quiet&&!old.auto_quiet{self.update_auto_quiet(now,true);}self.apply_pointer(false);self.persist_settings(old.updates);self.dirty=true;self.refresh_status();}
  fn pause(&mut self){if self.mode.benchmark(){return;}let t=host::now();self.paused=!self.paused;if self.paused{self.suspend(t);}else if !self.quiet{self.update_auto_quiet(t,true);if !self.quiet{self.resume_active(t);}}self.refresh_status();}
  fn effects(&mut self,e:InputEffects,t:f64){self.dirty|=e.dirty;for a in e.actions{match a{InputAction::PawLeft=>self.pet.play(8,t),InputAction::PawRight=>self.pet.play(9,t),InputAction::PawBoth=>self.pet.play(10,t),InputAction::Roll=>self.pet.play(15,t),InputAction::DragStart=>{self.pet.drag(true,t);self.apply_pointer(false);},InputAction::Drop=>{self.pet.drag(false,t);self.apply_pointer(false);}}}}
  fn repair_overlay(&mut self){
@@ -68,10 +116,39 @@ impl App{
    Event::Repair=>{self.update_auto_quiet(host::now(),true);self.repair_overlay()},Event::Resume|Event::Display=>{if matches!(e,Event::Resume){self.refresh_audio(true);}self.pet.reset();self.input.reset();self.pet.drag(false,host::now());self.refresh_rate(true);self.update_auto_quiet(host::now(),true);self.dirty=true;self.dot.hide();if !self.inactive(){self.apply_pointer(true);self.host.repair()}},
    Event::TrayRestart=>{self.host.restore_tray();self.refresh_status();self.dirty=true},Event::Volume(up,g)=>{if !self.inactive()&&self.volume.as_ref().is_some_and(|v|v.accepts(g)){let audible=self.volume.as_ref().map_or(false,|v|v.audible());self.pet.volume(up,audible,host::now());self.dirty=true}},Event::Mute(g)=>{if self.volume.as_ref().is_some_and(|v|v.accepts(g)){self.pet.stop();self.pet.set_audible(self.volume.as_ref().map_or(false,|v|v.audible()));}},Event::Device=>self.refresh_audio(true),Event::Bake=>{if !self.inactive(){self.poll_bake()}},
    Event::Update=>self.poll_update(),
-   Event::Settings(w,l)=>{if w==modern_settings::PREVIEW_SOUND{if (0..COAT_COUNT as isize).contains(&l)&&!self.inactive()&&!self.mode.benchmark(){self.refresh_audio(false);self.pet.preview_sound(l as u8,host::now());}return;}if w==modern_settings::APPLY_MODERN{if let Some(new)=modern_settings::decode_apply(l){self.apply_settings(new);}return;}if let Some(a)=SettingAction::decode(WPARAM(w),LPARAM(l)){match a{SettingAction::Pause=>self.pause(),SettingAction::Startup(on)=>{if let Err(e)=crate::installation::set_startup(on,self.dialog.as_ref().map(|d|d.hwnd()).unwrap_or(HWND(self.host.control)),self.settings.english){host::message(&e)}self.refresh_dialog()},SettingAction::Closed(hwnd)=>{if self.dialog.as_ref().map(|d|d.hwnd())==Some(hwnd){self.dialog=None;self.poll_update();}},_=>{let mut new=self.settings;if a.apply(&mut new){self.apply_settings(new)}}}}},
+   Event::Settings(w,l)=>{
+    if w==modern_settings::PREVIEW_SOUND{
+     if (0..COAT_COUNT as isize).contains(&l)&&!self.inactive()&&!self.mode.benchmark(){self.refresh_audio(false);self.pet.preview_sound(l as u8,host::now());}return;
+    }
+    if w==modern_settings::LIVE_MODERN{
+     if let Some((action,value,serial))=modern_settings::decode_live(l){
+      if let Some(a)=SettingAction::decode(WPARAM(action),LPARAM(value)).filter(|a|appearance_action(*a)){
+       let success=self.apply_live(a);
+       if let Some(d)=self.dialog.as_mut(){d.ack_live(serial,action,&self.settings,success);}
+       // Avoid full UI sync/tray work for every slider step.
+       if !matches!(a,SettingAction::Opacity(_)){self.refresh_status();}
+      }
+     }return;
+    }
+    if w==modern_settings::APPLY_MODERN{
+     if let Some(draft)=modern_settings::decode_apply(l){
+      self.apply_settings(self.settings.with_preferences_from(draft));
+      if let Some(d)=self.dialog.as_mut(){d.ack_preferences(&self.settings);}
+     }return;
+    }
+    if let Some(a)=SettingAction::decode(WPARAM(w),LPARAM(l)){
+     match a{
+      SettingAction::Pause=>self.pause(),
+      SettingAction::Startup(on)=>{if let Err(e)=crate::installation::set_startup(on,self.dialog.as_ref().map(|d|d.hwnd()).unwrap_or(HWND(self.host.control)),self.settings.english){host::message(&e)}if let Some(d)=self.dialog.as_mut(){d.ack_startup(startup_state());}self.refresh_dialog()},
+      SettingAction::Closed(hwnd)=>{if self.dialog.as_ref().map(|d|d.hwnd())==Some(hwnd){self.flush_pending_settings();self.dialog=None;self.poll_update();}},
+      _ if appearance_action(a)=>{self.apply_live(a);self.refresh_status();},
+      _=>{let mut new=self.settings;if a.apply(&mut new){self.apply_settings(new)}}
+     }
+    }
+   },
  }}
- fn menu(&mut self){let mut a=vec![(1,self.tr("设置…","Settings…").into(),false),(2,if self.paused{self.tr("恢复","Resume")}else{self.tr("暂停","Pause")}.into(),false),(0,String::new(),false),(3,self.tr("激光光标","Laser cursor").into(),self.settings.pointer==PointerMode::Laser),(4,self.tr("系统指针","System pointer").into(),self.settings.pointer==PointerMode::System),(5,self.tr("系统指针和红点","System pointer + dot").into(),self.settings.pointer==PointerMode::SystemDot),(0,String::new(),false)];let names=if self.settings.english{COAT_EN}else{COAT_ZH};for(i,n)in names.iter().enumerate(){a.push((20+i,n.to_string(),self.settings.coat as usize==i));}a.extend([(0,String::new(),false),(49,self.tr("大小","Size").into(),false),(40,self.tr("帧率上限","Frame Rate Limit").into(),false),(44,self.tr("全屏/游戏自动静默","Auto-Quiet in Fullscreen/Games").into(),self.settings.auto_quiet),(45,self.tr("使用本地烘焙数据（低 CPU）","Use Local Baked Frames (Low CPU)").into(),self.settings.baked),(46,self.tr("动物音效","Animal Sounds").into(),self.settings.sounds),(47,self.tr("指针形状随场景变化","Adaptive Pointer Shapes").into(),self.settings.shapes),(48,self.tr("更新提醒","Update Notifications").into(),self.settings.updates),(6,self.tr("开机静默自启","Launch at login").into(),startup_state()),(7,self.tr("以管理员身份重启","Restart as administrator").into(),false),(8,self.tr("退出","Exit").into(),false)]);let rates=vec![(41,self.tr("自动高刷（推荐）","Auto High Refresh (Recommended)").into(),self.settings.rate==RateMode::Auto),(42,self.tr("60 FPS（低占用）","60 FPS (Low CPU)").into(),self.settings.rate==RateMode::Fps60),(43,self.tr("30 FPS（极省电）","30 FPS (Battery Saver)").into(),self.settings.rate==RateMode::Fps30)];let sizes=vec![(50,self.tr("小 · 55","Small · 55").into(),self.settings.size==55),(51,self.tr("中 · 78","Medium · 78").into(),self.settings.size==78),(52,self.tr("大 · 116","Large · 116").into(),self.settings.size==116)];match self.host.show_menu_nested(&a,&[(40,rates),(49,sizes)]){Some(1)=>self.open_dialog(),Some(2)=>self.pause(),Some(id @ 3..=5)=>{let mut s=self.settings;s.pointer=PointerMode::from_index((id-3) as i32);self.apply_settings(s)},Some(6)=>{if let Err(e)=crate::installation::set_startup(!startup_state(),HWND(self.host.control),self.settings.english){host::message(&e)}self.refresh_dialog()},Some(7)=>self.elevate(),Some(8)=>self.quit=true,Some(id @50..=52)=>{let mut s=self.settings;s.size=[55u16,78,116][id-50];self.apply_settings(s)},Some(id @41..=43)=>{let mut s=self.settings;s.rate=RateMode::from_index((id-41)as i32);self.apply_settings(s)},Some(id @44..=48)=>{let mut s=self.settings;match id{44=>s.auto_quiet=!s.auto_quiet,45=>s.baked=!s.baked,46=>s.sounds=!s.sounds,47=>s.shapes=!s.shapes,48=>s.updates=!s.updates,_=>{}}self.apply_settings(s)},Some(id @20..=34)=>{let mut s=self.settings;s.coat=(id-20)as u8;self.apply_settings(s)},_=>{}}}
- fn elevate(&mut self){use std::os::windows::ffi::OsStrExt;if let Ok(exe)=std::env::current_exe(){let path:Vec<u16>=exe.as_os_str().encode_wide().chain(Some(0)).collect();let r=unsafe{host::ShellExecuteW(self.host.control,host::wide("runas").as_ptr(),path.as_ptr(),host::wide("--elevated").as_ptr(),null(),1)};if r as usize>32{self.quit=true}}}
+ fn menu(&mut self){let mut a=vec![(1,self.tr("设置…","Settings…").into(),false),(2,if self.paused{self.tr("恢复","Resume")}else{self.tr("暂停","Pause")}.into(),false),(0,String::new(),false),(3,self.tr("激光光标","Laser cursor").into(),self.settings.pointer==PointerMode::Laser),(4,self.tr("系统指针","System pointer").into(),self.settings.pointer==PointerMode::System),(5,self.tr("系统指针和红点","System pointer + dot").into(),self.settings.pointer==PointerMode::SystemDot),(0,String::new(),false)];let names=if self.settings.english{COAT_EN}else{COAT_ZH};for(i,n)in names.iter().enumerate(){a.push((20+i,n.to_string(),self.settings.coat as usize==i));}a.extend([(0,String::new(),false),(49,self.tr("大小","Size").into(),false),(40,self.tr("帧率上限","Frame Rate Limit").into(),false),(44,self.tr("全屏/游戏自动静默","Auto-Quiet in Fullscreen/Games").into(),self.settings.auto_quiet),(45,self.tr("使用本地烘焙数据（低 CPU）","Use Local Baked Frames (Low CPU)").into(),self.settings.baked),(46,self.tr("动物音效","Animal Sounds").into(),self.settings.sounds),(47,self.tr("指针形状随场景变化","Adaptive Pointer Shapes").into(),self.settings.shapes),(48,self.tr("更新提醒","Update Notifications").into(),self.settings.updates),(6,self.tr("开机静默自启","Launch at login").into(),startup_state()),(7,self.tr("以管理员身份重启","Restart as administrator").into(),false),(8,self.tr("退出","Exit").into(),false)]);let rates=vec![(41,self.tr("自动高刷（推荐）","Auto High Refresh (Recommended)").into(),self.settings.rate==RateMode::Auto),(42,self.tr("60 FPS（低占用）","60 FPS (Low CPU)").into(),self.settings.rate==RateMode::Fps60),(43,self.tr("30 FPS（极省电）","30 FPS (Battery Saver)").into(),self.settings.rate==RateMode::Fps30)];let sizes=vec![(50,self.tr("小 · 55","Small · 55").into(),self.settings.size==55),(51,self.tr("中 · 78","Medium · 78").into(),self.settings.size==78),(52,self.tr("大 · 116","Large · 116").into(),self.settings.size==116)];match self.host.show_menu_nested(&a,&[(40,rates),(49,sizes)]){Some(1)=>self.open_dialog(),Some(2)=>self.pause(),Some(id @ 3..=5)=>{self.apply_live(SettingAction::Pointer(PointerMode::from_index((id-3) as i32)));self.refresh_status()},Some(6)=>{if let Err(e)=crate::installation::set_startup(!startup_state(),HWND(self.host.control),self.settings.english){host::message(&e)}self.refresh_dialog()},Some(7)=>self.elevate(),Some(8)=>self.quit=true,Some(id @50..=52)=>{self.apply_live(SettingAction::Size([55u16,78,116][id-50]));self.refresh_status()},Some(id @41..=43)=>{let mut s=self.settings;s.rate=RateMode::from_index((id-41)as i32);self.apply_settings(s)},Some(id @44..=48)=>{let mut s=self.settings;match id{44=>s.auto_quiet=!s.auto_quiet,45=>s.baked=!s.baked,46=>s.sounds=!s.sounds,47=>s.shapes=!s.shapes,48=>s.updates=!s.updates,_=>{}}self.apply_settings(s)},Some(id @20..=34)=>{self.apply_live(SettingAction::Coat((id-20)as u8));self.refresh_status()},_=>{}}}
+ fn elevate(&mut self){self.flush_pending_settings();use std::os::windows::ffi::OsStrExt;if let Ok(exe)=std::env::current_exe(){let path:Vec<u16>=exe.as_os_str().encode_wide().chain(Some(0)).collect();let r=unsafe{host::ShellExecuteW(self.host.control,host::wide("runas").as_ptr(),path.as_ptr(),host::wide("--elevated").as_ptr(),null(),1)};if r as usize>32{self.quit=true}}}
  fn poll_bake(&mut self){let before=self.bake;self.bake=self.pet.poll_bake();if before.state!=self.bake.state||before.done!=self.bake.done{if self.bake.state==2{self.dirty=true}if !self.mode.benchmark(){self.refresh_dialog()}}}
  fn benchmark_position(&mut self,t:f64)->(i32,i32){let u=t-self.start;if self.mode==Mode::Idle{return (if u>=18.{760}else{700},600)}if self.mode==Mode::Sleep{return (if self.sleep_probe.wake_trigger.is_some(){760}else{700},600)}let drag=(3.0..6.0).contains(&u);if drag!=self.bench_drag{self.bench_drag=drag;self.pet.drag(drag,t);}if u>=8.&&!self.bench_rolled{self.bench_rolled=true;self.pet.play(15,t)}((700.+350.*(u*4.).sin()) as i32,(600.+210.*(u*6.).sin()) as i32)}
  fn benchmark_finish(&self,t:f64)->Result<(),String>{let mut f=std::fs::File::create("benchmark.txt").map_err(|e|e.to_string())?;let mut intervals=self.intervals.clone();intervals.sort_by(|a,b|a.total_cmp(b));let pct=|q:f64|if intervals.is_empty(){0.}else{intervals[((intervals.len()-1)as f64*q).round()as usize]*1000.};writeln!(f,"seconds {:.4} frames {} fps {:.4} minimum_interval_ms {:.4}\np95_ms {:.4} p99_ms {:.4}\nmax_interval_ms {:.4}\nsleep_frames {}\nrest_observed {}\nbaked_state {} (0 off, 1 baking, 2 ready, 3 failed)\nrate_mode {}\ndisplay_hz {}\ncap_hz {}\nhigh_res_timer {}",t-self.start,self.total,self.total as f64/(t-self.start),self.shortest*1000.,pct(0.95),pct(0.99),pct(1.0),self.sleep_frames,self.rest_observed,self.bake.state,self.settings.rate.key(),self.display_hz,self.hz(),self.scheduler.high_resolution()).map_err(|e|e.to_string())?;if self.total==0||self.total as f64/(t-self.start)>f64::from(self.hz())+1.||self.mode==Mode::Idle&&(!self.rest_observed||self.pet.state().x!=760){return Err("benchmark invariants failed".into())}if self.mode==Mode::Sleep{let p=&self.sleep_probe;
@@ -81,7 +158,7 @@ impl App{
  fn run(&mut self)->Result<(),String>{
   loop{
    let dialog=self.dialog.as_ref().filter(|d|d.is_open()).map(|d|d.hwnd());if drain_messages(64,dialog){self.quit=true;}self.update_auto_quiet(host::now(),false);for e in host::events(){self.event(e)}if self.quit{break}
-   let t=host::now();if t-self.last_ui_status>=1.{self.last_ui_status=t;let fps=if self.inactive()||self.sleeping{None}else{self.measured_fps};let elapsed=t-self.start;if let Some(d)=self.dialog.as_mut(){d.set_status(fps,elapsed,self.quiet);}}if self.mode.benchmark()&&t-self.start>=(match self.mode{Mode::Idle=>20.,Mode::Sleep=>65.,_=>10.}){return self.benchmark_finish(t)}
+   let t=host::now();if self.save_debounce.due(t){self.flush_pending_settings();}if t-self.last_ui_status>=1.{self.last_ui_status=t;let fps=if self.inactive()||self.sleeping{None}else{self.measured_fps};let elapsed=t-self.start;if let Some(d)=self.dialog.as_mut(){d.set_status(fps,elapsed,self.quiet);}}if self.mode.benchmark()&&t-self.start>=(match self.mode{Mode::Idle=>20.,Mode::Sleep=>65.,_=>10.}){return self.benchmark_finish(t)}
    if !self.inactive()&&t>=self.next_bake_poll{self.next_bake_poll=t+0.25;self.poll_bake()}
    if !self.mode.benchmark()&&!self.cursor.alive(){let _=self.cursor.restore();return Err("cursor recovery stopped; application exits safely".into())}
    if !self.inactive(){
@@ -103,16 +180,33 @@ impl App{
    }
    let now=host::now();let extra=self.cursor.guard_handle();let wake=if self.inactive()||self.sleeping{
     // Active local bake polling only; truly idle pet uses ordinary one-second waits (no active timer).
-    let timeout=if self.quiet{Some(Duration::from_secs_f64((self.last_quiet_check+QUIET_POLL-now).max(0.001)))}else if self.paused{None}else{let ordinary:f64=if self.bake.state==1{0.25}else{1.};let wait=if self.settings.auto_quiet&&!self.mode.benchmark(){ordinary.min((self.last_quiet_check+QUIET_POLL-now).max(0.001))}else{ordinary};Some(Duration::from_secs_f64(wait))};self.scheduler.wait_idle(timeout,extra.as_slice())
-   }else{{let deadline=if self.mode==Mode::Sleep&&self.sleep_probe.wake_trigger.is_none(){self.next.min(self.start+60.)}else{self.next};self.scheduler.wait(Some(Duration::from_secs_f64((deadline-now).max(0.))),extra.as_slice())}}.map_err(|e|e.to_string())?;
+    let timeout=if self.quiet{Some(Duration::from_secs_f64((self.last_quiet_check+QUIET_POLL-now).max(0.001)))}else if self.paused{None}else{let ordinary:f64=if self.bake.state==1{0.25}else{1.};let wait=if self.settings.auto_quiet&&!self.mode.benchmark(){ordinary.min((self.last_quiet_check+QUIET_POLL-now).max(0.001))}else{ordinary};Some(Duration::from_secs_f64(wait))};self.scheduler.wait_idle(self.save_debounce.cap_wait(now,timeout),extra.as_slice())
+   }else{{let deadline=if self.mode==Mode::Sleep&&self.sleep_probe.wake_trigger.is_none(){self.next.min(self.start+60.)}else{self.next};self.scheduler.wait(self.save_debounce.cap_wait(now,Some(Duration::from_secs_f64((deadline-now).max(0.)))),extra.as_slice())}}.map_err(|e|e.to_string())?;
    if matches!(wake,Wake::External(_)){let _=self.cursor.restore();return Err("cursor recovery exited".into())}
-  }Ok(())
+  }self.flush_pending_settings();Ok(())
  }
 }
-impl Drop for App{fn drop(&mut self){self.update_checker.shutdown();self.dialog.take();self.volume.take();let _=host::listen(false);self.pet.cancel_bake();self.pet.stop();self.pet.hide();self.dot.hide();let _=self.cursor.restore();}}
+impl Drop for App{fn drop(&mut self){self.dialog.take();self.volume.take();let _=host::listen(false);self.pet.cancel_bake();self.pet.stop();self.pet.hide();self.dot.hide();let _=self.cursor.restore();self.flush_pending_settings();self.update_checker.shutdown();}}
 pub fn entry()->i32{
  let args:Vec<String>=std::env::args().skip(1).collect();if args.first().map(String::as_str)==Some("--guard"){return crate::cursor::guard_entry(&args[1..])}if args.first().map(String::as_str)==Some("--restore"){return if crate::cursor::restore_scheme(){0}else{1}}
  let mode=match args.first().map(String::as_str){Some("--benchmark")=>Mode::Bench,Some("--benchmark-baked"|"--benchmark-30")=>Mode::Baked,Some("--benchmark-idle")=>Mode::Idle,Some("--benchmark-sleep")=>Mode::Sleep,Some("--benchmark-fps30")=>Mode::Fps30,Some("--benchmark-auto")=>Mode::Auto,Some("--startup"|"--elevated")|None=>Mode::Normal,_=>{host::message("Unknown command. Use --benchmark, --benchmark-baked, --benchmark-idle, --benchmark-sleep, --benchmark-fps30, --benchmark-auto, or --restore.");return 2}};
  let run=||->Result<(),String>{let _single=Single::get(mode.benchmark(),args.first().map(String::as_str)==Some("--elevated"))?;let _com=Com::new()?;let mut app=App::new(mode)?;app.run()};
  match std::panic::catch_unwind(run){Ok(Ok(()))=>0,Ok(Err(e))=>{if mode.benchmark(){let _=std::fs::write("benchmark-error.txt",&e);}else{host::message(&e)}1},Err(_)=>{if !mode.benchmark(){host::message("CatCursor Rust stopped safely. Cursor recovery is armed when needed.")}1}}
+}
+
+#[cfg(test)] mod live_settings_tests{
+ use super::*;
+ #[test]fn debounce_latest_value_and_paused_wake_deadline(){
+  let mut d=SaveDebounce::default();assert_eq!(d.cap_wait(1.,None),None);
+  d.defer(1.);d.defer(1.1);assert!(!d.due(1.16));assert!(d.due(1.26));
+  let capped=d.cap_wait(1.15,None).unwrap();assert!((capped.as_secs_f64()-0.1).abs()<1e-9);
+  assert_eq!(d.cap_wait(1.15,Some(Duration::from_millis(10))),Some(Duration::from_millis(10)));
+  assert!(d.take());assert!(!d.take());assert_eq!(d.cap_wait(2.,None),None);
+ }
+ #[test]fn only_four_appearance_actions(){
+  assert!(appearance_action(SettingAction::Coat(0)));assert!(appearance_action(SettingAction::Size(55)));
+  assert!(appearance_action(SettingAction::Opacity(50)));assert!(appearance_action(SettingAction::Pointer(PointerMode::System)));
+  assert!(!appearance_action(SettingAction::Pause));assert!(!appearance_action(SettingAction::Startup(true)));
+  assert!(!appearance_action(SettingAction::Baked(true)));assert!(!appearance_action(SettingAction::Tight(0,true)));
+ }
 }
