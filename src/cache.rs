@@ -166,8 +166,11 @@ fn bake(s:&Shared,j:Job,dir:&Path)->Result<Disk,String>{
  {let _a=lock(s);if !active(s,j){return Err("cancelled".into())}
   if path.exists(){if let Ok(d)=inspect(&path,j.target){return Ok(d)}fs::remove_file(&path).map_err(ioerr)?}
   fs::rename(&temp,&path).map_err(ioerr)?;
+  // Retention must finish before a generation change and warm lookup.
+  // An already-cancelled predecessor cannot prune the newly selected key.
+  prune(dir,&path);
  }
- d.path=path.clone();prune(dir,&path);Ok(d)
+ d.path=path;Ok(d)
 }
 fn worker(s:Arc<Shared>,dir:Option<PathBuf>){
  loop{
@@ -183,19 +186,28 @@ pub struct FrameCache{mem:Memory,baked:bool,target:Option<Target>,disk:Option<Di
 impl Default for FrameCache{fn default()->Self{Self::new()}}
 impl FrameCache{
  pub fn new()->Self{Self{mem:Memory::new(),baked:false,target:None,disk:None,shared:Arc::new(Shared{generation:AtomicU64::new(0),signal:Mutex::new(Signal{pending:None,stop:false,status:BakeStatus::default(),ready:None}),wake:Condvar::new(),chosen:AtomicUsize::new(0),live:AtomicUsize::new(0),elapsed_ms:AtomicU64::new(0),running:AtomicBool::new(false)}),worker_started:false,worker_handle:None,session:None,transient_session:None,canvas_history:(0.,0),qa_workers:None}}
- pub fn set_baked(&mut self,on:bool){if self.baked==on{return}self.baked=on;self.mem.set_baked(on);let target=self.target;self.cancel();self.target=target;if on{if let Some(t)=target{self.start(t)}}}
- fn start(&mut self,t:Target){self.start_at(t,root_dir());}
+ /// Both toggles cancel stale work. Re-enable lazily at the next set_target
+ /// from an active render, not from the old size/DPI before a settings edit.
+ pub fn set_baked(&mut self,on:bool){if self.baked==on{return}self.baked=on;self.mem.set_baked(on);self.cancel();}
  fn start_at(&mut self,t:Target,dir:Option<PathBuf>){
   if !self.baked{return}
   let generation={let _g=lock(&self.shared);self.shared.chosen.store(0,Ordering::Release);self.shared.elapsed_ms.store(0,Ordering::Release);self.shared.generation.fetch_add(1,Ordering::AcqRel)+1};
   let total=frame_ids(t.coat).len() as i32;
-  // A committed, exact-key pack is cheap to inspect (headers/index only, no
-  // raster or PNG decode). Install it before the FIRST UI frame requests data.
-  // Missing/invalid packs still use the original background bake + realtime fallback.
-  if let Some(d)=dir.as_deref().filter(|_|!self.shared.running.load(Ordering::Acquire)).and_then(|p|inspect(&p.join(t.file()),t).ok()){
-   self.disk=Some(d);self.drop_session();
-   let mut g=lock(&self.shared);g.pending=None;g.ready=None;
-   g.status=BakeStatus{state:2,total,done:total,coat:t.coat as i32,scale:t.value()};return
+  // An exact committed pack can be read even while cancelled workers drain.
+  // Cancel/publication/retention share a lock, so an old generation cannot
+  // invalidate this lookup by publishing and pruning after the switch.
+  // Install before the first requested frame, then preserve the public ready
+  // contract (state 2 means all prior workers joined) via a warm handoff.
+  let mut warm=false;
+  if let Some(d)=dir.as_deref().and_then(|p|inspect(&p.join(t.file()),t).ok()){
+   self.disk=Some(d);self.drop_session();warm=true;
+   let mut g=lock(&self.shared);
+   if !self.shared.running.load(Ordering::Acquire){
+    g.pending=None;g.ready=None;
+    g.status=BakeStatus{state:2,total,done:total,coat:t.coat as i32,scale:t.value()};return
+   }
+   // A single queued coordinator job revalidates the already-installed key
+   // after the cancelled generation joins. No baking occurs for a valid pack.
   }
   if !self.worker_started{
    let s=self.shared.clone();match thread::Builder::new().name("catcursor-bake".into()).spawn(move||worker(s,dir)){
@@ -203,9 +215,13 @@ impl FrameCache{
     Err(_)=>{lock(&self.shared).status=BakeStatus{state:3,total,done:0,coat:t.coat as i32,scale:t.value()};return}
    }
   }
-  let mut g=lock(&self.shared);g.status=BakeStatus{state:1,total,done:0,coat:t.coat as i32,scale:t.value()};g.ready=None;g.pending=Some(Job{generation,target:t,workers:self.qa_workers.unwrap_or_else(default_workers)});self.shared.wake.notify_one();
+  let mut g=lock(&self.shared);g.status=BakeStatus{state:1,total,done:if warm{total}else{0},coat:t.coat as i32,scale:t.value()};g.ready=None;g.pending=Some(Job{generation,target:t,workers:self.qa_workers.unwrap_or_else(default_workers)});self.shared.wake.notify_one();
  }
- pub fn set_target(&mut self,coat:u8,scale:f64){let Some(t)=Target::new(coat,scale)else{return};if self.target==Some(t){return}self.cancel();self.target=Some(t);self.start(t);}
+ pub fn set_target(&mut self,coat:u8,scale:f64){let Some(t)=Target::new(coat,scale)else{return};if !self.baked||self.target==Some(t){return}self.set_target_at(t,root_dir());}
+ fn set_target_at(&mut self,t:Target,dir:Option<PathBuf>){
+  if !self.baked||self.target==Some(t){return}
+  self.cancel();self.target=Some(t);self.start_at(t,dir);
+ }
  fn drop_session(&mut self){if let Some(s)=self.session.take(){self.canvas_history=s.canvas_history();drop(s);}}
  pub fn poll(&mut self)->BakeStatus{
   let (ready,status)={let mut g=lock(&self.shared);(g.ready.take(),g.status)};
@@ -310,5 +326,64 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
  #[test]fn staging_cleanup_on_unwind(){let p=std::env::temp_dir().join(format!("catcursor-pure-test-cleanup-{}-{:?}.tmp",std::process::id(),std::thread::current().id()));let r=std::panic::catch_unwind(||{let mut guard=StagingGuard(None);let _f=OpenOptions::new().write(true).create_new(true).open(&p).unwrap();guard.0=Some(p.clone());panic!("test failure");});assert!(r.is_err());assert!(!p.exists());}
  #[test]fn lru_is_bounded(){let mut m=Memory::new();for i in 0..600{let f=Rc::new(Frame::from_pixels(1,1,0,0,vec![0;4]).unwrap());m.put((i,10000),f);}assert_eq!(m.entries.len(),MAX_ENTRIES);assert_eq!(m.bytes,MAX_ENTRIES*4);assert!(m.get((0,10000)).is_none());assert!(m.get((599,10000)).is_some());m.clear();assert_eq!(m.bytes,0);}
  #[test]fn baked_budget_reweights_hot_entries(){let mut m=Memory::new();for i in 0..30{let mut px=Vec::with_capacity(1024*1024);px.extend_from_slice(&[0;4]);let f=Rc::new(Frame::from_pixels(1,1,0,0,px).unwrap());m.put((i,10000),f);}assert_eq!(m.bytes,120);assert_eq!(m.entries.len(),30);m.set_baked(true);let n=m.entries.len();assert!(n>0&&n<30&&m.bytes<=MAX_BAKED_MEM);assert!(m.get((0,10000)).is_none());assert!(m.get((29,10000)).is_some());m.set_baked(false);assert_eq!(m.entries.len(),n);assert_eq!(m.bytes,n*4);}
+ #[test]fn live_target_latest_and_duplicate_suppression(){
+  // No native worker runs in this unit test. Control the coordinator signal
+  // directly to exercise pending replacement and token invalidation.
+  let mut c=FrameCache::new();c.worker_started=true;
+  let a=Target::new(2,0.275).unwrap();let b=Target::new(2,0.39).unwrap();
+  let z=Target::new(14,0.58).unwrap();
+  c.set_target_at(a,None);assert!(c.target.is_none());assert!(lock(&c.shared).pending.is_none());
+  c.set_baked(true);assert!(lock(&c.shared).pending.is_none());
+  c.set_target_at(a,None);let first=lock(&c.shared).pending.unwrap();
+  c.set_target_at(a,None);assert_eq!(lock(&c.shared).pending.unwrap().generation,first.generation);
+  c.set_baked(true);assert_eq!(lock(&c.shared).pending.unwrap().generation,first.generation);
+  c.set_target_at(b,None);assert!(!active(&c.shared,first));let second=lock(&c.shared).pending.unwrap();
+  c.set_target_at(z,None);assert!(!active(&c.shared,second));
+  assert_eq!(lock(&c.shared).pending.unwrap().target,z);
+  assert_eq!(c.poll().coat,14);assert_eq!(c.poll().scale.to_bits(),z.scale);
+  c.set_baked(false);assert!(c.target.is_none());assert!(lock(&c.shared).pending.is_none());assert_eq!(c.poll().state,0);
+  c.set_baked(true);assert!(lock(&c.shared).pending.is_none());assert!(c.target.is_none());
+  c.set_target_at(b,None);assert_eq!(lock(&c.shared).pending.unwrap().target,b);
+ }
+ #[test]fn live_hot_targets_reused_without_worker(){
+  // Synthetic valid pack records test scheduling/metadata and preservation,
+  // not renderer equivalence. Native full pack SHA regression is separate.
+  let root=std::env::temp_dir().join(format!("ccr-hot-live-{}-{}",std::process::id(),STAGING_SEQ.fetch_add(1,Ordering::Relaxed)));
+  fs::create_dir_all(&root).unwrap();
+  let a=Target::new(2,0.275).unwrap();let b=Target::new(6,0.39).unwrap();
+  let data=encode(&Frame::from_pixels(1,1,0,0,vec![0;4]).unwrap()).unwrap();
+  for t in [a,b]{
+   let mut f=BufWriter::new(File::create(root.join(t.file())).unwrap());let ids=frame_ids(t.coat);
+   f.write_all(MAGIC).unwrap();write_u32(&mut f,t.coat as u32).unwrap();write_u64(&mut f,t.scale).unwrap();write_u32(&mut f,ids.len() as u32).unwrap();
+   for id in ids{for v in [id,0,0,1,1,data.len() as u32]{write_u32(&mut f,v).unwrap()}f.write_all(&data).unwrap()}
+   f.flush().unwrap();
+  }
+  let original=fs::read(root.join(a.file())).unwrap();let stamp=fs::metadata(root.join(a.file())).unwrap().modified().unwrap();
+  let mut c=FrameCache::new();c.set_baked(true);
+  for t in [a,b,a]{
+   c.set_target_at(t,Some(root.clone()));assert_eq!(c.poll().state,2);assert_eq!(c.poll().coat,t.coat as i32);
+   assert_eq!(c.diagnostic_resources(),(false,false,true));assert!(!c.worker_started);
+   let generation=c.shared.generation.load(Ordering::Acquire);c.set_target_at(t,Some(root.clone()));assert_eq!(c.shared.generation.load(Ordering::Acquire),generation);
+   assert_eq!(c.frame(frame_ids(t.coat)[0],t.value()).unwrap().pixels,vec![0;4]);
+  }
+  // Simulate a cold predecessor still draining while returning to A.
+  // The exact disk is installed immediately, yet state 2 is withheld until
+  // the prior worker group has joined.
+  c.worker_started=true;c.shared.running.store(true,Ordering::Release);
+  let cold=Target::new(6,0.58).unwrap();
+  c.set_target_at(cold,Some(root.clone()));let prior=lock(&c.shared).pending.unwrap();
+  c.set_target_at(a,Some(root.clone()));assert!(!active(&c.shared,prior));
+  assert!(c.disk.is_some());assert_eq!(c.poll().state,1);assert_eq!(c.poll().done,c.poll().total);
+  let queued=lock(&c.shared).pending.unwrap();assert_eq!(queued.target,a);
+  c.clear();assert_eq!(c.frame(frame_ids(a.coat)[0],a.value()).unwrap().pixels,vec![0;4]);
+  assert!(!c.diagnostic_resources().0); // true disk read, no fallback renderer
+  c.shared.running.store(false,Ordering::Release);
+  // Simulated coordinator returns the valid index, instead of fabricating render evidence.
+  let disk=inspect(&root.join(a.file()),a).unwrap();
+  {let mut g=lock(&c.shared);g.pending=None;g.ready=Some((queued.generation,disk));g.status.state=2;}
+  assert_eq!(c.poll().state,2);
+  assert_eq!(fs::read(root.join(a.file())).unwrap(),original);assert_eq!(fs::metadata(root.join(a.file())).unwrap().modified().unwrap(),stamp);
+  assert_eq!(fs::read_dir(&root).unwrap().count(),2);drop(c);fs::remove_dir_all(root).unwrap();
+ }
  #[test]fn disabling_cancels_without_disk(){let mut c=FrameCache::new();c.set_target(3,1.0);assert_eq!(c.poll().state,0);assert!(!c.worker_started);c.cancel();assert_eq!(c.poll().state,0);}
 }
