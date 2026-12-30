@@ -134,7 +134,7 @@ fn capture_client(window:H,root:H)->Snap{unsafe{
  let src=GetDC(null_mut());assert!(!src.is_null());let dc=CreateCompatibleDC(src);assert!(!dc.is_null());
  let bi=BitmapInfo{header:BitmapHeader{size:40,w,h:-h,planes:1,bpp:32,compression:0,image_size:0,xppm:0,yppm:0,used:0,important:0},color:0};let mut bits:H=null_mut();
  let bm=CreateDIBSection(dc,&bi,0,&mut bits,null_mut(),0);assert!(!bm.is_null()&&!bits.is_null());let old=SelectObject(dc,bm);assert!(!old.is_null()&&old as isize!=-1);
- let ok=BitBlt(dc,0,0,w,h,src,sr.l,sr.t,0x00cc0020);GdiFlush();
+ let ok=BitBlt(dc,0,0,w,h,src,sr.l,sr.t,0x40cc0020);GdiFlush();
  let mut p=std::slice::from_raw_parts(bits.cast::<u8>(),(w*h*4)as usize).to_vec();
  SelectObject(dc,old);DeleteObject(bm);DeleteDC(dc);ReleaseDC(null_mut(),src);assert_ne!(ok,0,"native client BitBlt failed");
  let mut colors=std::collections::HashSet::new();for c in p.chunks_exact_mut(4){colors.insert((c[0],c[1],c[2]));c[3]=0;}
@@ -153,9 +153,14 @@ unsafe extern "system" fn fixture(w:H,msg:u32,wp:usize,lp:isize)->isize{if msg==
  let mid=(r.r-r.l)/2;for (i,col) in colors.into_iter().enumerate(){let a=Rect{l:if i==0{r.l}else{mid},t:r.t,r:if i==0{mid}else{r.r},b:r.b};let b=CreateSolidBrush(col);FillRect(dc,&a,b);DeleteObject(b);}
  EndPaint(w,&p);return 0
  }DefWindowProcW(w,msg,wp,lp)}
-fn capture_pair(d:&mut SettingsWindow,fixture_window:H,theme:bool,out:&str){d.set_theme_for_test(theme);full_redraw(d.hwnd().0);std::thread::sleep(std::time::Duration::from_millis(600));settle();let a=capture_client(d.hwnd().0,d.hwnd().0);write_bmp(&a,&format!("{out}/{}-a.bmp",if theme{"dark"}else{"light"}));
- FLIP.fetch_xor(true,std::sync::atomic::Ordering::Relaxed);full_redraw(fixture_window);std::thread::sleep(std::time::Duration::from_millis(700));full_redraw(d.hwnd().0);std::thread::sleep(std::time::Duration::from_millis(500));settle();let b=capture_client(d.hwnd().0,d.hwnd().0);write_bmp(&b,&format!("{out}/{}-b.bmp",if theme{"dark"}else{"light"}));let(n,delta)=diff(&a,&b);
- println!("native_backdrop_configured={} theme={} own_client_diff_pixels={} max_channel_delta={}",d.backdrop_active_for_test(),if theme{"dark"}else{"light"},n,delta);
+fn capture_pair(d:&mut SettingsWindow,fixture_window:H,theme:bool,out:&str,mode:&str){d.set_theme_for_test(theme);full_redraw(d.hwnd().0);std::thread::sleep(std::time::Duration::from_millis(600));settle();let a=capture_client(d.hwnd().0,d.hwnd().0);write_bmp(&a,&format!("{out}/{mode}-{}-a.bmp",if theme{"dark"}else{"light"}));
+ FLIP.fetch_xor(true,std::sync::atomic::Ordering::Relaxed);full_redraw(fixture_window);std::thread::sleep(std::time::Duration::from_millis(700));full_redraw(d.hwnd().0);std::thread::sleep(std::time::Duration::from_millis(500));settle();let b=capture_client(d.hwnd().0,d.hwnd().0);write_bmp(&b,&format!("{out}/{mode}-{}-b.bmp",if theme{"dark"}else{"light"}));let(n,delta)=diff(&a,&b);
+ println!("mode={} native_backdrop_configured={} theme={} own_client_diff_pixels={} max_channel_delta={} genuine_fixture_response={}",mode,d.backdrop_active_for_test(),if theme{"dark"}else{"light"},n,delta,n>0&&delta>0);
+ // Verify actual card foreground, not just full-window color count. The old
+ // extended frame erased this light label and its orange selection accent.
+ let r=screen_rect(ctrl(d,CARD_FIRST));let c=client_screen(d.hwnd().0);let rr=Rect{l:(r.l-c.l).max(0),t:(r.t-c.t).max(0),r:(r.r-c.l).min(b.w),b:(r.b-c.t).min(b.h)};
+ let mut text=0;let mut accent=0;for y in rr.t..rr.b{for x in rr.l..rr.r{let i=((y*b.w+x)*4)as usize;let blue=b.pixels[i];let green=b.pixels[i+1];let red=b.pixels[i+2];if red>180&&red>green.saturating_add(25)&&red>blue.saturating_add(50){accent+=1;}if y>=rr.b-22&&y<rr.b-3&&x>=rr.l+5&&x<rr.r-5{if if theme{red>190&&green>190&&blue>190}else{red<135&&green<135&&blue<135}{text+=1;}}}}
+ println!("mode={mode} theme={theme} selected_card_accent_pixels={accent} readable_label_pixels={text}");assert!(accent>15&&text>8,"real native selected card lost accent/label");
 }
 pub fn glass_probe(){let out="glass-results";std::fs::create_dir_all(out).unwrap();let owner=Owner::new();let mut d;unsafe{
  let c=wide("CatCursor.Glass.ProbeFixture");let wc=WndClass{style:0,proc:Some(fixture),cls_extra:0,wnd_extra:0,instance:owner.inst.0,icon:null_mut(),cursor:null_mut(),background:null_mut(),menu:null(),class:c.as_ptr()};assert_ne!(RegisterClassW(&wc),0);
@@ -163,7 +168,10 @@ pub fn glass_probe(){let out="glass-results";std::fs::create_dir_all(out).unwrap
  let fx=CreateWindowExW(0x80,c.as_ptr(),wide("Test-owned backdrop fixture").as_ptr(),0x80000000,mon.work.l,mon.work.t,mon.work.r-mon.work.l,mon.work.b-mon.work.t,null_mut(),null_mut(),owner.inst.0,null_mut());assert!(!fx.is_null());ShowWindow(fx,5);full_redraw(fx);
  d=SettingsWindow::open(owner.inst,owner.h,&Settings::default(),false,false,"").unwrap();assert!(d.is_modern());
  let root=d.hwnd().0;let w=(mon.work.r-mon.work.l-12).min(990).max(400);let h=(mon.work.b-mon.work.t-12).min(740).max(350);assert_ne!(SetWindowPos(root,(-1isize)as H,mon.work.l+(mon.work.r-mon.work.l-w)/2,mon.work.t+(mon.work.b-mon.work.t-h)/2,w,h,0x10),0);
- capture_pair(&mut d,fx,false,out);capture_pair(&mut d,fx,true,out);
+ capture_pair(&mut d,fx,false,out,"system");capture_pair(&mut d,fx,true,out,"system");
+ d.set_glass_for_test(Some(false));capture_pair(&mut d,fx,false,out,"opaque");capture_pair(&mut d,fx,true,out,"opaque");
+ d.set_glass_for_test(Some(true));capture_pair(&mut d,fx,false,out,"qa-forced");capture_pair(&mut d,fx,true,out,"qa-forced");
+ d.set_glass_for_test(None);
  d.close();DestroyWindow(fx);UnregisterClassW(c.as_ptr(),owner.inst.0);
  }}
 }

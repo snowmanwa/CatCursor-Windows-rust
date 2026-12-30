@@ -36,7 +36,10 @@ jobs:
           & "$bin/modern_ui_qa.exe"
           if($LASTEXITCODE -ne 0){throw 'native controls failed'}
           & "$bin/modern_scroll_qa.exe" fixed "$PWD/glass-scroll"
-          if($LASTEXITCODE -ne 0){throw 'Acrylic scroll regression'}
+          if($LASTEXITCODE -ne 0){throw 'opaque system fallback scroll regression'}
+          $env:CATCURSOR_QA_FORCE_GLASS='1'
+          & "$bin/modern_scroll_qa.exe" fixed "$PWD/forced-glass-scroll"
+          if($LASTEXITCODE -ne 0){throw 'QA-forced Acrylic alpha scroll regression'}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -46,5 +49,8 @@ jobs:
             glass-scroll/**/*.csv
             glass-scroll/**/*.txt
             glass-scroll/**/window*.bmp
+            forced-glass-scroll/**/*.csv
+            forced-glass-scroll/**/*.txt
+            forced-glass-scroll/**/window*.bmp
             modern-*.bmp
           retention-days: 14
