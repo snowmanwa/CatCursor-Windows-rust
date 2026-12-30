@@ -1,8 +1,10 @@
 //! Versioned independent pure-Rust frame cache. Baking never runs on UI thread.
-use crate::render::{self, Frame};
+use crate::render::{self, Frame, frame_ids};
 use std::{collections::HashMap,fs::{self,File,OpenOptions},io::{Read,Write,Seek,SeekFrom},path::{Path,PathBuf},rc::Rc,sync::{Arc,Mutex,Condvar,atomic::{AtomicU64,Ordering}},thread};
-const MAGIC: &[u8;8]=b"CCRP0006";
-const REV:&str="frame-cache-v6";
+// Pinned upstream bd5ee05331306d9ee756cff795179d7a9453f1e2 changed the rig and frame lists.
+// Never consume, prune or rewrite a v6 pack. Preferences are version-independent.
+const MAGIC: &[u8;8]=b"CCRP0007";
+const REV:&str="frame-cache-v7";
 const MAX_IMAGE:u32=1024;
 const MAX_ENCODED:usize=5*1024*1024;
 const MAX_FILE:u64=128*1024*1024;
@@ -13,8 +15,7 @@ const MAX_BAKED_MEM:usize=16*1024*1024;
 const MAX_ENTRIES:usize=512;
 #[derive(Clone,Copy,Debug,Default)] pub struct BakeStatus {pub state:i32,pub total:i32,pub done:i32,pub coat:i32,pub scale:f64}
 #[derive(Clone,Copy,Debug,Hash,PartialEq,Eq)] struct Target{coat:u8,scale:u64}
-impl Target{fn new(coat:u8,scale:f64)->Option<Self>{if coat>11||!scale.is_finite()||scale<=0.||scale>20.{return None}Some(Self{coat,scale:scale.to_bits()})}fn value(self)->f64{f64::from_bits(self.scale)}fn file(self)->String{format!("cat-{}-{:016x}.ccrp",self.coat,self.scale)}}
-fn frame_ids(coat:u8)->Vec<u32>{let counts=[96,384,320,18,18,40,36,26,120,120,144,74,56,128,28,26];let mut ids=Vec::with_capacity(1698);for (kind,n) in counts.into_iter().enumerate(){for local in 0..n{ids.push((kind as u32)<<16|(coat as u32)<<12|local)}}for f in 0..32{ids.push(16<<16|f);ids.push(17<<16|f)}ids}
+impl Target{fn new(coat:u8,scale:f64)->Option<Self>{if coat>14||!scale.is_finite()||scale<=0.||scale>20.{return None}Some(Self{coat,scale:scale.to_bits()})}fn value(self)->f64{f64::from_bits(self.scale)}fn file(self)->String{format!("cat-{}-{:016x}.ccrp",self.coat,self.scale)}}
 #[derive(Clone,Copy)] struct Record{x:i32,y:i32,w:u32,h:u32,off:u64,len:u32}
 struct Disk{path:PathBuf,records:HashMap<u32,Record>}
 struct Entry{frame:Rc<Frame>,used:u64,bytes:usize}
@@ -76,10 +77,10 @@ fn worker(s:Arc<Shared>,dir:Option<PathBuf>){
   match d{Ok(d)=>{g.status.state=2;g.status.done=g.status.total;g.ready=Some((j.generation,d))},Err(_)=>{g.status.state=3;g.ready=None}}
  }
 }
-pub struct FrameCache{mem:Memory,baked:bool,target:Option<Target>,disk:Option<Disk>,shared:Arc<Shared>,worker_started:bool,worker_handle:Option<thread::JoinHandle<()>>,session:Option<render::RenderSession>,canvas_history:(f64,i32)}
+pub struct FrameCache{mem:Memory,baked:bool,target:Option<Target>,disk:Option<Disk>,shared:Arc<Shared>,worker_started:bool,worker_handle:Option<thread::JoinHandle<()>>,session:Option<render::RenderSession>,transient_session:Option<render::RenderSession>,canvas_history:(f64,i32)}
 impl Default for FrameCache{fn default()->Self{Self::new()}}
 impl FrameCache{
- pub fn new()->Self{Self{mem:Memory::new(),baked:false,target:None,disk:None,shared:Arc::new(Shared{generation:AtomicU64::new(0),signal:Mutex::new(Signal{pending:None,stop:false,status:BakeStatus::default(),ready:None}),wake:Condvar::new()}),worker_started:false,worker_handle:None,session:None,canvas_history:(0.,0)}}
+ pub fn new()->Self{Self{mem:Memory::new(),baked:false,target:None,disk:None,shared:Arc::new(Shared{generation:AtomicU64::new(0),signal:Mutex::new(Signal{pending:None,stop:false,status:BakeStatus::default(),ready:None}),wake:Condvar::new()}),worker_started:false,worker_handle:None,session:None,transient_session:None,canvas_history:(0.,0)}}
  pub fn set_baked(&mut self,on:bool){if self.baked==on{return}self.baked=on;self.mem.set_baked(on);let target=self.target;self.cancel();self.target=target;if on{if let Some(t)=target{self.start(t)}}}
  fn start(&mut self,t:Target){self.start_at(t,root_dir());}
  fn start_at(&mut self,t:Target,dir:Option<PathBuf>){
@@ -110,20 +111,71 @@ impl FrameCache{
   status
  }
  /// Read-only diagnostic for native-resource handoff QA: (foreground session, worker thread, disk).
- #[allow(dead_code)] pub fn diagnostic_resources(&self)->(bool,bool,bool){(self.session.is_some(),self.worker_started,self.disk.is_some())}
+ #[allow(dead_code)] pub fn diagnostic_resources(&self)->(bool,bool,bool){(self.session.is_some()||self.transient_session.is_some(),self.worker_started,self.disk.is_some())}
  /// LRU accounting diagnostic: retained bytes and entries (native memory is separate).
  #[allow(dead_code)] pub fn diagnostic_cache(&self)->(usize,usize){(self.mem.bytes,self.mem.entries.len())}
- pub fn cancel(&mut self){self.shared.generation.fetch_add(1,Ordering::AcqRel);self.target=None;self.disk=None;let mut g=lock(&self.shared);g.pending=None;g.ready=None;g.status=BakeStatus::default();}
+ pub fn cancel(&mut self){self.end_gait_transition();self.shared.generation.fetch_add(1,Ordering::AcqRel);self.target=None;self.disk=None;let mut g=lock(&self.shared);g.pending=None;g.ready=None;g.status=BakeStatus::default();}
  pub fn clear(&mut self){self.mem.clear();}
- pub fn release_native(&mut self){if let Some(s)=self.session.as_mut(){s.release_surface();}}
- pub fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{let t=Target::new(0,scale).ok_or("invalid scale")?;let key=(id,t.scale);if self.baked&&self.disk.is_none(){self.poll();}if let Some(f)=self.mem.get(key){return Ok(f)}if self.baked{if self.target.map(|a|a.scale)==Some(t.scale){if let Some(d)=self.disk.as_ref(){match d.load(id){Ok(Some(f))=>{let f=Rc::new(f);self.mem.put(key,f.clone());return Ok(f)},Ok(None)=>{},Err(_)=>{self.disk=None;lock(&self.shared).status.state=3;}}}}}if self.session.is_none(){self.session=Some(render::RenderSession::with_canvas_history(self.canvas_history)?);}let f=Rc::new(self.session.as_mut().unwrap().render(id,t.value())?);self.mem.put(key,f.clone());Ok(f)}
+ /// Return stable gait pose channels without constructing a native rasterizer, touching LRU or disk.
+ pub fn gait_pose(&self,id:u32,scale:f64)->Result<[f64;70],String>{
+  Target::new(0,scale).ok_or("invalid gait scale")?;
+  crate::rig_render::LiveRig::gait_pose(id)
+ }
+ /// Upstream bd5ee05 pose-mixing rasters are transient: never LRU-cache or bake them.
+ /// In baked-ready mode a native session exists only while the pose mixer is active;
+ /// ordinary/warm cache requests still instantiate no foreground native resources.
+ pub fn smoothed_frame(&mut self,id:u32,pose:&[f64;70],scale:f64)->Result<Rc<Frame>,String>{
+  let t=Target::new(0,scale).ok_or("invalid gait scale")?;
+  if self.baked&&self.disk.is_none(){self.poll();}
+  if self.baked&&self.disk.is_some(){
+   if self.transient_session.is_none(){
+    // A prior unusual miss might already own a foreground session. Reuse it
+    // rather than keep two native sessions while baked.
+    self.transient_session=Some(match self.session.take(){Some(s)=>s,None=>render::RenderSession::with_canvas_history(self.canvas_history)?});
+   }
+   let result=self.transient_session.as_mut().unwrap().render_smoothed_gait(id,pose,t.value()).map(Rc::new);
+   if result.is_err(){self.end_gait_transition();}
+   result
+  }else{
+   // Cold/real-time paths already own the native session for ordinary frames.
+   if self.session.is_none(){self.session=Some(match self.transient_session.take(){Some(s)=>s,None=>render::RenderSession::with_canvas_history(self.canvas_history)?});}
+   self.session.as_mut().unwrap().render_smoothed_gait(id,pose,t.value()).map(Rc::new)
+  }
+ }
+ /// Invoke when mixing ends, on coat/target changes, pause/sleep, cancellation or
+ /// failed transition. Preserve scalar canvas history, not COM/GDI/rig allocations.
+ pub fn end_gait_transition(&mut self){
+  if let Some(s)=self.transient_session.take(){self.canvas_history=s.canvas_history();drop(s);}
+ }
+ pub fn release_native(&mut self){self.end_gait_transition();if let Some(s)=self.session.as_mut(){s.release_surface();}}
+ pub fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{let t=Target::new(0,scale).ok_or("invalid scale")?;let key=(id,t.scale);if self.baked&&self.disk.is_none(){self.poll();}if let Some(f)=self.mem.get(key){return Ok(f)}if self.baked{if self.target.map(|a|a.scale)==Some(t.scale){if let Some(d)=self.disk.as_ref(){match d.load(id){Ok(Some(f))=>{let f=Rc::new(f);self.mem.put(key,f.clone());return Ok(f)},Ok(None)=>{},Err(_)=>{self.disk=None;lock(&self.shared).status.state=3;}}}}}// An uncommon cache miss while a transient native session exists reuses it.
+  // Avoid owning two foreground renderers simultaneously.
+  let f=if let Some(s)=self.transient_session.as_mut(){Rc::new(s.render(id,t.value())?)}else{
+   if self.session.is_none(){self.session=Some(render::RenderSession::with_canvas_history(self.canvas_history)?);}
+   Rc::new(self.session.as_mut().unwrap().render(id,t.value())?)
+  };self.mem.put(key,f.clone());Ok(f)}
 }
 impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.shared);g.stop=true;self.shared.wake.notify_one();}if let Some(h)=self.worker_handle.take(){let _=h.join();}self.session.take();}}
 #[cfg(test)] mod tests{use super::*;
- #[test]fn exact_dpi_scale_key(){for dpi in [1.,1.25,1.5,1.75,2.]{for sz in [55.,78.,116.]{let k=Target::new(0,dpi*sz/200.).unwrap();assert_eq!(k.value().to_bits(),(dpi*sz/200.).to_bits());}}assert_ne!(Target::new(0,0.34375),Target::new(0,0.3438));assert_eq!(MAGIC,b"CCRP0006");}
- #[test]fn ids_match_upstream(){let ids=frame_ids(11);assert_eq!(ids.len(),1698);assert_eq!(ids.iter().copied().collect::<std::collections::HashSet<_>>().len(),1698);assert_eq!(ids[0],11<<12);assert_eq!(*ids.last().unwrap(),17<<16|31);}
+ #[test]fn exact_dpi_scale_key(){for dpi in [1.,1.25,1.5,1.75,2.]{for sz in [55.,78.,116.]{let k=Target::new(0,dpi*sz/200.).unwrap();assert_eq!(k.value().to_bits(),(dpi*sz/200.).to_bits());}}assert_ne!(Target::new(0,0.34375),Target::new(0,0.3438));assert_eq!(MAGIC,b"CCRP0007");assert_eq!(REV,"frame-cache-v7");assert!(Target::new(14,0.275).is_some());assert!(Target::new(15,0.275).is_none());}
+ #[test]fn ids_match_upstream(){
+  // Pinned C++ frameIds order: legacy 1634, coat-specific new clips, shared
+  // new clips, then coat-independent yarn/flip interleaved (64).
+  for coat in 0..15u8{let ids=frame_ids(coat);let expected=match coat{0|1=>5192,12=>5554,13=>5531,14=>5520,_=>1698};
+   assert_eq!(ids.len(),expected,"coat {coat}");assert_eq!(ids.iter().copied().collect::<std::collections::HashSet<_>>().len(),expected);assert_eq!(ids[0],(coat as u32)<<12);assert_eq!(*ids.last().unwrap(),17<<16|31);assert_eq!(ids[expected-64],16<<16);assert_eq!(ids[expected-63],17<<16);}
+  assert!(frame_ids(15).is_empty());
+ }
+ #[test]fn old_magic_rejected_even_on_same_path(){
+  let p=std::env::temp_dir().join(format!("catcursor-cache-old-format-{}-{:?}.ccrp",std::process::id(),std::thread::current().id()));
+  // Enough header and a valid exact scale/coat, but obsolete magic must fail.
+  let t=Target::new(14,0.275).unwrap();let mut f=OpenOptions::new().write(true).create_new(true).open(&p).unwrap();f.write_all(b"CCRP0006").unwrap();write_u32(&mut f,14).unwrap();write_u64(&mut f,t.scale).unwrap();write_u32(&mut f,frame_ids(14).len() as u32).unwrap();drop(f);
+  let bad=inspect(&p,t).err().unwrap();fs::remove_file(&p).unwrap();assert_eq!(bad,"unsupported cache header");
+ }
+ #[test]fn gait_pose_lookup_is_pure(){let c=FrameCache::new();for coat in 0..15u8{
+  let id=(coat as u32)<<12;let p=c.gait_pose(id,0.275).unwrap();assert!(p.iter().all(|v|v.is_finite()),"coat {coat}");
+ }assert_eq!(c.diagnostic_resources(),(false,false,false));assert_eq!(c.diagnostic_cache(),(0,0));assert!(c.gait_pose(16<<16,0.275).is_err());}
  #[test]fn png_roundtrip(){let f=Frame::from_pixels(2,1,-2,3,vec![20,40,60,255,0,0,0,0]).unwrap();let raw=encode(&f).unwrap();let r=Record{x:f.x,y:f.y,w:f.width,h:f.height,off:0,len:raw.len() as u32};let q=decode(&raw,r).unwrap();assert_eq!((q.width,q.height,q.x,q.y,q.pixels),(2,1,-2,3,f.pixels));assert!(decode(&raw[..24],r).is_err());}
- #[cfg(windows)] #[test]fn rendered_alpha_png_exact(){let mut alpha_pixels=0usize;for coat in 0..12u8{for clip in [render::Clip::Idle,render::Clip::Walk,render::Clip::Purr360,render::Clip::Ball]{for scale in [0.39,0.78]{let id=render::sprite_id(coat,clip,0.7,0.3);let f=render::render(id,scale).unwrap();alpha_pixels+=f.pixels.chunks_exact(4).filter(|p|p[3]>0&&p[3]<255).count();let raw=encode(&f).unwrap();let r=Record{x:f.x,y:f.y,w:f.width,h:f.height,off:0,len:raw.len() as u32};let q=decode(&raw,r).unwrap();assert_eq!((q.width,q.height,q.x,q.y),(f.width,f.height,f.x,f.y));assert_eq!(q.pixels,f.pixels,"coat {coat}, clip {clip:?}, scale {scale}, id {id}");}}}assert!(alpha_pixels>0);}
+ #[cfg(windows)] #[test]fn rendered_alpha_png_exact(){let mut alpha_pixels=0usize;for coat in 0..15u8{for clip in [render::Clip::Idle,render::Clip::Walk,render::Clip::Purr360,render::Clip::Ball]{for scale in [0.39,0.78]{let id=render::sprite_id(coat,clip,0.7,0.3);let f=render::render(id,scale).unwrap();alpha_pixels+=f.pixels.chunks_exact(4).filter(|p|p[3]>0&&p[3]<255).count();let raw=encode(&f).unwrap();let r=Record{x:f.x,y:f.y,w:f.width,h:f.height,off:0,len:raw.len() as u32};let q=decode(&raw,r).unwrap();assert_eq!((q.width,q.height,q.x,q.y),(f.width,f.height,f.x,f.y));assert_eq!(q.pixels,f.pixels,"coat {coat}, clip {clip:?}, scale {scale}, id {id}");}}}assert!(alpha_pixels>0);}
  #[test]fn staging_cleanup_on_unwind(){let p=std::env::temp_dir().join(format!("catcursor-pure-test-cleanup-{}-{:?}.tmp",std::process::id(),std::thread::current().id()));let r=std::panic::catch_unwind(||{let mut guard=StagingGuard(None);let _f=OpenOptions::new().write(true).create_new(true).open(&p).unwrap();guard.0=Some(p.clone());panic!("test failure");});assert!(r.is_err());assert!(!p.exists());}
  #[test]fn lru_is_bounded(){let mut m=Memory::new();for i in 0..600{let f=Rc::new(Frame::from_pixels(1,1,0,0,vec![0;4]).unwrap());m.put((i,10000),f);}assert_eq!(m.entries.len(),MAX_ENTRIES);assert_eq!(m.bytes,MAX_ENTRIES*4);assert!(m.get((0,10000)).is_none());assert!(m.get((599,10000)).is_some());m.clear();assert_eq!(m.bytes,0);}
  #[test]fn baked_budget_reweights_hot_entries(){let mut m=Memory::new();for i in 0..30{let mut px=Vec::with_capacity(1024*1024);px.extend_from_slice(&[0;4]);let f=Rc::new(Frame::from_pixels(1,1,0,0,px).unwrap());m.put((i,10000),f);}assert_eq!(m.bytes,120);assert_eq!(m.entries.len(),30);m.set_baked(true);let n=m.entries.len();assert!(n>0&&n<30&&m.bytes<=MAX_BAKED_MEM);assert!(m.get((0,10000)).is_none());assert!(m.get((29,10000)).is_some());m.set_baked(false);assert_eq!(m.entries.len(),n);assert_eq!(m.bytes,n*4);}
