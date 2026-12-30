@@ -1,10 +1,11 @@
 //! Versioned independent pure-Rust frame cache. Baking never runs on UI thread.
 use crate::render::{self, Frame, frame_ids};
-use std::{collections::HashMap,fs::{self,File,OpenOptions},io::{Read,Write,Seek,SeekFrom},path::{Path,PathBuf},rc::Rc,sync::{Arc,Mutex,Condvar,atomic::{AtomicU64,Ordering}},thread};
-// Pinned upstream bd5ee05331306d9ee756cff795179d7a9453f1e2 changed the rig and frame lists.
-// Never consume, prune or rewrite a v6 pack. Preferences are version-independent.
-const MAGIC: &[u8;8]=b"CCRP0007";
-const REV:&str="frame-cache-v7";
+use std::{collections::HashMap,fs::{self,File,OpenOptions},io::{Read,Write,Seek,SeekFrom,BufWriter},path::{Path,PathBuf},rc::Rc,sync::{Arc,Mutex,Condvar,atomic::{AtomicU64,AtomicUsize,Ordering}},thread,time::{Duration,Instant}};
+// v1.8.2 source c8576842 made crop/canvas and rabbit ears independent of render order.
+// The record layout is unchanged; v7 pixels depend on old history, so isolate v8
+// and never consume, prune or overwrite older directories. Preferences are unchanged.
+const MAGIC: &[u8;8]=b"CCRP0008";
+const REV:&str="frame-cache-v8";
 const MAX_IMAGE:u32=1024;
 const MAX_ENCODED:usize=5*1024*1024;
 const MAX_FILE:u64=128*1024*1024;
@@ -13,44 +14,50 @@ const MAX_MEM:usize=32*1024*1024;
 // Use the original real-time 32 MiB pixel budget; baked mode accounts for actual retained capacity.
 const MAX_BAKED_MEM:usize=16*1024*1024;
 const MAX_ENTRIES:usize=512;
+const SLEEP_MEM:usize=8*1024*1024;
+const SLEEP_ENTRIES:usize=128;
+const MAX_BAKE_WORKERS:usize=6;
+static STAGING_SEQ:AtomicU64=AtomicU64::new(0);
 #[derive(Clone,Copy,Debug,Default)] pub struct BakeStatus {pub state:i32,pub total:i32,pub done:i32,pub coat:i32,pub scale:f64}
 #[derive(Clone,Copy,Debug,Hash,PartialEq,Eq)] struct Target{coat:u8,scale:u64}
 impl Target{fn new(coat:u8,scale:f64)->Option<Self>{if coat>14||!scale.is_finite()||scale<=0.||scale>20.{return None}Some(Self{coat,scale:scale.to_bits()})}fn value(self)->f64{f64::from_bits(self.scale)}fn file(self)->String{format!("cat-{}-{:016x}.ccrp",self.coat,self.scale)}}
 #[derive(Clone,Copy)] struct Record{x:i32,y:i32,w:u32,h:u32,off:u64,len:u32}
 struct Disk{path:PathBuf,records:HashMap<u32,Record>}
 struct Entry{frame:Rc<Frame>,used:u64,bytes:usize}
-struct Memory{entries:HashMap<(u32,u64),Entry>,bytes:usize,clock:u64,baked:bool}
+struct Memory{entries:HashMap<(u32,u64),Entry>,bytes:usize,clock:u64,baked:bool,sleep:bool}
 impl Memory{
- fn new()->Self{Self{entries:HashMap::new(),bytes:0,clock:0,baked:false}}
+ fn new()->Self{Self{entries:HashMap::new(),bytes:0,clock:0,baked:false,sleep:false}}
  fn clear(&mut self){self.entries=HashMap::new();self.bytes=0;self.clock=0;}
  fn cost(f:&Frame,baked:bool)->usize{if baked{f.allocated_bytes().saturating_add(std::mem::size_of::<Entry>()).saturating_add(std::mem::size_of::<(u32,u64)>())}else{f.pixels.len()}}
- fn limit(&self)->usize{if self.baked{MAX_BAKED_MEM}else{MAX_MEM}}
+ fn limit(&self)->usize{if self.sleep{SLEEP_MEM}else if self.baked{MAX_BAKED_MEM}else{MAX_MEM}}
+ fn entry_limit(&self)->usize{if self.sleep{SLEEP_ENTRIES}else{MAX_ENTRIES}}
+ fn set_sleep(&mut self,on:bool){if self.sleep==on{return}self.sleep=on;if on{self.clear();}}
  fn evict_oldest(&mut self)->bool{let Some(k)=self.entries.iter().min_by_key(|(_,v)|v.used).map(|(k,_)|*k)else{return false};if let Some(old)=self.entries.remove(&k){self.bytes=self.bytes.saturating_sub(old.bytes);true}else{false}}
  fn set_baked(&mut self,on:bool){
   if self.baked==on{return}self.baked=on;
   // Re-account existing entries in-place. Preserve the hot LRU entries and their timestamps.
   self.bytes=0;for e in self.entries.values_mut(){e.bytes=Self::cost(&e.frame,on);self.bytes=self.bytes.saturating_add(e.bytes);}
-  let limit=self.limit();while self.bytes>limit||self.entries.len()>MAX_ENTRIES{if !self.evict_oldest(){break}}
+  let limit=self.limit();while self.bytes>limit||self.entries.len()>self.entry_limit(){if !self.evict_oldest(){break}}
  }
  fn get(&mut self,key:(u32,u64))->Option<Rc<Frame>>{self.clock=self.clock.wrapping_add(1);let e=self.entries.get_mut(&key)?;e.used=self.clock;Some(e.frame.clone())}
  fn put(&mut self,key:(u32,u64),frame:Rc<Frame>){
   let n=Self::cost(&frame,self.baked);let limit=self.limit();if n>limit{return}
   if let Some(old)=self.entries.remove(&key){self.bytes=self.bytes.saturating_sub(old.bytes)}
-  while self.bytes.saturating_add(n)>limit||self.entries.len()>=MAX_ENTRIES{if !self.evict_oldest(){break}}
+  while self.bytes.saturating_add(n)>limit||self.entries.len()>=self.entry_limit(){if !self.evict_oldest(){break}}
   self.clock=self.clock.wrapping_add(1);self.bytes+=n;self.entries.insert(key,Entry{frame,used:self.clock,bytes:n});
  }
 }
-#[derive(Clone,Copy)] struct Job{generation:u64,target:Target}
+#[derive(Clone,Copy)] struct Job{generation:u64,target:Target,workers:usize}
 struct Signal{pending:Option<Job>,stop:bool,status:BakeStatus,ready:Option<(u64,Disk)>}
-struct Shared{generation:AtomicU64,signal:Mutex<Signal>,wake:Condvar}
+struct Shared{generation:AtomicU64,signal:Mutex<Signal>,wake:Condvar,chosen:AtomicUsize,live:AtomicUsize,elapsed_ms:AtomicU64}
 fn lock(s:&Shared)->std::sync::MutexGuard<'_,Signal>{s.signal.lock().unwrap_or_else(|e|e.into_inner())}
 fn active(s:&Shared,j:Job)->bool{s.generation.load(Ordering::Acquire)==j.generation}
 fn root_dir()->Option<PathBuf>{std::env::var_os("LOCALAPPDATA").filter(|v|!v.is_empty()).map(|p|PathBuf::from(p).join("CatCursorPure").join(REV))}
 fn ioerr(e:std::io::Error)->String{e.to_string()}
 fn read_u32(f:&mut File)->Result<u32,String>{let mut b=[0;4];f.read_exact(&mut b).map_err(ioerr)?;Ok(u32::from_le_bytes(b))}
-fn write_u32(f:&mut File,v:u32)->Result<(),String>{f.write_all(&v.to_le_bytes()).map_err(ioerr)}
+fn write_u32(f:&mut impl Write,v:u32)->Result<(),String>{f.write_all(&v.to_le_bytes()).map_err(ioerr)}
 fn read_u64(f:&mut File)->Result<u64,String>{let mut b=[0;8];f.read_exact(&mut b).map_err(ioerr)?;Ok(u64::from_le_bytes(b))}
-fn write_u64(f:&mut File,v:u64)->Result<(),String>{f.write_all(&v.to_le_bytes()).map_err(ioerr)}
+fn write_u64(f:&mut impl Write,v:u64)->Result<(),String>{f.write_all(&v.to_le_bytes()).map_err(ioerr)}
 fn valid_dims(w:u32,h:u32)->bool{w>0&&h>0&&w<=MAX_IMAGE&&h<=MAX_IMAGE}
 fn png_size(data:&[u8],w:u32,h:u32)->bool{data.len()>=24&&data[..8]==[137,80,78,71,13,10,26,10]&&data[8..16]==[0,0,0,13,73,72,68,82]&&data[16..20]==w.to_be_bytes()&&data[20..24]==h.to_be_bytes()}
 fn encode(frame:&Frame)->Result<Vec<u8>,String>{if !valid_dims(frame.width,frame.height)||frame.pixels.len()!=frame.width as usize*frame.height as usize*4{return Err("invalid renderer frame".into())}let mut rgba=frame.pixels.clone();for p in rgba.chunks_exact_mut(4){p.swap(0,2)}let size=tiny_skia::IntSize::from_wh(frame.width,frame.height).ok_or("invalid frame size")?;let pix=tiny_skia::Pixmap::from_vec(rgba,size).ok_or("invalid pixel buffer")?;let bytes=pix.encode_png().map_err(|e|e.to_string())?;if bytes.len()>MAX_ENCODED{return Err("frame PNG too large".into())}Ok(bytes)}
@@ -62,35 +69,129 @@ fn prune(dir:&Path,keep:&Path){let Ok(entries)=fs::read_dir(dir)else{return};let
 // The worker's catch_unwind keeps the UI state coherent and accepts the next job.
 struct StagingGuard(Option<PathBuf>);
 impl Drop for StagingGuard{fn drop(&mut self){if let Some(path)=self.0.take(){let _=fs::remove_file(path);}}}
-fn bake(s:&Shared,j:Job,dir:&Path,session:&mut Option<render::RenderSession>,history:(f64,i32))->Result<Disk,String>{fs::create_dir_all(dir).map_err(ioerr)?;let path=dir.join(j.target.file());if let Ok(d)=inspect(&path,j.target){return Ok(d)}let ids=frame_ids(j.target.coat);let temp=dir.join(format!("staging-{}-{}.tmp",std::process::id(),j.generation));let result=(||->Result<Disk,String>{let mut staging=StagingGuard(None);let mut f=OpenOptions::new().write(true).create_new(true).open(&temp).map_err(ioerr)?;staging.0=Some(temp.clone());f.write_all(MAGIC).map_err(ioerr)?;write_u32(&mut f,j.target.coat as u32)?;write_u64(&mut f,j.target.scale)?;write_u32(&mut f,ids.len() as u32)?;for (i,id) in ids.into_iter().enumerate(){if !active(s,j){return Err("cancelled".into())}if session.is_none(){*session=Some(render::RenderSession::with_canvas_history(history)?);}let frame=session.as_mut().unwrap().render(id,j.target.value())?;let data=encode(&frame)?;if f.stream_position().map_err(ioerr)?+24+data.len() as u64>MAX_FILE{return Err("baked data exceeds disk limit".into())}for v in [id,frame.x as u32,frame.y as u32,frame.width,frame.height,data.len() as u32]{write_u32(&mut f,v)?}f.write_all(&data).map_err(ioerr)?;{let mut a=lock(s);if active(s,j){a.status.done=(i+1) as i32}}if i%8==7{thread::yield_now()}}f.sync_all().map_err(ioerr)?;drop(f);if !active(s,j){return Err("cancelled".into())}let _=inspect(&temp,j.target)?;if path.exists(){if let Ok(d)=inspect(&path,j.target){return Ok(d)}fs::remove_file(&path).map_err(ioerr)?}fs::rename(&temp,&path).map_err(ioerr)?;let d=inspect(&path,j.target)?;prune(dir,&path);Ok(d)})();result}
+// Keep the on-disk order required by inspect() without holding a whole pack in
+// RAM. Each independently rendering worker can have at most one completed PNG
+// waiting for its turn; the write mutex is never held across raster/encode.
+fn worker_count(hardware:Option<usize>)->usize{match hardware{None|Some(0)=>2,Some(1|2)=>1,Some(n)=>(n-1).min(MAX_BAKE_WORKERS)}}
+fn default_workers()->usize{worker_count(thread::available_parallelism().ok().map(|n|n.get()))}
+#[cfg(windows)]
+fn lower_bake_priority()->Result<(),String>{
+ #[link(name="kernel32")]extern "system"{fn GetCurrentThread()->*mut std::ffi::c_void;fn SetThreadPriority(thread:*mut std::ffi::c_void,priority:i32)->i32;}
+ if unsafe{SetThreadPriority(GetCurrentThread(),-1)}==0{Err(format!("could not lower bake worker priority: {}",std::io::Error::last_os_error()))}else{Ok(())}
+}
+#[cfg(not(windows))]
+fn lower_bake_priority()->Result<(),String>{Ok(())}
+struct LiveWorker<'a>(&'a AtomicUsize);
+impl<'a> LiveWorker<'a>{fn new(n:&'a AtomicUsize)->Self{n.fetch_add(1,Ordering::AcqRel);Self(n)}}
+impl Drop for LiveWorker<'_>{fn drop(&mut self){self.0.fetch_sub(1,Ordering::AcqRel);}}
+struct Stage{file:BufWriter<File>,next:usize,bytes:u64,failure:Option<String>}
+type OrderedStage=(Mutex<Stage>,Condvar);
+fn stage_lock(stage:&OrderedStage)->std::sync::MutexGuard<'_,Stage>{stage.0.lock().unwrap_or_else(|e|e.into_inner())}
+fn fail_stage(stage:&OrderedStage,err:String){let mut a=stage_lock(stage);if a.failure.is_none(){a.failure=Some(err)}stage.1.notify_all();}
+fn append_ordered(s:&Shared,j:Job,stage:&OrderedStage,index:usize,header:[u32;6],data:&[u8])->Result<usize,String>{
+ let mut a=stage_lock(stage);
+ while a.next!=index&&a.failure.is_none()&&active(s,j){
+  if index<a.next{return Err("duplicate staging record".into())}
+  // Cancellation is generation-based; this bounded wait also handles a
+  // target switch when all surviving workers are waiting on an old job.
+  a=stage.1.wait_timeout(a,Duration::from_millis(20)).unwrap_or_else(|e|e.into_inner()).0;
+ }
+ if !active(s,j){return Err("cancelled".into())}
+ if let Some(e)=&a.failure{return Err(e.clone())}
+ let end=a.bytes.checked_add(24+data.len() as u64).ok_or("baked data length overflow")?;
+ if end>MAX_FILE{return Err("baked data exceeds disk limit".into())}
+ for v in header{write_u32(&mut a.file,v)?}a.file.write_all(data).map_err(ioerr)?;
+ a.bytes=end;a.next+=1;let done=a.next;
+ stage.1.notify_all();Ok(done)
+}
+fn render_worker(s:&Shared,j:Job,stage:&OrderedStage,next:&AtomicUsize,ids:&[u32])->Result<(),String>{
+ lower_bake_priority()?;
+ // The native factory is SINGLE_THREADED. Construct, use and release each
+ // RenderSession strictly on this worker; no native object crosses threads.
+ let mut session=render::RenderSession::new()?;
+ while active(s,j){
+  if stage_lock(stage).failure.is_some(){break}
+  let i=next.fetch_add(1,Ordering::Relaxed);
+  let Some(&id)=ids.get(i)else{break};
+  let frame=session.render(id,j.target.value())?;
+  let data=encode(&frame)?;
+  let header=[id,frame.x as u32,frame.y as u32,frame.width,frame.height,data.len() as u32];
+  drop(frame);
+  let done=append_ordered(s,j,stage,i,header,&data)?;
+  {let mut a=lock(s);if active(s,j){a.status.done=a.status.done.max(done as i32)}}
+ }
+ Ok(())
+}
+fn bake(s:&Shared,j:Job,dir:&Path)->Result<Disk,String>{
+ fs::create_dir_all(dir).map_err(ioerr)?;
+ let path=dir.join(j.target.file());
+ if let Ok(d)=inspect(&path,j.target){return Ok(d)}
+ let ids=frame_ids(j.target.coat);
+ let n=j.workers.clamp(1,MAX_BAKE_WORKERS).min(ids.len());if n==0{return Err("empty frame list".into())}
+ {let _a=lock(s);if !active(s,j){return Err("cancelled".into())}s.chosen.store(n,Ordering::Release);}
+ let seq=STAGING_SEQ.fetch_add(1,Ordering::Relaxed);
+ let temp=dir.join(format!("staging-{}-{}-{seq}.tmp",std::process::id(),j.generation));
+ let mut staging=StagingGuard(None);
+ let f=OpenOptions::new().write(true).create_new(true).open(&temp).map_err(ioerr)?;
+ staging.0=Some(temp.clone());
+ let mut f=BufWriter::with_capacity(64*1024,f);
+ f.write_all(MAGIC).map_err(ioerr)?;write_u32(&mut f,j.target.coat as u32)?;write_u64(&mut f,j.target.scale)?;write_u32(&mut f,ids.len() as u32)?;
+ let stage=(Mutex::new(Stage{file:f,next:0,bytes:24,failure:None}),Condvar::new());
+ let next=AtomicUsize::new(0);
+ thread::scope(|scope|{
+  let mut workers=Vec::with_capacity(n);
+  for i in 0..n{
+   let ids=&ids;let stage=&stage;let next=&next;
+   match thread::Builder::new().name(format!("catcursor-bake-worker-{i}")).spawn_scoped(scope,move||{
+    let _live=LiveWorker::new(&s.live);
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||render_worker(s,j,stage,next,ids))).unwrap_or_else(|_|Err("renderer panicked in parallel bake".into()));
+    if let Err(e)=result{fail_stage(stage,e)}
+   }){
+    Ok(h)=>workers.push(h),
+    Err(e)=>{fail_stage(stage,format!("bake thread creation failed: {e}"));break}
+   }
+  }
+  for h in workers{if h.join().is_err(){fail_stage(&stage,"bake worker panicked".into())}}
+ });
+ // All workers are joined: no native worker resources survive ready/cancel.
+ let mut a=stage.0.into_inner().unwrap_or_else(|e|e.into_inner());
+ if !active(s,j){return Err("cancelled".into())}
+ if let Some(e)=a.failure.take(){return Err(e)}
+ if a.next!=ids.len(){return Err("incomplete staging cache".into())}
+ a.file.flush().map_err(ioerr)?;a.file.get_ref().sync_all().map_err(ioerr)?;drop(a);
+ let mut d=inspect(&temp,j.target)?;
+ // Cancel and publish are serialized only around the final generation check
+ // and rename; cancellation never joins or waits while holding the UI lock.
+ {let _a=lock(s);if !active(s,j){return Err("cancelled".into())}
+  if path.exists(){if let Ok(d)=inspect(&path,j.target){return Ok(d)}fs::remove_file(&path).map_err(ioerr)?}
+  fs::rename(&temp,&path).map_err(ioerr)?;
+ }
+ d.path=path.clone();prune(dir,&path);Ok(d)
+}
 fn worker(s:Arc<Shared>,dir:Option<PathBuf>){
- let mut session:Option<render::RenderSession>=None;
- let mut history=(0.,0);
- loop {
+ loop{
   let j={let mut g=lock(&s);while g.pending.is_none()&&!g.stop{g=s.wake.wait(g).unwrap_or_else(|e|e.into_inner())}if g.stop{return}g.pending.take().unwrap()};
-  let d=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||dir.as_deref().ok_or_else(||"LOCALAPPDATA unavailable".to_string()).and_then(|p|bake(&s,j,p,&mut session,history)))).unwrap_or_else(|_|{session=None;history=(0.,0);Err("renderer panicked in background bake".into())});
-  // Finish/cancel: drop all device, rig, command and COM resources on their
-  // owning worker thread BEFORE publishing ready. Keep only scalar canvas
-  // history; retain this same thread (including Rabbit's intentional TLS).
-  if let Some(r)=session.take(){history=r.canvas_history();drop(r);}
+  let start=Instant::now();
+  let d=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||dir.as_deref().ok_or_else(||"LOCALAPPDATA unavailable".to_string()).and_then(|p|bake(&s,j,p)))).unwrap_or_else(|_|Err("background bake coordinator panicked".into()));
   let mut g=lock(&s);if !active(&s,j){continue}
+  s.elapsed_ms.store(start.elapsed().as_millis().min(u64::MAX as u128) as u64,Ordering::Release);
   match d{Ok(d)=>{g.status.state=2;g.status.done=g.status.total;g.ready=Some((j.generation,d))},Err(_)=>{g.status.state=3;g.ready=None}}
  }
 }
-pub struct FrameCache{mem:Memory,baked:bool,target:Option<Target>,disk:Option<Disk>,shared:Arc<Shared>,worker_started:bool,worker_handle:Option<thread::JoinHandle<()>>,session:Option<render::RenderSession>,transient_session:Option<render::RenderSession>,canvas_history:(f64,i32)}
+pub struct FrameCache{mem:Memory,baked:bool,target:Option<Target>,disk:Option<Disk>,shared:Arc<Shared>,worker_started:bool,worker_handle:Option<thread::JoinHandle<()>>,session:Option<render::RenderSession>,transient_session:Option<render::RenderSession>,canvas_history:(f64,i32),qa_workers:Option<usize>}
 impl Default for FrameCache{fn default()->Self{Self::new()}}
 impl FrameCache{
- pub fn new()->Self{Self{mem:Memory::new(),baked:false,target:None,disk:None,shared:Arc::new(Shared{generation:AtomicU64::new(0),signal:Mutex::new(Signal{pending:None,stop:false,status:BakeStatus::default(),ready:None}),wake:Condvar::new()}),worker_started:false,worker_handle:None,session:None,transient_session:None,canvas_history:(0.,0)}}
+ pub fn new()->Self{Self{mem:Memory::new(),baked:false,target:None,disk:None,shared:Arc::new(Shared{generation:AtomicU64::new(0),signal:Mutex::new(Signal{pending:None,stop:false,status:BakeStatus::default(),ready:None}),wake:Condvar::new(),chosen:AtomicUsize::new(0),live:AtomicUsize::new(0),elapsed_ms:AtomicU64::new(0)}),worker_started:false,worker_handle:None,session:None,transient_session:None,canvas_history:(0.,0),qa_workers:None}}
  pub fn set_baked(&mut self,on:bool){if self.baked==on{return}self.baked=on;self.mem.set_baked(on);let target=self.target;self.cancel();self.target=target;if on{if let Some(t)=target{self.start(t)}}}
  fn start(&mut self,t:Target){self.start_at(t,root_dir());}
  fn start_at(&mut self,t:Target,dir:Option<PathBuf>){
   if !self.baked{return}
-  let generation=self.shared.generation.fetch_add(1,Ordering::AcqRel)+1;
+  let generation={let _g=lock(&self.shared);self.shared.chosen.store(0,Ordering::Release);self.shared.elapsed_ms.store(0,Ordering::Release);self.shared.generation.fetch_add(1,Ordering::AcqRel)+1};
   let total=frame_ids(t.coat).len() as i32;
   // A committed, exact-key pack is cheap to inspect (headers/index only, no
   // raster or PNG decode). Install it before the FIRST UI frame requests data.
   // Missing/invalid packs still use the original background bake + realtime fallback.
-  if let Some(d)=dir.as_deref().and_then(|p|inspect(&p.join(t.file()),t).ok()){
+  if let Some(d)=dir.as_deref().filter(|_|self.shared.live.load(Ordering::Acquire)==0).and_then(|p|inspect(&p.join(t.file()),t).ok()){
    self.disk=Some(d);self.drop_session();
    let mut g=lock(&self.shared);g.pending=None;g.ready=None;
    g.status=BakeStatus{state:2,total,done:total,coat:t.coat as i32,scale:t.value()};return
@@ -101,7 +202,7 @@ impl FrameCache{
     Err(_)=>{lock(&self.shared).status=BakeStatus{state:3,total,done:0,coat:t.coat as i32,scale:t.value()};return}
    }
   }
-  let mut g=lock(&self.shared);g.status=BakeStatus{state:1,total,done:0,coat:t.coat as i32,scale:t.value()};g.ready=None;g.pending=Some(Job{generation,target:t});self.shared.wake.notify_one();
+  let mut g=lock(&self.shared);g.status=BakeStatus{state:1,total,done:0,coat:t.coat as i32,scale:t.value()};g.ready=None;g.pending=Some(Job{generation,target:t,workers:self.qa_workers.unwrap_or_else(default_workers)});self.shared.wake.notify_one();
  }
  pub fn set_target(&mut self,coat:u8,scale:f64){let Some(t)=Target::new(coat,scale)else{return};if self.target==Some(t){return}self.cancel();self.target=Some(t);self.start(t);}
  fn drop_session(&mut self){if let Some(s)=self.session.take(){self.canvas_history=s.canvas_history();drop(s);}}
@@ -114,8 +215,14 @@ impl FrameCache{
  #[allow(dead_code)] pub fn diagnostic_resources(&self)->(bool,bool,bool){(self.session.is_some()||self.transient_session.is_some(),self.worker_started,self.disk.is_some())}
  /// LRU accounting diagnostic: retained bytes and entries (native memory is separate).
  #[allow(dead_code)] pub fn diagnostic_cache(&self)->(usize,usize){(self.mem.bytes,self.mem.entries.len())}
- pub fn cancel(&mut self){self.end_gait_transition();self.shared.generation.fetch_add(1,Ordering::AcqRel);self.target=None;self.disk=None;let mut g=lock(&self.shared);g.pending=None;g.ready=None;g.status=BakeStatus::default();}
+ pub fn cancel(&mut self){self.end_gait_transition();self.target=None;self.disk=None;let mut g=lock(&self.shared);self.shared.generation.fetch_add(1,Ordering::AcqRel);self.shared.chosen.store(0,Ordering::Release);self.shared.elapsed_ms.store(0,Ordering::Release);g.pending=None;g.ready=None;g.status=BakeStatus::default();}
  pub fn clear(&mut self){self.mem.clear();}
+ /// Deep rest uses a smaller budget; clear only on entry, restore lazily on wake.
+ pub fn set_sleep_cache(&mut self,on:bool){self.mem.set_sleep(on);}
+ /// Explicit QA-only configuration; no UI, environment or release setting uses this.
+ #[doc(hidden)] #[allow(dead_code)] pub fn set_qa_worker_count(&mut self,n:usize)->Result<(),String>{if n<1||n>MAX_BAKE_WORKERS||self.worker_started||self.target.is_some(){return Err("invalid QA worker count or cache already started".into())}self.qa_workers=Some(n);Ok(())}
+ /// Chosen count for current cold job, currently live workers, finished job elapsed ms.
+ #[doc(hidden)] #[allow(dead_code)] pub fn diagnostic_bake_pool(&self)->(usize,usize,u64){(self.shared.chosen.load(Ordering::Acquire),self.shared.live.load(Ordering::Acquire),self.shared.elapsed_ms.load(Ordering::Acquire))}
  /// Return stable gait pose channels without constructing a native rasterizer, touching LRU or disk.
  pub fn gait_pose(&self,id:u32,scale:f64)->Result<[f64;70],String>{
   Target::new(0,scale).ok_or("invalid gait scale")?;
@@ -157,7 +264,30 @@ impl FrameCache{
 }
 impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.shared);g.stop=true;self.shared.wake.notify_one();}if let Some(h)=self.worker_handle.take(){let _=h.join();}self.session.take();}}
 #[cfg(test)] mod tests{use super::*;
- #[test]fn exact_dpi_scale_key(){for dpi in [1.,1.25,1.5,1.75,2.]{for sz in [55.,78.,116.]{let k=Target::new(0,dpi*sz/200.).unwrap();assert_eq!(k.value().to_bits(),(dpi*sz/200.).to_bits());}}assert_ne!(Target::new(0,0.34375),Target::new(0,0.3438));assert_eq!(MAGIC,b"CCRP0007");assert_eq!(REV,"frame-cache-v7");assert!(Target::new(14,0.275).is_some());assert!(Target::new(15,0.275).is_none());}
+ #[test]fn bake_worker_count_bounds(){assert_eq!(worker_count(None),2);for n in [0,1,2,3,4,7,8,64]{assert_eq!(worker_count(Some(n)),match n{0=>2,1|2=>1,_=>(n-1).min(6)});}let mut c=FrameCache::new();assert!(c.set_qa_worker_count(0).is_err());assert!(c.set_qa_worker_count(7).is_err());assert!(c.set_qa_worker_count(6).is_ok());assert_eq!(c.diagnostic_bake_pool(),(0,0,0));}
+ #[test]fn sleep_budget_once_and_restore(){let mut m=Memory::new();for i in 0..150{m.put((i,0),Rc::new(Frame::from_pixels(1,1,0,0,vec![0;4]).unwrap()));}m.set_sleep(true);assert_eq!(m.entries.len(),0);for i in 0..150{m.put((i,0),Rc::new(Frame::from_pixels(1,1,0,0,vec![0;4]).unwrap()));}assert_eq!(m.entries.len(),SLEEP_ENTRIES);assert_eq!(m.limit(),SLEEP_MEM);m.set_sleep(true);assert_eq!(m.entries.len(),SLEEP_ENTRIES);m.set_sleep(false);assert_eq!(m.limit(),MAX_MEM);m.set_baked(true);m.set_sleep(true);assert_eq!(m.limit(),SLEEP_MEM);m.set_sleep(false);assert_eq!(m.limit(),MAX_BAKED_MEM);}
+
+ fn fake_shared()->Shared{Shared{generation:AtomicU64::new(1),signal:Mutex::new(Signal{pending:None,stop:false,status:BakeStatus::default(),ready:None}),wake:Condvar::new(),chosen:AtomicUsize::new(0),live:AtomicUsize::new(0),elapsed_ms:AtomicU64::new(0)}}
+ fn fake_stage(label:&str)->(StagingGuard,OrderedStage){let p=std::env::temp_dir().join(format!("ccr-stage-{label}-{}-{}.tmp",std::process::id(),STAGING_SEQ.fetch_add(1,Ordering::Relaxed)));let f=OpenOptions::new().write(true).create_new(true).open(&p).unwrap();(StagingGuard(Some(p)),(Mutex::new(Stage{file:BufWriter::new(f),next:0,bytes:0,failure:None}),Condvar::new()))}
+ #[test]fn ordered_writer_reverse_completion(){let s=fake_shared();let j=Job{generation:1,target:Target::new(0,0.275).unwrap(),workers:2};let (_guard,stage)=fake_stage("order");
+  thread::scope(|scope|{let a=scope.spawn(||append_ordered(&s,j,&stage,1,[20,0,0,1,1,1],&[2]));thread::sleep(Duration::from_millis(30));assert_eq!(stage_lock(&stage).next,0);assert_eq!(append_ordered(&s,j,&stage,0,[10,0,0,1,1,1],&[1]).unwrap(),1);assert_eq!(a.join().unwrap().unwrap(),2);});
+  let mut a=stage_lock(&stage);a.file.flush().unwrap();let bytes=fs::read(_guard.0.as_ref().unwrap()).unwrap();assert_eq!(bytes.len(),50);assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()),10);assert_eq!(bytes[24],1);assert_eq!(u32::from_le_bytes(bytes[25..29].try_into().unwrap()),20);assert_eq!(bytes[49],2);
+ }
+ #[test]fn ordered_writer_cancel_and_failure(){let s=fake_shared();let j=Job{generation:1,target:Target::new(0,0.275).unwrap(),workers:2};let (_guard,stage)=fake_stage("cancel");
+  thread::scope(|scope|{let a=scope.spawn(||append_ordered(&s,j,&stage,1,[20,0,0,1,1,1],&[2]));thread::sleep(Duration::from_millis(30));{let _l=lock(&s);s.generation.fetch_add(1,Ordering::AcqRel);}assert_eq!(a.join().unwrap().unwrap_err(),"cancelled");});
+  assert_eq!(stage_lock(&stage).next,0);
+  let j=Job{generation:2,..j};{stage_lock(&stage).bytes=MAX_FILE;}let err=append_ordered(&s,j,&stage,0,[10,0,0,1,1,1],&[1]).unwrap_err();assert_eq!(err,"baked data exceeds disk limit");fail_stage(&stage,err.clone());assert_eq!(append_ordered(&s,j,&stage,1,[20,0,0,1,1,1],&[2]).unwrap_err(),err);assert_eq!(stage_lock(&stage).next,0);
+ }
+ #[cfg(windows)] #[test]fn native_pool_smoke_two_workers(){
+  let root=std::env::temp_dir().join(format!("ccr-native-pool-{}-{}",std::process::id(),STAGING_SEQ.fetch_add(1,Ordering::Relaxed)));
+  let t=Target::new(2,0.275).unwrap();let mut c=FrameCache::new();c.set_qa_worker_count(2).unwrap();c.set_baked(true);c.target=Some(t);c.start_at(t,Some(root.clone()));
+  let started=Instant::now();loop{let st=c.poll();if st.state==2{assert_eq!(st.done,1698);break}assert_eq!(st.state,1);assert!(started.elapsed()<Duration::from_secs(180),"pool timed out");thread::sleep(Duration::from_millis(20));}
+  let(n,live,elapsed)=c.diagnostic_bake_pool();assert_eq!(n,2);assert_eq!(live,0);assert!(elapsed>0);assert_eq!(c.diagnostic_resources(),(false,true,true));
+  for id in frame_ids(2){assert!(!c.frame(id,t.value()).unwrap().pixels.is_empty());assert_eq!(c.poll().state,2);assert!(c.diagnostic_cache().0<=MAX_BAKED_MEM)}
+  assert_eq!(c.diagnostic_resources(),(false,true,true));drop(c);
+  assert_eq!(fs::read_dir(&root).unwrap().count(),1);fs::remove_dir_all(root).unwrap();
+ }
+ #[test]fn exact_dpi_scale_key(){for dpi in [1.,1.25,1.5,1.75,2.]{for sz in [55.,78.,116.]{let k=Target::new(0,dpi*sz/200.).unwrap();assert_eq!(k.value().to_bits(),(dpi*sz/200.).to_bits());}}assert_ne!(Target::new(0,0.34375),Target::new(0,0.3438));assert_eq!(MAGIC,b"CCRP0008");assert_eq!(REV,"frame-cache-v8");assert!(Target::new(14,0.275).is_some());assert!(Target::new(15,0.275).is_none());}
  #[test]fn ids_match_upstream(){
   // Pinned C++ frameIds order: legacy 1634, coat-specific new clips, shared
   // new clips, then coat-independent yarn/flip interleaved (64).
@@ -168,7 +298,7 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
  #[test]fn old_magic_rejected_even_on_same_path(){
   let p=std::env::temp_dir().join(format!("catcursor-cache-old-format-{}-{:?}.ccrp",std::process::id(),std::thread::current().id()));
   // Enough header and a valid exact scale/coat, but obsolete magic must fail.
-  let t=Target::new(14,0.275).unwrap();let mut f=OpenOptions::new().write(true).create_new(true).open(&p).unwrap();f.write_all(b"CCRP0006").unwrap();write_u32(&mut f,14).unwrap();write_u64(&mut f,t.scale).unwrap();write_u32(&mut f,frame_ids(14).len() as u32).unwrap();drop(f);
+  let t=Target::new(14,0.275).unwrap();let mut f=OpenOptions::new().write(true).create_new(true).open(&p).unwrap();f.write_all(b"CCRP0007").unwrap();write_u32(&mut f,14).unwrap();write_u64(&mut f,t.scale).unwrap();write_u32(&mut f,frame_ids(14).len() as u32).unwrap();drop(f);
   let bad=inspect(&p,t).err().unwrap();fs::remove_file(&p).unwrap();assert_eq!(bad,"unsupported cache header");
  }
  #[test]fn gait_pose_lookup_is_pure(){let c=FrameCache::new();for coat in 0..15u8{

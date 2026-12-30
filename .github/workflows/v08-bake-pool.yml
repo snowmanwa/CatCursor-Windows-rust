@@ -1,0 +1,21 @@
+name: v0.8 bounded bake pool component
+on:
+  push:
+    branches: ['qa/v08-bake-pool']
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Production cache component tests (old raster until integration)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          rustc -vV
+          cargo test --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust -- cache::tests:: --test-threads=1
+          if($LASTEXITCODE -ne 0){throw 'cache component tests failed'}
