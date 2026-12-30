@@ -1,6 +1,6 @@
 //! Versioned independent pure-Rust frame cache. Baking never runs on UI thread.
 use crate::render::{self, Frame, frame_ids};
-use std::{collections::HashMap,fs::{self,File,OpenOptions},io::{Read,Write,Seek,SeekFrom,BufWriter},path::{Path,PathBuf},rc::Rc,sync::{Arc,Mutex,Condvar,atomic::{AtomicU64,AtomicUsize,Ordering}},thread,time::{Duration,Instant}};
+use std::{collections::HashMap,fs::{self,File,OpenOptions},io::{Read,Write,Seek,SeekFrom,BufWriter},path::{Path,PathBuf},rc::Rc,sync::{Arc,Mutex,Condvar,atomic::{AtomicU64,AtomicUsize,AtomicBool,Ordering}},thread,time::{Duration,Instant}};
 // v1.8.2 source c8576842 made crop/canvas and rabbit ears independent of render order.
 // The record layout is unchanged; v7 pixels depend on old history, so isolate v8
 // and never consume, prune or overwrite older directories. Preferences are unchanged.
@@ -49,7 +49,7 @@ impl Memory{
 }
 #[derive(Clone,Copy)] struct Job{generation:u64,target:Target,workers:usize}
 struct Signal{pending:Option<Job>,stop:bool,status:BakeStatus,ready:Option<(u64,Disk)>}
-struct Shared{generation:AtomicU64,signal:Mutex<Signal>,wake:Condvar,chosen:AtomicUsize,live:AtomicUsize,elapsed_ms:AtomicU64}
+struct Shared{generation:AtomicU64,signal:Mutex<Signal>,wake:Condvar,chosen:AtomicUsize,live:AtomicUsize,elapsed_ms:AtomicU64,running:AtomicBool}
 fn lock(s:&Shared)->std::sync::MutexGuard<'_,Signal>{s.signal.lock().unwrap_or_else(|e|e.into_inner())}
 fn active(s:&Shared,j:Job)->bool{s.generation.load(Ordering::Acquire)==j.generation}
 fn root_dir()->Option<PathBuf>{std::env::var_os("LOCALAPPDATA").filter(|v|!v.is_empty()).map(|p|PathBuf::from(p).join("CatCursorPure").join(REV))}
@@ -105,7 +105,7 @@ fn append_ordered(s:&Shared,j:Job,stage:&OrderedStage,index:usize,header:[u32;6]
  stage.1.notify_all();Ok(done)
 }
 fn render_worker(s:&Shared,j:Job,stage:&OrderedStage,next:&AtomicUsize,ids:&[u32])->Result<(),String>{
- lower_bake_priority()?;
+ if !active(s,j){return Err("cancelled".into())}lower_bake_priority()?;
  // The native factory is SINGLE_THREADED. Construct, use and release each
  // RenderSession strictly on this worker; no native object crosses threads.
  let mut session=render::RenderSession::new()?;
@@ -141,6 +141,7 @@ fn bake(s:&Shared,j:Job,dir:&Path)->Result<Disk,String>{
  thread::scope(|scope|{
   let mut workers=Vec::with_capacity(n);
   for i in 0..n{
+   if !active(s,j)||stage_lock(&stage).failure.is_some(){break}
    let ids=&ids;let stage=&stage;let next=&next;
    match thread::Builder::new().name(format!("catcursor-bake-worker-{i}")).spawn_scoped(scope,move||{
     let _live=LiveWorker::new(&s.live);
@@ -170,10 +171,10 @@ fn bake(s:&Shared,j:Job,dir:&Path)->Result<Disk,String>{
 }
 fn worker(s:Arc<Shared>,dir:Option<PathBuf>){
  loop{
-  let j={let mut g=lock(&s);while g.pending.is_none()&&!g.stop{g=s.wake.wait(g).unwrap_or_else(|e|e.into_inner())}if g.stop{return}g.pending.take().unwrap()};
+  let j={let mut g=lock(&s);while g.pending.is_none()&&!g.stop{g=s.wake.wait(g).unwrap_or_else(|e|e.into_inner())}if g.stop{return}s.running.store(true,Ordering::Release);g.pending.take().unwrap()};
   let start=Instant::now();
   let d=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||dir.as_deref().ok_or_else(||"LOCALAPPDATA unavailable".to_string()).and_then(|p|bake(&s,j,p)))).unwrap_or_else(|_|Err("background bake coordinator panicked".into()));
-  let mut g=lock(&s);if !active(&s,j){continue}
+  let mut g=lock(&s);s.running.store(false,Ordering::Release);if !active(&s,j){continue}
   s.elapsed_ms.store(start.elapsed().as_millis().min(u64::MAX as u128) as u64,Ordering::Release);
   match d{Ok(d)=>{g.status.state=2;g.status.done=g.status.total;g.ready=Some((j.generation,d))},Err(_)=>{g.status.state=3;g.ready=None}}
  }
@@ -181,7 +182,7 @@ fn worker(s:Arc<Shared>,dir:Option<PathBuf>){
 pub struct FrameCache{mem:Memory,baked:bool,target:Option<Target>,disk:Option<Disk>,shared:Arc<Shared>,worker_started:bool,worker_handle:Option<thread::JoinHandle<()>>,session:Option<render::RenderSession>,transient_session:Option<render::RenderSession>,canvas_history:(f64,i32),qa_workers:Option<usize>}
 impl Default for FrameCache{fn default()->Self{Self::new()}}
 impl FrameCache{
- pub fn new()->Self{Self{mem:Memory::new(),baked:false,target:None,disk:None,shared:Arc::new(Shared{generation:AtomicU64::new(0),signal:Mutex::new(Signal{pending:None,stop:false,status:BakeStatus::default(),ready:None}),wake:Condvar::new(),chosen:AtomicUsize::new(0),live:AtomicUsize::new(0),elapsed_ms:AtomicU64::new(0)}),worker_started:false,worker_handle:None,session:None,transient_session:None,canvas_history:(0.,0),qa_workers:None}}
+ pub fn new()->Self{Self{mem:Memory::new(),baked:false,target:None,disk:None,shared:Arc::new(Shared{generation:AtomicU64::new(0),signal:Mutex::new(Signal{pending:None,stop:false,status:BakeStatus::default(),ready:None}),wake:Condvar::new(),chosen:AtomicUsize::new(0),live:AtomicUsize::new(0),elapsed_ms:AtomicU64::new(0),running:AtomicBool::new(false)}),worker_started:false,worker_handle:None,session:None,transient_session:None,canvas_history:(0.,0),qa_workers:None}}
  pub fn set_baked(&mut self,on:bool){if self.baked==on{return}self.baked=on;self.mem.set_baked(on);let target=self.target;self.cancel();self.target=target;if on{if let Some(t)=target{self.start(t)}}}
  fn start(&mut self,t:Target){self.start_at(t,root_dir());}
  fn start_at(&mut self,t:Target,dir:Option<PathBuf>){
@@ -191,7 +192,7 @@ impl FrameCache{
   // A committed, exact-key pack is cheap to inspect (headers/index only, no
   // raster or PNG decode). Install it before the FIRST UI frame requests data.
   // Missing/invalid packs still use the original background bake + realtime fallback.
-  if let Some(d)=dir.as_deref().filter(|_|self.shared.live.load(Ordering::Acquire)==0).and_then(|p|inspect(&p.join(t.file()),t).ok()){
+  if let Some(d)=dir.as_deref().filter(|_|!self.shared.running.load(Ordering::Acquire)).and_then(|p|inspect(&p.join(t.file()),t).ok()){
    self.disk=Some(d);self.drop_session();
    let mut g=lock(&self.shared);g.pending=None;g.ready=None;
    g.status=BakeStatus{state:2,total,done:total,coat:t.coat as i32,scale:t.value()};return
@@ -267,7 +268,7 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
  #[test]fn bake_worker_count_bounds(){assert_eq!(worker_count(None),2);for n in [0,1,2,3,4,7,8,64]{assert_eq!(worker_count(Some(n)),match n{0=>2,1|2=>1,_=>(n-1).min(6)});}let mut c=FrameCache::new();assert!(c.set_qa_worker_count(0).is_err());assert!(c.set_qa_worker_count(7).is_err());assert!(c.set_qa_worker_count(6).is_ok());assert_eq!(c.diagnostic_bake_pool(),(0,0,0));}
  #[test]fn sleep_budget_once_and_restore(){let mut m=Memory::new();for i in 0..150{m.put((i,0),Rc::new(Frame::from_pixels(1,1,0,0,vec![0;4]).unwrap()));}m.set_sleep(true);assert_eq!(m.entries.len(),0);for i in 0..150{m.put((i,0),Rc::new(Frame::from_pixels(1,1,0,0,vec![0;4]).unwrap()));}assert_eq!(m.entries.len(),SLEEP_ENTRIES);assert_eq!(m.limit(),SLEEP_MEM);m.set_sleep(true);assert_eq!(m.entries.len(),SLEEP_ENTRIES);m.set_sleep(false);assert_eq!(m.limit(),MAX_MEM);m.set_baked(true);m.set_sleep(true);assert_eq!(m.limit(),SLEEP_MEM);m.set_sleep(false);assert_eq!(m.limit(),MAX_BAKED_MEM);}
 
- fn fake_shared()->Shared{Shared{generation:AtomicU64::new(1),signal:Mutex::new(Signal{pending:None,stop:false,status:BakeStatus::default(),ready:None}),wake:Condvar::new(),chosen:AtomicUsize::new(0),live:AtomicUsize::new(0),elapsed_ms:AtomicU64::new(0)}}
+ fn fake_shared()->Shared{Shared{generation:AtomicU64::new(1),signal:Mutex::new(Signal{pending:None,stop:false,status:BakeStatus::default(),ready:None}),wake:Condvar::new(),chosen:AtomicUsize::new(0),live:AtomicUsize::new(0),elapsed_ms:AtomicU64::new(0),running:AtomicBool::new(false)}}
  fn fake_stage(label:&str)->(StagingGuard,OrderedStage){let p=std::env::temp_dir().join(format!("ccr-stage-{label}-{}-{}.tmp",std::process::id(),STAGING_SEQ.fetch_add(1,Ordering::Relaxed)));let f=OpenOptions::new().write(true).create_new(true).open(&p).unwrap();(StagingGuard(Some(p)),(Mutex::new(Stage{file:BufWriter::new(f),next:0,bytes:0,failure:None}),Condvar::new()))}
  #[test]fn ordered_writer_reverse_completion(){let s=fake_shared();let j=Job{generation:1,target:Target::new(0,0.275).unwrap(),workers:2};let (_guard,stage)=fake_stage("order");
   thread::scope(|scope|{let a=scope.spawn(||append_ordered(&s,j,&stage,1,[20,0,0,1,1,1],&[2]));thread::sleep(Duration::from_millis(30));assert_eq!(stage_lock(&stage).next,0);assert_eq!(append_ordered(&s,j,&stage,0,[10,0,0,1,1,1],&[1]).unwrap(),1);assert_eq!(a.join().unwrap().unwrap(),2);});
