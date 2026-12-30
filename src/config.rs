@@ -21,6 +21,13 @@ const MAX_CONFIG:u64=64*1024;
 fn read_small(path:&Path)->io::Result<String>{let f=File::open(path)?;let mut bytes=Vec::new();f.take(MAX_CONFIG+1).read_to_end(&mut bytes)?;if bytes.len() as u64>MAX_CONFIG{return Err(io::Error::new(io::ErrorKind::InvalidData,"preferences file exceeds 64 KiB"))};String::from_utf8(bytes).map_err(|_|io::Error::new(io::ErrorKind::InvalidData,"preferences not UTF-8"))}
 static TEMP_SEQ:AtomicU64=AtomicU64::new(0);
 impl Settings {
+// The modern dialog sends a bounded full Settings payload for historical
+// message compatibility. Only preference fields belong to its Apply draft.
+// Coat, size, opacity and pointer are independently applied live and must
+// never be rolled back by an older queued Apply message.
+pub fn with_preferences_from(self,draft:Self)->Self{
+ Self{coat:self.coat,size:self.size,opacity:self.opacity,pointer:self.pointer,..draft}
+}
 // libook bd5ee05 supportsRestCycle: only the five new-rest-cycle coats.
 pub fn tight_available(&self)->bool{matches!(self.coat,0|1|12|13|14)}
 pub fn tight_follow_enabled(&self)->bool{self.tight_available()&&self.tight_follow}
@@ -72,6 +79,17 @@ pub fn save_to(&self,path:&Path)->io::Result<()>{let parent=path.parent().filter
   assert_eq!(s.coat,i as u8);assert_eq!(s.tight_options(),[true,false,false,false,true,true,true]);
   assert_eq!(s.tight_follow_enabled(),matches!(i,0|1|12|13|14));assert_eq!(Settings::parse(&s.serialize()),s);
  }
+}
+#[test] fn preference_apply_preserves_every_live_field(){
+ let mut live=Settings::default();live.coat=14;live.size=116;live.opacity=27;live.pointer=PointerMode::SystemDot;
+ let mut stale=Settings::default();stale.shapes=false;stale.sounds=false;stale.baked=true;stale.updates=false;stale.english=true;stale.rate=RateMode::Fps30;stale.auto_quiet=false;
+ for (i,v) in [true,false,false,false,true,true,true].into_iter().enumerate(){stale.set_tight_option(i,v);}
+ let merged=live.with_preferences_from(stale);
+ assert_eq!((merged.coat,merged.size,merged.opacity,merged.pointer),(14,116,27,PointerMode::SystemDot));
+ assert_eq!((merged.shapes,merged.sounds,merged.baked,merged.updates,merged.english,merged.rate,merged.auto_quiet),(false,false,true,false,true,RateMode::Fps30,false));
+ assert_eq!(merged.tight_options(),stale.tight_options());
+ assert_eq!(merged.with_preferences_from(stale),merged);
+ assert_eq!(Settings::parse(&merged.serialize()),merged);
 }
 #[test] fn defaults(){assert_eq!(Settings::parse(""),Settings::default());}
 #[test] fn old_format(){let s=Settings::parse("orange\r\n116\r\n0\r\nfps=30\r\n");assert_eq!((s.coat,s.size,s.shapes,s.baked),(1,116,false,true));}
