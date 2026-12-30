@@ -144,8 +144,10 @@ function Run-Process([string]$exe,[string]$dir,[string[]]$args0,[int]$timeout){
    $p.Refresh();if($p.HasExited){break}
    $tr=@(Trace-Read $trace);if($tr.Count){$lastTrace=$tr[-1]}
    if($sw.Elapsed.TotalSeconds-$lastGuardTime -ge 1.0){$lastGuard=Guard-Sample $p $exe;$lastGuardTime=$sw.Elapsed.TotalSeconds}
-   $v=Get-Process -Id $p.Id -ErrorAction Stop
-   $s=[pscustomobject]@{
+   # A normal exit may race the OS sample; only ignore a disappearing PID if our original process actually exited. Exit status and complete phase coverage are still checked below.
+   try {
+    $v=Get-Process -Id $p.Id -ErrorAction Stop
+    $s=[pscustomobject]@{
     wall_s=$sw.Elapsed.TotalSeconds;phase=if($lastTrace){$lastTrace.phase}else{'startup_unobserved'}
     trace_seconds=if($lastTrace){$lastTrace.seconds}else{$null}
     baked_enabled=if($lastTrace){$lastTrace.baked_enabled}else{$null}
@@ -158,9 +160,15 @@ function Run-Process([string]$exe,[string]$dir,[string[]]$args0,[int]$timeout){
     working_mib=($v.WorkingSet64+$lastGuard.working)/1MB;cpu_s=$v.TotalProcessorTime.TotalSeconds+$lastGuard.cpu
     handles=$v.HandleCount;threads=$v.Threads.Count
    }
-   $samples.Add($s)
+    $samples.Add($s)
+   } catch {
+    $p.Refresh()
+    if($p.HasExited){break}
+    throw
+   }
    Start-Sleep -Milliseconds 250
   }
+  $p.Refresh()
   if(!$p.HasExited){throw "QA process timed out: $($args0 -join ' ')"}
   if($p.ExitCode -ne 0){throw "QA process exited $($p.ExitCode): $($args0 -join ' ')"}
  }finally{
