@@ -21,6 +21,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Compare only cache implementation on same runner, actual complete bake and all frame pixels
         shell: pwsh
         env:
@@ -36,10 +37,7 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'MSVC initialization failed'}
           foreach($line in $lines){if($line -match '^([^=]+)=(.*)$'){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')}}
           rustc -vV
-          git fetch --no-tags origin fc93ddc 2>$null
-          # The source commit may require fetching by full hash; use history when present.
-          if($LASTEXITCODE -ne 0){git fetch --no-tags origin qa/upstream-v1.8-bd5ee05 --depth=200}
-          git show fc93ddc:src/cache.rs | Set-Content -Encoding utf8NoBOM "$PWD/baseline-cache.rs"
+          git show fc93ddced989de4634ef3c8109f08c8b684e5500:src/cache.rs | Set-Content -Encoding utf8NoBOM "$PWD/baseline-cache.rs"
           if($LASTEXITCODE -ne 0){throw 'baseline cache source unavailable'}
           Copy-Item src/cache.rs candidate-cache.rs
           foreach($variant in @('baseline','candidate')){
