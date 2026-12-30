@@ -51,6 +51,11 @@ public static class CatCursorV18QaNative {
   [DllImport("user32",ExactSpelling=true)] private static extern bool PostMessageW(IntPtr h,uint msg,IntPtr w,IntPtr l);
   [DllImport("user32",ExactSpelling=true,SetLastError=true)] private static extern IntPtr SendMessageTimeoutW(IntPtr h,uint msg,IntPtr w,IntPtr l,uint flags,uint timeout,out UIntPtr result);
   [DllImport("user32")] public static extern uint GetGuiResources(IntPtr h,uint flag);
+  [DllImport("kernel32",ExactSpelling=true,CharSet=CharSet.Unicode,SetLastError=true)] private static extern bool QueryFullProcessImageNameW(IntPtr h,uint flags,StringBuilder path,ref uint size);
+  public static string ImagePath(IntPtr handle){
+    var path=new StringBuilder(32768);uint size=(uint)path.Capacity;
+    return QueryFullProcessImageNameW(handle,0,path,ref size)?path.ToString():String.Empty;
+  }
   [StructLayout(LayoutKind.Sequential)] private struct RECT { public int left,top,right,bottom; }
   [DllImport("user32")] private static extern bool GetWindowRect(IntPtr h,out RECT r);
   [DllImport("user32")] private static extern bool IsWindowVisible(IntPtr h);
@@ -110,9 +115,25 @@ function Launch([string]$wd,$arg){
   Start-Process @sp
 }
 function Assert-Own($p){
-  if($p.HasExited){throw "QA child exited unexpectedly ($($p.ExitCode))"}
+  # Process.Path (PowerShell MainModule lookup) may be empty while Windows
+  # starts/exits an executable. Query the already-owned Process HANDLE, not
+  # process name/PID re-resolution; retry startup only for a bounded interval.
+  $lookup=[Diagnostics.Stopwatch]::StartNew()
+  do{
+    $p.Refresh()
+    if($p.HasExited){throw "QA child exited unexpectedly ($($p.ExitCode))"}
+    $image=''
+    try{$image=[CatCursorV18QaNative]::ImagePath($p.Handle)}
+    catch{if($p.HasExited){throw};$image=''}
+    if(![string]::IsNullOrWhiteSpace($image)){
+      if(![string]::Equals([IO.Path]::GetFullPath($image),$Exe,[StringComparison]::OrdinalIgnoreCase)){throw 'QA child executable identity changed'}
+      return
+    }
+    Start-Sleep -Milliseconds 25
+  }while($lookup.Elapsed.TotalMilliseconds -lt 1000)
   $p.Refresh()
-  if(![string]::Equals([IO.Path]::GetFullPath($p.Path),$Exe,[StringComparison]::OrdinalIgnoreCase)){throw 'QA child executable identity changed'}
+  if($p.HasExited){throw "QA child exited unexpectedly ($($p.ExitCode))"}
+  throw 'Could not verify owned QA child image from Process.Handle within 1 second'
 }
 function Stop-Owned($p,[string]$phase){
   if($null -eq $p){return}
