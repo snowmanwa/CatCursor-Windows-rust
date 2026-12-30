@@ -116,11 +116,11 @@ fn apply_preferences(d:&mut SettingsWindow,s:&mut Settings,startup:&mut bool,exp
  assert!(is_enabled(d,APPLY_ID),"staged preference must enable Apply");tap(d,APPLY_ID);let a=raw();
  assert_eq!(a.len(),1+usize::from(expected_startup.is_some()));assert_eq!(a[0].0,APPLY_MODERN);
  let p=decode_apply(a[0].1).expect("valid packed preferences");
- // Production App merges only preference fields, not this payload's live fields.
- // Explicit field overlay in fixture makes this a separate owner-protocol test.
+ // Use the production preference merge used by App; live fields must survive
+ // even if an Apply payload contains a stale appearance snapshot.
  let appearance=(s.coat,s.size,s.opacity,s.pointer);
- s.shapes=p.shapes;s.sounds=p.sounds;s.baked=p.baked;s.updates=p.updates;s.english=p.english;s.rate=p.rate;s.auto_quiet=p.auto_quiet;
- for (i,v) in p.tight_options().into_iter().enumerate(){s.set_tight_option(i,v);}
+ let mut stale=p;stale.coat=(s.coat+1)%15;stale.size=55;stale.opacity=10;stale.pointer=PointerMode::SystemDot;
+ *s=s.with_preferences_from(stale);
  assert_eq!((s.coat,s.size,s.opacity,s.pointer),appearance);
  if let Some(on)=expected_startup{assert_eq!(a[1],(8,on as isize));*startup=on;}
  d.ack_preferences(s);if let Some(on)=expected_startup{d.ack_startup(on);}
