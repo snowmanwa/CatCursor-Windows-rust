@@ -1,11 +1,15 @@
-# CatCursor Rust v0.8.1 · 即时设置 / Live settings (manual pre-release)
+# CatCursor Rust v0.8.1 · 即时设置 / Live settings (official release)
 
-> **重要：本版本未经过实体 Win11 实机测试，仅通过 Windows Server 2025 / 云端 CI 测试。如出现问题，请先退出新版，删除或卸载此版本，下载 [v0.8.0 稳定版](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.8.0) 回退。保留设置与缓存，不必删档。**
+> **实机试用：维护者已在自己的 Windows 设备上实际测试切换功能，操作正常，未发现明显 Bug。** 完整长期、所有 DPI 和性能实机验收仍未覆盖；若出现问题，先退出并移除新版，回退 [v0.8.0](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.8.0)，保留设置和缓存。此正式版仅手动下载，自动更新入口仍指向 v0.8.0。
 >
-> **Important: this build has not been tested on physical Windows 11 hardware. It passed Windows Server 2025 / cloud CI only. If problems occur, exit, remove or uninstall this version, and download [stable v0.8.0](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.8.0) to roll back. Keep preferences and caches; no need to delete your data.**
+> **Physical-device trial:** the maintainer has tested the switching experience on their own Windows device and reports normal operation, with no obvious bugs. Comprehensive long-duration, DPI and performance testing on physical hardware remains incomplete. If problems occur, exit and remove this build, then roll back to [v0.8.0](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.8.0). Keep existing settings and caches. This is an official manual-download release; the automatic notification endpoint stays on v0.8.0.
 
-**本版本为预发行版（Pre-release），仅手动下载，不推送自动更新；v0.8.0 仍为最新稳定版。**  
-**Manual pre-release only: no automatic update notifications; v0.8.0 remains the latest stable release.**
+**正式版 v0.8.1，仅手动下载，不推送自动更新；v0.8.0 保留为自动检查入口。**
+**Official v0.8.1, manual download only. v0.8.0 remains the update-notification target.**
+
+本次由预发布转正式发行，不更换已验证 EXE 和 ZIP，压缩包内原发布说明及构建记录保留最初预发行时的历史状态。维护者 2026-12-30 报告实机切换正常；没有提交具体设备、DPI 或完整长期性能数据。
+
+Promoted from pre-release without changing the verified EXE or ZIP. The embedded original release notes retain the historical pre-release state. The maintainer reported successful switching on a physical device on 2026-12-30; detailed hardware, DPI and long-duration measurements were not supplied.
 
 ## 中文更新
 
@@ -19,7 +23,7 @@
 - [Windows x64 便携 ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.1/CatCursor-Rust-v0.8.1-Windows-x64.zip)
 - [SHA256SUMS.txt](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.1/SHA256SUMS.txt) · [build-manifest.json](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.1/build-manifest.json)
 
-独立 EXE 与 ZIP 内的 CatCursorRust.exe 是同一份经过验证的原生 CI 二进制。EXE 原始 7,922,688 B；无需重新安装运行库。首次试用前请退出稳定版，不要同时运行两份，勿删除原设置与缓存。
+独立 EXE 与 ZIP 内的 CatCursorRust.exe 是同一份经过验证的原生 CI 二进制。EXE 原始 7,922,688 B；无需重新安装运行库。运行前请退出旧版，不要同时运行两份，勿删除原设置与缓存。
 
 ### 原生 CI 实测（不是实体 Win11）
 
@@ -37,7 +41,7 @@
 - Live animal selection, size, pointer mode and opacity without an extra Apply click. Pending preferences keep their confirmation flow.
 - A 200 ms trailing delay starts cold baking only after the final uncached size selection; complete caches are used immediately, with realtime rendering while waiting.
 - Stale/failing acknowledgments do not overwrite the newest live selection. Existing v8 cache format, 16 MiB warm-cache budget, six-worker cap and all 15 exact native animals remain.
-- This **pre-release** has no physical Win11 verification. The Windows Server/cloud CI run passed 11 jobs, 114 production unit tests, all 3,630 independent command/BGRA/production-crop SHA comparisons, native live settings, scroll and cache lifecycle, and a new all-1,698-frame rabbit pack comparison for 1/2/4/6 workers. Historical v0.8.0 232,308-record matrix is not claimed as a new v0.8.1 test.
+- The maintainer reported normal switching on a physical Windows device, without obvious bugs. Comprehensive physical-device validation remains incomplete. The Windows Server/cloud CI run passed 11 jobs, 114 production unit tests, all 3,630 independent command/BGRA/production-crop SHA comparisons, native live settings, scroll and cache lifecycle, and a new all-1,698-frame rabbit pack comparison for 1/2/4/6 workers. Historical v0.8.0 232,308-record matrix is not claimed as a new v0.8.1 test.
 - Short native realtime benchmarks (bake off): active 59.8997 FPS, 14.99 MiB mean private memory, 19.72 MiB peak and 13.72% one-core CPU; idle 24.6787 FPS, 11.41 MiB mean, 14.29 MiB peak and 4.63% one-core CPU. No claim of long physical testing or all devices.
 
 Credits: [libook/CatCursor-Windows](https://github.com/libook/CatCursor-Windows), [ICLiuLi/CatCursor4Win](https://github.com/ICLiuLi/CatCursor4Win), and contributors (MIT). Independent Rust port, pinned upstream c85768424807b92f77076855cda4f920c4a88ca2.
