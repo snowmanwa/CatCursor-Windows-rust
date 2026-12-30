@@ -48,7 +48,31 @@ impl MotionFrames for FrameCache{
 pub struct Pet{motion:Motion,cache:FrameCache,audio:AudioPlayer,cat:Layer,yarn:Layer,settings:Settings,audible:bool}
 impl Pet{
  pub fn new(cat:H,yarn:H)->Result<Self,String>{Ok(Self{motion:Motion::default(),cache:FrameCache::new(),audio:AudioPlayer::new(),cat:Layer::new(cat)?,yarn:Layer::new(yarn)?,settings:Settings::default(),audible:false})}
- pub fn config(&mut self,s:&Settings)->Result<(),String>{if s.coat>=15||!matches!(s.size,55|78|116)||!(10..=100).contains(&s.opacity){return Err("invalid pet settings".into())}let target_changed=self.settings.coat!=s.coat||self.settings.size!=s.size;self.settings=*s;if target_changed{self.cache.set_sleep_cache(false);if !s.baked{self.cache.clear();}}self.motion.configure(s.coat,TightFollow{enabled:s.tight_follow_enabled(),sit:s.tight_sit,prone:s.tight_prone,wake:s.tight_wake,rest:s.tight_rest,dizzy:s.tight_dizzy,board:s.tight_board});self.cache.set_baked(s.baked);if !s.sounds{self.stop()}self.cat.reset();self.yarn.reset();Ok(())}
+ /// Pure presentation change. Next scheduled render applies the new alpha;
+ /// neither the active animation nor exact frame/bake identities depend on it.
+ pub fn set_opacity_live(&mut self,opacity:u8)->Result<(),String>{
+  if !(10..=100).contains(&opacity){return Err("invalid pet opacity".into())}
+  self.settings.opacity=opacity;Ok(())
+ }
+ pub fn config(&mut self,s:&Settings)->Result<(),String>{
+  if s.coat>=15||!matches!(s.size,55|78|116)||!(10..=100).contains(&s.opacity){return Err("invalid pet settings".into())}
+  let old=self.settings;if old==*s{return Ok(())}
+  let target_changed=old.coat!=s.coat||old.size!=s.size;
+  let motion_changed=old.coat!=s.coat||old.tight_options()!=s.tight_options();
+  // Cancel stale work immediately, including settings edits while paused.
+  // The next active render requests the real exact DPI/size target. Inactive
+  // edits do not create a stale worker for the previous display or animal.
+  if target_changed{
+   self.cache.cancel();self.cache.set_sleep_cache(false);
+   if !s.baked{self.cache.clear();}
+   self.cat.reset();self.yarn.reset();
+  }
+  if motion_changed{self.motion.configure(s.coat,TightFollow{enabled:s.tight_follow_enabled(),sit:s.tight_sit,prone:s.tight_prone,wake:s.tight_wake,rest:s.tight_rest,dizzy:s.tight_dizzy,board:s.tight_board});}
+  self.cache.set_baked(s.baked);
+  self.settings=*s;
+  if old.sounds&&!s.sounds{self.stop()}
+  Ok(())
+ }
  fn cue(&mut self,s:SoundCue){if s.stop_happy{self.audio.stop_happy();}if s.start_happy&&self.settings.sounds&&self.audible{self.audio.turn(self.settings.coat,2.6);}}
  pub fn render(&mut self,p:(i32,i32),t:f64,dt:f64)->Result<f64,String>{let sc=screen(self.motion.placement_screen_point(p,t,self.settings.size));if self.settings.baked{self.cache.set_target(self.settings.coat,sc.scale(self.settings.size));}let settings=self.settings;let cache=&mut self.cache;let step=self.motion.tick_with_frames(p,t,dt,sc,settings.coat,settings.size,settings.opacity,settings.sounds&&self.audible,cache)?;cache.set_sleep_cache(self.motion.deep_sleep());self.cue(step.cues);self.cat.show(&step.cat)?;if let Some(yarn)=step.yarn{let was_hidden=!self.yarn.shown;self.yarn.show(&yarn)?;if was_hidden{unsafe{SetWindowPos(self.cat.hwnd,-1isize as H,0,0,0,0,0x1|0x2|0x10|0x200);}}}else{self.yarn.hide();}Ok(step.period)}
  pub fn set_cap_hz(&mut self,hz:u32){self.motion.set_cap_hz(hz);}
