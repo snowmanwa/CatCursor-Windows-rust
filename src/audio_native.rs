@@ -114,6 +114,9 @@ impl CallGate{
   pub fn disabled()->Self{let mut s=Self::new();s.enabled=false;s}
   fn ensure(&mut self)->bool{if !self.enabled{return false;}if self.engine.is_some(){return true;}if self.retry.is_some_and(|t|Instant::now()<t){return false;}
    self.engine=Engine::new();self.retry=if self.engine.is_none(){Some(Instant::now()+Duration::from_secs(5))}else{None};if self.engine.is_some(){self.hold_until=Some(Instant::now()+Duration::from_secs(8));}self.engine.is_some()}
+  // First cold cue gets one bounded initialization retry. Respect an earlier
+  // failed-attempt cooldown so a broken device cannot spin on every event.
+  fn ensure_for_cue(&mut self)->bool{if !self.enabled{return false}if self.engine.is_some(){return true}if self.retry.is_some_and(|t|Instant::now()<t){return false}if self.ensure(){return true}self.retry=None;self.ensure()}
   fn choose(&mut self,ids:&[u16])->u16{self.rng^=self.rng<<13;self.rng^=self.rng>>7;self.rng^=self.rng<<17;ids[(self.rng%ids.len() as u64) as usize]}
   // The mixer opens only on the first audible event; timer-based maintenance never opens it.
   // Allow the submitted sample/loops to finish, then destroy voices and the native engine.
@@ -121,7 +124,7 @@ impl CallGate{
   // Recover a failed native voice once, without replaying a previously accepted
   // sound or repeatedly tearing down the engine in an error loop.
   fn play(&mut self,w:Wav<'static>,gain:f32,loops:u32,happy:bool)->bool{
-   if !self.ensure(){return false}
+   if !self.ensure_for_cue(){return false}
    for attempt in 0..2 {
     let e=self.engine.as_ref().unwrap();
     if Engine::play(if happy{&e.happy}else{&e.voice},w,gain,loops){let until=Instant::now()+Duration::from_secs_f64(w.seconds*(f64::from(loops)+1.)+8.);self.hold_until=Some(self.hold_until.map_or(until,|old|old.max(until)));return true}
@@ -132,7 +135,6 @@ impl CallGate{
   }
   pub fn call(&mut self,coat:u8,up:bool,t:f64,audible:bool){
    if !self.gate.allows(up,t,audible){return}
-   if !self.ensure(){return}
    let p=pack(coat);let id=self.choose(if up{p.up}else{p.down});
    let Some(w)=wav(id) else{report("missing/invalid call WAV",0);return;};
    // Original separate rising/falling cooldowns, and identical 0.65 gain.
@@ -277,7 +279,16 @@ impl CallGate{
     // and start on both real voice objects, not physical acoustic output.
     assert!(Engine::play(&e.voice,wav(209).unwrap(),0.0,0));
     assert!(Engine::play(&e.happy,wav(220).unwrap(),0.0,0));
-    eprintln!("PASS XAudio2 source voices accepted actual embedded WAV buffers; no acoustic playback asserted");
+    drop(e);
+    let mut player=AudioPlayer::new();assert!(player.engine.is_none(),"startup must not allocate mixer");
+    assert!(player.play(wav(209).unwrap(),0.0,0,false),"first cold initialization");
+    assert!(player.hold_until.is_some());assert!(player.engine.is_some());
+    player.trim_idle();assert!(player.engine.is_some(),"do not free before deadline");
+    // Silent test seam: force expired deadline rather than waiting for real playback.
+    player.hold_until=Some(Instant::now());player.trim_idle();assert!(player.engine.is_none());
+    assert!(player.play(wav(220).unwrap(),0.0,0,true),"reopen after trim");
+    player.reset_device();assert!(player.engine.is_none());
+    eprintln!("PASS XAudio2 native source voices and AudioPlayer cold/trim/reopen lifecycle; no acoustic playback asserted");
    }
   }
  }
