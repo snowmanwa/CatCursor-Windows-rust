@@ -299,8 +299,47 @@ pub fn run(parent:&Path,coat:u8)->Q<()>{
  coat,SCALE,SCALE.to_bits(),stats.frames,stats.bytes,stats.pixels,z,partial,stats.hist[16],stats.hist[36],opaque,stats.alpha_frames,cold_s,cold_wait_s,render_s,png_s,api_s,size,hash,first.done,second.done,extra,rabbit_changed)))?;
  println!("PASS: full actual coat={coat} bake/disk/restart {} frames, {} BGRA bytes, partial alpha {}, cache {} bytes",stats.frames,stats.bytes,partial,size);Ok(())
 }
+pub fn speed(parent:&Path,coat:u8)->Q<()>{
+ check(matches!(coat,0|14),"speed matrix coats 0/14 only")?;
+ let run=new_run(parent)?;let root=isolate(&run)?;io(fs::create_dir_all(&root))?;
+ let mut c=FrameCache::new();c.set_baked(true);
+ let mut rows=BufWriter::new(io(File::create(run.join("speed.csv")))?);
+ io(writeln!(rows,"coat,size_px,scale,frame_count,request_ms,wall_s,realtime_render_s,png_encode_s,pack_bytes,pack_sha256"))?;
+ let mut hashes=vec![];
+ for size in [55,78]{
+  let scale=size as f64/200.;let path=pack_path(&root,coat,scale);
+  let start=Instant::now();c.set_target(coat,scale);let request=start.elapsed().as_secs_f64()*1000.;
+  let(_,wall)=ready(&mut c,coat,scale,"cold speed bake")?;
+  check(staged(&root)?==0,"staging persisted after speed bake")?;
+  let hash=file_sha(&path)?;let bytes=io(fs::metadata(&path))?.len();
+  let mut direct=RenderSession::new()?;let mut pack=Pack::open(&path,coat,scale)?;
+  let(mut render_s,mut encode_s)=(0.,0.);
+  let mut exact=BufWriter::new(io(File::create(run.join(format!("size-{size}-exact.csv"))))?);
+  io(writeln!(exact,"coat,size,id,width,height,x,y,live_sha256,cached_sha256"))?;
+  for id in frame_ids(coat){
+   let begin=Instant::now();let f=direct.render(id,scale)?;render_s+=begin.elapsed().as_secs_f64();
+   let t=Instant::now();let mut rgba=f.pixels.clone();for p in rgba.chunks_exact_mut(4){p.swap(0,2)}let pix=tiny_skia::Pixmap::from_vec(rgba,tiny_skia::IntSize::from_wh(f.width,f.height).ok_or("dims")?).ok_or("pixmap")?;let png=pix.encode_png().map_err(|e|e.to_string())?;encode_s+=t.elapsed().as_secs_f64();check(!png.is_empty(),"empty PNG")?;
+   let disk=pack.frame(id)?;eq(&f,&disk,id,"speed persisted pixels")?;
+   let live=c.frame(id,scale)?;eq(&f,&live,id,"speed cache API pixels")?;
+   check(c.poll().state==2&&!c.diagnostic_resources().0,"ready fell back to foreground native")?;
+   let(b,n)=c.diagnostic_cache();check(b<=16*1024*1024&&n<=512,"LRU budget regressed")?;
+   io(writeln!(exact,"{coat},{size},{id:08x},{},{},{},{},{},{}",f.width,f.height,f.x,f.y,sha(&f.pixels),sha(&live.pixels)))?;
+  }
+  pack.finished()?;io(exact.flush())?;
+  io(writeln!(rows,"{coat},{size},{scale:.8},{},{request:.3},{wall:.6},{render_s:.6},{encode_s:.6},{bytes},{hash}",expected_count(coat)))?;
+  println!("SPEED coat={coat} size={size} request_ms={request:.3} wall={wall:.6} render_probe={render_s:.6} PNG_probe={encode_s:.6} pack_bytes={bytes} SHA={hash}");
+  hashes.push((path,hash));
+ }
+ let start=Instant::now();c.set_target(coat,0.275);check(c.poll().state==2&&!c.diagnostic_resources().0,"55-to-78-to-55 exact pack not warm")?;
+ println!("SPEED switch 55->78->55 warm_ms={:.3}",start.elapsed().as_secs_f64()*1000.);
+ drop(c);let start=Instant::now();let mut restarted=FrameCache::new();restarted.set_baked(true);restarted.set_target(coat,0.275);check(restarted.poll().state==2&&restarted.diagnostic_resources()==(false,false,true),"warm restart allocated native resources")?;
+ println!("SPEED new FrameCache 55 warm_ms={:.3}",start.elapsed().as_secs_f64()*1000.);
+ for(path,hash)in hashes{check(file_sha(&path)?==hash,"previous size pack modified/evicted")?;}
+ io(rows.flush())?;Ok(())
+}
 pub fn main()->Q<()>{
  let a:Vec<_>=std::env::args_os().collect();
+ if a.len()==4&&a[1]=="--speed"{let coat=a[3].to_string_lossy().parse::<u8>().map_err(|_|"bad coat")?;return speed(&PathBuf::from(&a[2]),coat);}
  if a.len()==4&&a[1]=="--warm"{let coat=a[3].to_string_lossy().parse::<u8>().map_err(|_|"bad coat")?;return warm(&PathBuf::from(&a[2]),coat);}
  if a.len()==2||a.len()==3{let coat=if a.len()==3{a[2].to_string_lossy().parse::<u8>().map_err(|_|"bad coat")?}else{0};return run(&PathBuf::from(&a[1]),coat);}
  Err("Usage: cache_qa.exe <output-parent-directory> [coat 0..14]".into())
