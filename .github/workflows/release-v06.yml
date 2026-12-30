@@ -1,0 +1,49 @@
+name: Publish v0.6.0 verified Windows update
+on:
+  push:
+    branches: ['main']
+    paths: ['.github/workflows/release-v06.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify scroll-only release build and publish exact EXE and ZIP
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SOURCE=52ecbdb8f9cc9956b6034d16e072b46ea079eed3
+          RUN=52687783729
+          ARTIFACT=18214003342
+          EXE_HASH=a20b66a02306713726eef7686505ce21c5e987f41f5a1ba192613166cf32a12f
+          ZIP_HASH=5e95b7d8c06e8e5de6d8575336d8f6cbd0cc30d20fd76d8327555ea1624d5f87
+          NAME=CatCursor-Rust-v0.6.0-Windows-x64
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg source "$SOURCE" '.head_sha==$source and .conclusion=="success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT" | jq -e --argjson run "$RUN" '.name=="v06-release-assets" and .expired==false and .workflow_run.id==$run'
+          mkdir -p release-assets verified-inner roundtrip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > source-artifact.zip
+          unzip -q source-artifact.zip -d release-assets
+          cd release-assets
+          echo "$EXE_HASH  $NAME.exe" | sha256sum -c -
+          echo "$ZIP_HASH  $NAME.zip" | sha256sum -c -
+          jq -e --arg source "$SOURCE" --arg exe "$EXE_HASH" --arg zip "$ZIP_HASH" '.source_commit==$source and .version=="0.6.0" and .exe_sha256==$exe and .zip_sha256==$zip and .embedded_exe_identical==true' build-manifest.json
+          unzip -q "$NAME.zip" -d ../verified-inner
+          echo "$EXE_HASH  ../verified-inner/CatCursorRust.exe" | sha256sum -c -
+          sha256sum -c SHA256SUMS.txt
+          if gh release view v0.6.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release exists; refusing to overwrite.' >&2; exit 1
+          fi
+          gh release create v0.6.0 "$NAME.exe" "$NAME.zip" SHA256SUMS.txt build-manifest.json --repo "$GITHUB_REPOSITORY" --target "$SOURCE" --title 'CatCursor v0.6.0 — 设置窗口滚动重绘修复' --latest --notes-file ../docs/RELEASE-v0.6.0.md
+          gh release view v0.6.0 --repo "$GITHUB_REPOSITORY" --json url,tagName,isPrerelease,assets
+          gh release download v0.6.0 --repo "$GITHUB_REPOSITORY" --pattern "$NAME.exe" --pattern "$NAME.zip" --dir ../roundtrip
+          cd ../roundtrip
+          echo "$EXE_HASH  $NAME.exe" | sha256sum -c -
+          echo "$ZIP_HASH  $NAME.zip" | sha256sum -c -
