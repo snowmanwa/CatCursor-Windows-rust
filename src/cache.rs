@@ -1,6 +1,6 @@
 //! Versioned independent pure-Rust frame cache. Baking never runs on UI thread.
 use crate::render::{self, Frame};
-use std::{collections::HashMap,fs::{self,File,OpenOptions},io::{Read,Write,Seek,SeekFrom},path::{Path,PathBuf},rc::Rc,sync::{Arc,Mutex,Condvar,atomic::{AtomicU64,Ordering}},thread};
+use std::{collections::HashMap,fs::{self,File,OpenOptions},io::{BufReader,Read,Write,Seek,SeekFrom},path::{Path,PathBuf},rc::Rc,sync::{Arc,Mutex,Condvar,atomic::{AtomicU64,Ordering}},thread};
 const MAGIC: &[u8;8]=b"CCRP0006";
 const REV:&str="frame-cache-v6";
 const MAX_IMAGE:u32=1024;
@@ -16,7 +16,7 @@ const MAX_ENTRIES:usize=512;
 impl Target{fn new(coat:u8,scale:f64)->Option<Self>{if coat>11||!scale.is_finite()||scale<=0.||scale>20.{return None}Some(Self{coat,scale:scale.to_bits()})}fn value(self)->f64{f64::from_bits(self.scale)}fn file(self)->String{format!("cat-{}-{:016x}.ccrp",self.coat,self.scale)}}
 fn frame_ids(coat:u8)->Vec<u32>{let counts=[96,384,320,18,18,40,36,26,120,120,144,74,56,128,28,26];let mut ids=Vec::with_capacity(1698);for (kind,n) in counts.into_iter().enumerate(){for local in 0..n{ids.push((kind as u32)<<16|(coat as u32)<<12|local)}}for f in 0..32{ids.push(16<<16|f);ids.push(17<<16|f)}ids}
 #[derive(Clone,Copy)] struct Record{x:i32,y:i32,w:u32,h:u32,off:u64,len:u32}
-struct Disk{path:PathBuf,records:HashMap<u32,Record>}
+struct Disk{file:File,records:HashMap<u32,Record>,scratch:Vec<u8>}
 struct Entry{frame:Rc<Frame>,used:u64,bytes:usize}
 struct Memory{entries:HashMap<(u32,u64),Entry>,bytes:usize,clock:u64,baked:bool}
 impl Memory{
@@ -46,22 +46,56 @@ fn lock(s:&Shared)->std::sync::MutexGuard<'_,Signal>{s.signal.lock().unwrap_or_e
 fn active(s:&Shared,j:Job)->bool{s.generation.load(Ordering::Acquire)==j.generation}
 fn root_dir()->Option<PathBuf>{std::env::var_os("LOCALAPPDATA").filter(|v|!v.is_empty()).map(|p|PathBuf::from(p).join("CatCursorPure").join(REV))}
 fn ioerr(e:std::io::Error)->String{e.to_string()}
-fn read_u32(f:&mut File)->Result<u32,String>{let mut b=[0;4];f.read_exact(&mut b).map_err(ioerr)?;Ok(u32::from_le_bytes(b))}
 fn write_u32(f:&mut File,v:u32)->Result<(),String>{f.write_all(&v.to_le_bytes()).map_err(ioerr)}
-fn read_u64(f:&mut File)->Result<u64,String>{let mut b=[0;8];f.read_exact(&mut b).map_err(ioerr)?;Ok(u64::from_le_bytes(b))}
 fn write_u64(f:&mut File,v:u64)->Result<(),String>{f.write_all(&v.to_le_bytes()).map_err(ioerr)}
 fn valid_dims(w:u32,h:u32)->bool{w>0&&h>0&&w<=MAX_IMAGE&&h<=MAX_IMAGE}
 fn png_size(data:&[u8],w:u32,h:u32)->bool{data.len()>=24&&data[..8]==[137,80,78,71,13,10,26,10]&&data[8..16]==[0,0,0,13,73,72,68,82]&&data[16..20]==w.to_be_bytes()&&data[20..24]==h.to_be_bytes()}
 fn encode(frame:&Frame)->Result<Vec<u8>,String>{if !valid_dims(frame.width,frame.height)||frame.pixels.len()!=frame.width as usize*frame.height as usize*4{return Err("invalid renderer frame".into())}let mut rgba=frame.pixels.clone();for p in rgba.chunks_exact_mut(4){p.swap(0,2)}let size=tiny_skia::IntSize::from_wh(frame.width,frame.height).ok_or("invalid frame size")?;let pix=tiny_skia::Pixmap::from_vec(rgba,size).ok_or("invalid pixel buffer")?;let bytes=pix.encode_png().map_err(|e|e.to_string())?;if bytes.len()>MAX_ENCODED{return Err("frame PNG too large".into())}Ok(bytes)}
 fn decode(data:&[u8],r:Record)->Result<Frame,String>{if !valid_dims(r.w,r.h)||!png_size(data,r.w,r.h){return Err("invalid cached PNG".into())}let pix=tiny_skia::Pixmap::decode_png(data).map_err(|e|e.to_string())?;if pix.width()!=r.w||pix.height()!=r.h{return Err("cache dimension mismatch".into())}let mut bgra=pix.take();for p in bgra.chunks_exact_mut(4){p.swap(0,2)}Frame::from_pixels(r.w,r.h,r.x,r.y,bgra)}
-fn inspect(path:&Path,t:Target)->Result<Disk,String>{let mut f=File::open(path).map_err(ioerr)?;let size=f.metadata().map_err(ioerr)?.len();if size>MAX_FILE||size<24{return Err("invalid cache length".into())}let mut magic=[0;8];f.read_exact(&mut magic).map_err(ioerr)?;let ids=frame_ids(t.coat);if &magic!=MAGIC||read_u32(&mut f)?!=t.coat as u32||read_u64(&mut f)?!=t.scale||read_u32(&mut f)?!=ids.len() as u32{return Err("unsupported cache header".into())}let mut records=HashMap::with_capacity(ids.len());for expected in ids{let id=read_u32(&mut f)?;let x=read_u32(&mut f)? as i32;let y=read_u32(&mut f)? as i32;let w=read_u32(&mut f)?;let h=read_u32(&mut f)?;let len=read_u32(&mut f)?;let off=f.stream_position().map_err(ioerr)?;let end=off.checked_add(len as u64).ok_or("cache overflow")?;if id!=expected||!valid_dims(w,h)||x.unsigned_abs()>4096||y.unsigned_abs()>4096||len<24||len as usize>MAX_ENCODED||end>size{return Err("invalid cache record".into())}let mut header=[0;24];f.read_exact(&mut header).map_err(ioerr)?;if !png_size(&header,w,h){return Err("invalid cache PNG header".into())}records.insert(id,Record{x,y,w,h,off,len});f.seek(SeekFrom::Start(end)).map_err(ioerr)?;}if f.stream_position().map_err(ioerr)?!=size{return Err("unexpected cache trailing data".into())}Ok(Disk{path:path.to_owned(),records})}
-impl Disk{fn load(&self,id:u32)->Result<Option<Frame>,String>{let Some(r)=self.records.get(&id).copied()else{return Ok(None)};let mut f=File::open(&self.path).map_err(ioerr)?;f.seek(SeekFrom::Start(r.off)).map_err(ioerr)?;let mut data=vec![0;r.len as usize];f.read_exact(&mut data).map_err(ioerr)?;decode(&data,r).map(Some)}}
+fn inspect(path:&Path,t:Target)->Result<Disk,String>{
+ let file=File::open(path).map_err(ioerr)?;
+ let size=file.metadata().map_err(ioerr)?.len();
+ if size>MAX_FILE||size<24{return Err("invalid cache length".into())}
+ let mut f=BufReader::with_capacity(32*1024,file);
+ let mut h=[0u8;24];f.read_exact(&mut h).map_err(ioerr)?;
+ let u32at=|a:&[u8],i:usize|u32::from_le_bytes(a[i..i+4].try_into().unwrap());
+ let ids=frame_ids(t.coat);
+ if &h[..8]!=MAGIC||u32at(&h,8)!=t.coat as u32||u64::from_le_bytes(h[12..20].try_into().unwrap())!=t.scale||u32at(&h,20)!=ids.len() as u32{return Err("unsupported cache header".into())}
+ let mut records=HashMap::with_capacity(ids.len());let mut pos=24u64;
+ for expected in ids{
+  f.read_exact(&mut h).map_err(ioerr)?;
+  let id=u32at(&h,0);let x=u32at(&h,4)as i32;let y=u32at(&h,8)as i32;let w=u32at(&h,12);let hh=u32at(&h,16);let len=u32at(&h,20);
+  let off=pos.checked_add(24).ok_or("cache overflow")?;let end=off.checked_add(len as u64).ok_or("cache overflow")?;
+  if id!=expected||!valid_dims(w,hh)||x.unsigned_abs()>4096||y.unsigned_abs()>4096||len<24||len as usize>MAX_ENCODED||end>size{return Err("invalid cache record".into())}
+  f.read_exact(&mut h).map_err(ioerr)?;if !png_size(&h,w,hh){return Err("invalid cache PNG header".into())}
+  records.insert(id,Record{x,y,w,h:hh,off,len});
+  f.seek_relative(i64::from(len)-24).map_err(ioerr)?;pos=end;
+ }
+ if pos!=size{return Err("unexpected cache trailing data".into())}
+ // Reader may prefetch; load always seeks by absolute validated offset.
+ Ok(Disk{file:f.into_inner(),records,scratch:Vec::new()})
+}
+impl Disk{
+ fn load(&mut self,id:u32)->Result<Option<Frame>,String>{
+  let Some(r)=self.records.get(&id).copied()else{return Ok(None)};
+  self.file.seek(SeekFrom::Start(r.off)).map_err(ioerr)?;
+  const RETAIN:usize=64*1024;
+  let len=r.len as usize;
+  if len<=RETAIN{
+   if self.scratch.capacity()<len{self.scratch=Vec::with_capacity(len);}
+   self.scratch.resize(len,0);self.file.read_exact(&mut self.scratch).map_err(ioerr)?;
+   decode(&self.scratch,r).map(Some)
+  }else{
+   let mut data=vec![0;len];self.file.read_exact(&mut data).map_err(ioerr)?;decode(&data,r).map(Some)
+  }
+ }
+}
 fn prune(dir:&Path,keep:&Path){let Ok(entries)=fs::read_dir(dir)else{return};let mut items:Vec<_>=entries.flatten().filter_map(|e|{let p=e.path();let n=p.file_name()?.to_str()?;if !n.starts_with("cat-")||!n.ends_with(".ccrp"){return None}let m=e.metadata().ok()?;if !m.is_file(){return None}Some((m.modified().ok(),m.len(),p))}).collect();items.sort_by_key(|e|e.0);let mut bytes=items.iter().map(|x|x.1).sum::<u64>();let mut n=items.len();for (_,size,path) in items{if bytes<=MAX_DISK&&n<=8{break}if path!=keep&&fs::remove_file(path).is_ok(){bytes=bytes.saturating_sub(size);n-=1}}}
 // Once a staging file is created, remove it on every error/cancellation/panic.
 // The worker's catch_unwind keeps the UI state coherent and accepts the next job.
 struct StagingGuard(Option<PathBuf>);
 impl Drop for StagingGuard{fn drop(&mut self){if let Some(path)=self.0.take(){let _=fs::remove_file(path);}}}
-fn bake(s:&Shared,j:Job,dir:&Path,session:&mut Option<render::RenderSession>,history:(f64,i32))->Result<Disk,String>{fs::create_dir_all(dir).map_err(ioerr)?;let path=dir.join(j.target.file());if let Ok(d)=inspect(&path,j.target){return Ok(d)}let ids=frame_ids(j.target.coat);let temp=dir.join(format!("staging-{}-{}.tmp",std::process::id(),j.generation));let result=(||->Result<Disk,String>{let mut staging=StagingGuard(None);let mut f=OpenOptions::new().write(true).create_new(true).open(&temp).map_err(ioerr)?;staging.0=Some(temp.clone());f.write_all(MAGIC).map_err(ioerr)?;write_u32(&mut f,j.target.coat as u32)?;write_u64(&mut f,j.target.scale)?;write_u32(&mut f,ids.len() as u32)?;for (i,id) in ids.into_iter().enumerate(){if !active(s,j){return Err("cancelled".into())}if session.is_none(){*session=Some(render::RenderSession::with_canvas_history(history)?);}let frame=session.as_mut().unwrap().render(id,j.target.value())?;let data=encode(&frame)?;if f.stream_position().map_err(ioerr)?+24+data.len() as u64>MAX_FILE{return Err("baked data exceeds disk limit".into())}for v in [id,frame.x as u32,frame.y as u32,frame.width,frame.height,data.len() as u32]{write_u32(&mut f,v)?}f.write_all(&data).map_err(ioerr)?;{let mut a=lock(s);if active(s,j){a.status.done=(i+1) as i32}}if i%8==7{thread::yield_now()}}f.sync_all().map_err(ioerr)?;drop(f);if !active(s,j){return Err("cancelled".into())}let _=inspect(&temp,j.target)?;if path.exists(){if let Ok(d)=inspect(&path,j.target){return Ok(d)}fs::remove_file(&path).map_err(ioerr)?}fs::rename(&temp,&path).map_err(ioerr)?;let d=inspect(&path,j.target)?;prune(dir,&path);Ok(d)})();result}
+fn bake(s:&Shared,j:Job,dir:&Path,session:&mut Option<render::RenderSession>,history:(f64,i32))->Result<Disk,String>{fs::create_dir_all(dir).map_err(ioerr)?;let path=dir.join(j.target.file());if let Ok(d)=inspect(&path,j.target){return Ok(d)}let ids=frame_ids(j.target.coat);let temp=dir.join(format!("staging-{}-{}.tmp",std::process::id(),j.generation));let result=(||->Result<Disk,String>{let mut staging=StagingGuard(None);let mut f=OpenOptions::new().write(true).create_new(true).open(&temp).map_err(ioerr)?;staging.0=Some(temp.clone());f.write_all(MAGIC).map_err(ioerr)?;write_u32(&mut f,j.target.coat as u32)?;write_u64(&mut f,j.target.scale)?;write_u32(&mut f,ids.len() as u32)?;for (i,id) in ids.into_iter().enumerate(){if !active(s,j){return Err("cancelled".into())}if session.is_none(){*session=Some(render::RenderSession::with_canvas_history(history)?);}let frame=session.as_mut().unwrap().render(id,j.target.value())?;let data=encode(&frame)?;if f.stream_position().map_err(ioerr)?+24+data.len() as u64>MAX_FILE{return Err("baked data exceeds disk limit".into())}for v in [id,frame.x as u32,frame.y as u32,frame.width,frame.height,data.len() as u32]{write_u32(&mut f,v)?}f.write_all(&data).map_err(ioerr)?;{let mut a=lock(s);if active(s,j){a.status.done=(i+1) as i32}}if i%8==7{thread::yield_now()}}f.sync_all().map_err(ioerr)?;drop(f);if !active(s,j){return Err("cancelled".into())}drop(inspect(&temp,j.target)?);if path.exists(){if let Ok(d)=inspect(&path,j.target){return Ok(d)}fs::remove_file(&path).map_err(ioerr)?}fs::rename(&temp,&path).map_err(ioerr)?;let d=inspect(&path,j.target)?;prune(dir,&path);Ok(d)})();result}
 fn worker(s:Arc<Shared>,dir:Option<PathBuf>){
  let mut session:Option<render::RenderSession>=None;
  let mut history=(0.,0);
@@ -116,7 +150,7 @@ impl FrameCache{
  pub fn cancel(&mut self){self.shared.generation.fetch_add(1,Ordering::AcqRel);self.target=None;self.disk=None;let mut g=lock(&self.shared);g.pending=None;g.ready=None;g.status=BakeStatus::default();}
  pub fn clear(&mut self){self.mem.clear();}
  pub fn release_native(&mut self){if let Some(s)=self.session.as_mut(){s.release_surface();}}
- pub fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{let t=Target::new(0,scale).ok_or("invalid scale")?;let key=(id,t.scale);if self.baked&&self.disk.is_none(){self.poll();}if let Some(f)=self.mem.get(key){return Ok(f)}if self.baked{if self.target.map(|a|a.scale)==Some(t.scale){if let Some(d)=self.disk.as_ref(){match d.load(id){Ok(Some(f))=>{let f=Rc::new(f);self.mem.put(key,f.clone());return Ok(f)},Ok(None)=>{},Err(_)=>{self.disk=None;lock(&self.shared).status.state=3;}}}}}if self.session.is_none(){self.session=Some(render::RenderSession::with_canvas_history(self.canvas_history)?);}let f=Rc::new(self.session.as_mut().unwrap().render(id,t.value())?);self.mem.put(key,f.clone());Ok(f)}
+ pub fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{let t=Target::new(0,scale).ok_or("invalid scale")?;let key=(id,t.scale);if self.baked&&self.disk.is_none(){self.poll();}if let Some(f)=self.mem.get(key){return Ok(f)}if self.baked{if self.target.map(|a|a.scale)==Some(t.scale){if let Some(d)=self.disk.as_mut(){match d.load(id){Ok(Some(f))=>{let f=Rc::new(f);self.mem.put(key,f.clone());return Ok(f)},Ok(None)=>{},Err(_)=>{self.disk=None;lock(&self.shared).status.state=3;}}}}}if self.session.is_none(){self.session=Some(render::RenderSession::with_canvas_history(self.canvas_history)?);}let f=Rc::new(self.session.as_mut().unwrap().render(id,t.value())?);self.mem.put(key,f.clone());Ok(f)}
 }
 impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.shared);g.stop=true;self.shared.wake.notify_one();}if let Some(h)=self.worker_handle.take(){let _=h.join();}self.session.take();}}
 #[cfg(test)] mod tests{use super::*;
@@ -128,4 +162,17 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
  #[test]fn lru_is_bounded(){let mut m=Memory::new();for i in 0..600{let f=Rc::new(Frame::from_pixels(1,1,0,0,vec![0;4]).unwrap());m.put((i,10000),f);}assert_eq!(m.entries.len(),MAX_ENTRIES);assert_eq!(m.bytes,MAX_ENTRIES*4);assert!(m.get((0,10000)).is_none());assert!(m.get((599,10000)).is_some());m.clear();assert_eq!(m.bytes,0);}
  #[test]fn baked_budget_reweights_hot_entries(){let mut m=Memory::new();for i in 0..30{let mut px=Vec::with_capacity(1024*1024);px.extend_from_slice(&[0;4]);let f=Rc::new(Frame::from_pixels(1,1,0,0,px).unwrap());m.put((i,10000),f);}assert_eq!(m.bytes,120);assert_eq!(m.entries.len(),30);m.set_baked(true);let n=m.entries.len();assert!(n>0&&n<30&&m.bytes<=MAX_BAKED_MEM);assert!(m.get((0,10000)).is_none());assert!(m.get((29,10000)).is_some());m.set_baked(false);assert_eq!(m.entries.len(),n);assert_eq!(m.bytes,n*4);}
  #[test]fn disabling_cancels_without_disk(){let mut c=FrameCache::new();c.set_target(3,1.0);assert_eq!(c.poll().state,0);assert!(!c.worker_started);c.cancel();assert_eq!(c.poll().state,0);}
+ #[test] fn validated_handle_random_reads_and_rename(){
+  let dir=std::env::temp_dir().join(format!("catcursor-handle-test-{}-{:?}",std::process::id(),std::thread::current().id()));fs::create_dir_all(&dir).unwrap();let path=dir.join("valid.ccrp");let moved=dir.join("old.ccrp");let t=Target::new(0,0.275).unwrap();let ids=frame_ids(0);
+  let frame=Frame::from_pixels(3,2,-2,4,vec![20,40,60,255,0,0,0,0,10,15,20,128,20,40,60,255,0,0,0,0,0,0,0,0]).unwrap();
+  let png=encode(&frame).unwrap();let mut bytes=Vec::new();bytes.extend_from_slice(MAGIC);bytes.extend_from_slice(&0u32.to_le_bytes());bytes.extend_from_slice(&t.scale.to_le_bytes());bytes.extend_from_slice(&(ids.len() as u32).to_le_bytes());
+  for id in &ids{for v in [*id,frame.x as u32,frame.y as u32,frame.width,frame.height,png.len() as u32]{bytes.extend_from_slice(&v.to_le_bytes())}bytes.extend_from_slice(&png);}
+  fs::write(&path,&bytes).unwrap();let mut disk=inspect(&path,t).unwrap();
+  for i in 0..ids.len(){let id=ids[(i*37)%ids.len()];let r=disk.records[&id];let old=decode(&bytes[r.off as usize..r.off as usize+r.len as usize],r).unwrap();let new=disk.load(id).unwrap().unwrap();assert_eq!((old.width,old.height,old.x,old.y,old.pixels),(new.width,new.height,new.x,new.y,new.pixels));}
+  assert!(disk.scratch.capacity()<=64*1024);assert!(disk.load(u32::MAX).unwrap().is_none());
+  // Windows must permit a cache to be renamed while the validated reader owns it; the reader continues to use that exact snapshot, not replacement bytes.
+  fs::rename(&path,&moved).unwrap();fs::write(&path,b"invalid replacement").unwrap();assert!(inspect(&path,t).is_err());assert_eq!(disk.load(ids[0]).unwrap().unwrap().pixels,frame.pixels);drop(disk);assert_eq!(fs::read(&moved).unwrap(),bytes);
+  let mut bad=bytes.clone();bad[44..48].copy_from_slice(&u32::MAX.to_le_bytes());fs::write(&path,bad).unwrap();assert!(inspect(&path,t).is_err());fs::write(&path,&bytes[..bytes.len()-1]).unwrap();assert!(inspect(&path,t).is_err());let mut trailing=bytes.clone();trailing.push(0);fs::write(&path,trailing).unwrap();assert!(inspect(&path,t).is_err());fs::remove_dir_all(&dir).unwrap();
+ }
+
 }

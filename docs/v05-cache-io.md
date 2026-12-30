@@ -1,0 +1,3 @@
+# F candidate — exact cache IO
+
+Retain validated file handle, bounded encoded scratch, batched header inspection; close staging validation handle before rename. No v6 format, native renderer, UI, cache budget, or decode math change. Tests include random exact reads, active handle rename, invalid length/truncation/trailing data. Run 1516 independent native samples, full 1698 cache, and five alternating baseline CPU trials. No release until physical and CPU acceptance.

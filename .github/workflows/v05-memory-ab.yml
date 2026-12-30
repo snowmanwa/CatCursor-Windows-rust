@@ -1,7 +1,7 @@
-name: v0.5 baked lifecycle and exact native memory A-B
+name: v0.5 F retained cache handle five alternating CPU trials
 on:
   push:
-    branches: ['qa/v0.5-baked-lifecycle']
+    branches: ['qa/v0.5-baked-io']
 permissions:
   contents: read
 jobs:
@@ -39,16 +39,16 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'download baseline failed'}
           $exe="$PWD/baseline/CatCursor-Rust-v0.4.0-Windows-x64.exe"
           if((Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -ne '20b3df542eb8b5e600d00c99cee4220c1f993eb4cf06b961045672970f1be456'){throw 'baseline hash mismatch'}
-          & .\qa\v05\memory-ab.ps1 -Baseline $exe -Candidate "$PWD/target/x86_64-pc-windows-msvc/release/CatCursorRust.exe" -OutDir "$PWD/memory-results" -WarmBake
+          & .\qa\v05\memory-ab-repeat.ps1 -Baseline $exe -Candidate "$PWD/target/x86_64-pc-windows-msvc/release/CatCursorRust.exe" -OutDir "$PWD/memory-results"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v05-memory-ab
+          name: v05-memory-ab-F-repeat
           path: memory-results/
           retention-days: 14
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: v05-baked-lifecycle-candidate-exe
+          name: v05-baked-io-candidate-exe
           path: target/x86_64-pc-windows-msvc/release/CatCursorRust.exe
           retention-days: 14

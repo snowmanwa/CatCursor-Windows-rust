@@ -1,7 +1,7 @@
-name: v0.5 baked lifecycle 1516 exact original cases
+name: v0.5 F cache IO 1516 exact original cases
 on:
   push:
-    branches: ['qa/v0.5-baked-lifecycle']
+    branches: ['qa/v0.5-baked-io']
 permissions:
   contents: read
 concurrency:
