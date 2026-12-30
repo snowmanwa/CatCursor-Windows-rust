@@ -1,0 +1,39 @@
+name: v0.5 software Direct2D — 1516 exact upstream cases
+on:
+  push:
+    branches: ['qa/v0.5-memory-software']
+permissions:
+  contents: read
+concurrency:
+  group: v05-software-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native-parity:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        start: [0,379,758,1137]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Independently generate original v1.6 MSVC and pure Rust commands + render
+        shell: pwsh
+        run: |
+          & .\qa\v16\run-ci.ps1 -RustProject $PWD -Manifest .\qa\v16\golden108.csv -OutDir .\native-results -Start ${{ matrix.start }} -Count 379 -Jobs 2 -KeepFailures 6
+      - name: Full SHA table
+        if: always()
+        shell: pwsh
+        run: |
+          if(Test-Path .\native-results\comparison\report.csv){Get-Content .\native-results\comparison\report.csv}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v05-software-v16-native-parity-${{ matrix.start }}
+          path: |
+            native-results/comparison
+            native-results/native-build/native-build.json
+            native-results/rust-build-info.txt
+          retention-days: 7
