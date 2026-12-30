@@ -12,8 +12,8 @@
 关闭所有其他 CatCursor 进程后，在包目录打开 Windows PowerShell。先验证 provided SHA256.txt 的候选 EXE 行。以下命令使用同一个正确 EXE 文件路径和实际 SHA（将 $exe 指向它）：
 
 ```powershell
-$exe = (Resolve-Path .\CatCursor-v0.7.0-QA.exe).Path
-$sha = '082b8cec803bf63db190dd40e0d2a317b76252e053424dd0d2404ca0dbdbeea6'
+$exe = (Resolve-Path .\CatCursor-Rust-v0.7.0-Windows-x64.exe).Path
+$sha = '195e3e4efd18b9b93f37c87c6c5cc517919020da20a24e4b924b2dcf403e5938'
 if ((Get-FileHash $exe -Algorithm SHA256).Hash -ine $sha) { throw 'Candidate SHA-256 mismatch' }
 .\perf-app.ps1 -Exe $exe -ExpectedSha256 $sha -OutDir .\QA07-Perf-Longhair -Coat 14 -Size 55 -MonitorSeconds 1200 -MotionProbeSeconds 20
 .\settings-memory-v07.ps1 -Exe $exe -ExpectedSha256 $sha -OutDir .\QA07-Settings-Longhair -Coat 14 -Size 55 -Cycles 10
