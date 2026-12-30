@@ -37,7 +37,11 @@ jobs:
           # Sleep micro-policy enabled only in candidate; no baked frames in this test.
           Copy-Item cache-component/src/cache.rs "$env:RUNNER_TEMP/v08-component-cache.rs"
           New-Item -ItemType Directory results|Out-Null
+          $binaryHashes=@{}
           foreach($variant in @('baseline','candidate')){
+            # Copy-Item can restore an older source mtime; separate Cargo targets
+            # guarantee both native EXEs are compiled from their own inputs.
+            $env:CARGO_TARGET_DIR="$root/target/$variant"
             Copy-Item "$env:RUNNER_TEMP/v08-component-cache.rs" src/cache.rs -Force
             if($variant -eq 'baseline'){
               @'
@@ -56,7 +60,8 @@ jobs:
               cargo test --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust sleep_budget_once_and_restore -- --test-threads=1
               if($LASTEXITCODE -ne 0){throw 'candidate unit tests failed'}
             }
-            $exe="$root/target/x86_64-pc-windows-msvc/release/CatCursorRust.exe"
+            $exe="$env:CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/CatCursorRust.exe"
+            $binaryHashes[$variant]=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
             $dir="$root/results/$variant";New-Item -ItemType Directory $dir|Out-Null
             $env:LOCALAPPDATA="$dir/appdata";New-Item -ItemType Directory $env:LOCALAPPDATA|Out-Null
             foreach($mode in @('--benchmark','--benchmark-sleep')){
@@ -81,6 +86,8 @@ jobs:
               }
             }
           }
+          if($binaryHashes.baseline -eq $binaryHashes.candidate){throw 'Baseline and candidate unexpectedly identical'}
+          $binaryHashes | ConvertTo-Json | Set-Content -Encoding utf8 results/build-hashes.json
           git checkout -- src/cache.rs
           if($LASTEXITCODE -ne 0){throw "could not restore isolated cache source"}
           @'
@@ -91,7 +98,7 @@ jobs:
               text=(path/'benchmark.txt').read_text()
               out={k:float(v) for k,v in re.findall(r'\b(fps|p95_ms|p99_ms|max_interval_ms|sleep_first_s|wake_first_ms|wake_max_interval_ms|deep_samples|deep_cache_max_bytes|deep_cache_max_entries) (-?[0-9.]+)',text)}
               rows=list(csv.DictReader((path/'process.csv').open(encoding='utf-8-sig')))
-              sel=[r for r in rows if 35<=float(r['elapsed'])<=58] if 'sleep' in path.name else [r for r in rows if 1<=float(r['elapsed'])<=9]
+              sel=[r for r in rows if out['sleep_first_s']+1<=float(r['elapsed'])<=59] if 'sleep' in path.name else [r for r in rows if 1<=float(r['elapsed'])<=9]
               assert len(sel)>5,(path,len(sel))
               out['private_mean_mib']=sum(float(r['private_mib']) for r in sel)/len(sel)
               out['private_peak_mib']=max(float(r['private_mib']) for r in sel)
@@ -115,4 +122,5 @@ jobs:
             results/**/*.txt
             results/**/*.csv
             results/summary.json
+            results/build-hashes.json
           retention-days: 14
