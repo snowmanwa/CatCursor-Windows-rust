@@ -33,7 +33,9 @@ impl LiveRig{
  // Explicit owner: Direct2D resources drop before COM and outside TLS teardown.
  pub struct RenderSession { raster:crate::d2d::Rasterizer,rig:LiveRig,_com:Com }
  impl RenderSession {
-  pub fn new()->Result<Self,String>{Ok(Self{raster:crate::d2d::Rasterizer::default(),rig:LiveRig::new(),_com:Com::new()?})}
+  pub fn new()->Result<Self,String>{Self::with_canvas_history((0.,0))}
+  pub(crate) fn with_canvas_history(history:(f64,i32))->Result<Self,String>{Ok(Self{raster:crate::d2d::Rasterizer::with_canvas_history(history),rig:LiveRig::new(),_com:Com::new()?})}
+  pub(crate) fn canvas_history(&self)->(f64,i32){self.raster.canvas_history()}
   pub fn release_surface(&mut self){self.raster.release_surface();}
   pub fn render(&mut self,id:u32,scale:f64)->Result<Frame,String>{let (_,_,_,k)=LiveRig::draw_params(id,scale)?;
    let rig=&mut self.rig;let mut result=Ok(());

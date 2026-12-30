@@ -23,7 +23,7 @@ pub fn place(frame:&Frame,pointer:(f64,f64),anchor:(f64,f64),radius:f64,min_top:
 }
 #[cfg(windows)] pub use crate::rig_render::RenderSession;
 #[cfg(not(windows))]pub struct RenderSession;
-#[cfg(not(windows))]impl RenderSession{pub fn release_surface(&mut self){}pub fn new()->Result<Self,String>{Err("Direct2D rasterization requires Windows".into())}pub fn render(&mut self,_id:u32,_scale:f64)->Result<Frame,String>{Err("Direct2D rasterization requires Windows".into())}}
+#[cfg(not(windows))]impl RenderSession{pub fn release_surface(&mut self){}pub(crate) fn with_canvas_history(_history:(f64,i32))->Result<Self,String>{Self::new()}pub(crate) fn canvas_history(&self)->(f64,i32){(0.,0)}pub fn new()->Result<Self,String>{Err("Direct2D rasterization requires Windows".into())}pub fn render(&mut self,_id:u32,_scale:f64)->Result<Frame,String>{Err("Direct2D rasterization requires Windows".into())}}
 #[cfg(windows)]pub fn render(id:u32,scale:f64)->Result<Frame,String>{crate::rig_render::render(id,scale)}
 #[cfg(not(windows))]pub fn render(_id:u32,_scale:f64)->Result<Frame,String>{Err("Direct2D rasterization requires Windows; use command oracle on Linux".into())}
 #[cfg(all(test,windows))]mod tests{
