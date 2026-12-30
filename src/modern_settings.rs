@@ -235,7 +235,14 @@ impl State{
 }
 unsafe fn state_of(w:H)->Option<&'static RefCell<State>>{let p=GetWindowLongPtrW(w,GWLP_USERDATA)as *const RefCell<State>;p.as_ref()}
 unsafe fn set_on_create(w:H,lp:isize)->isize{if lp==0{return 0}let p=*(lp as *const H);if p.is_null(){return 0}SetWindowLongPtrW(w,GWLP_USERDATA,p as isize);1}
-unsafe fn paint_proc(w:H,main:bool){let mut ps:PaintStruct=std::mem::zeroed();let dc=BeginPaint(w,&mut ps);if !dc.is_null(){let mut r=Rect::default();GetClientRect(w,&mut r);if let Some(cell)=state_of(w){if let Ok(st)=cell.try_borrow(){if main{st.main_paint(dc,r)}else{st.panel_paint(dc,r)}}}EndPaint(w,&ps);}}
+// QA-only baseline counters. No behavior change: preserve lost-paint path.
+static QA_SKIPPED_PAINT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+static QA_SKIPPED_DRAW:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+#[doc(hidden)]pub fn qa_take_skipped_paints()->(usize,usize){
+ use std::sync::atomic::Ordering::Relaxed;
+ (QA_SKIPPED_PAINT.swap(0,Relaxed),QA_SKIPPED_DRAW.swap(0,Relaxed))
+}
+unsafe fn paint_proc(w:H,main:bool){let mut ps:PaintStruct=std::mem::zeroed();let dc=BeginPaint(w,&mut ps);if !dc.is_null(){let mut r=Rect::default();GetClientRect(w,&mut r);if let Some(cell)=state_of(w){if let Ok(st)=cell.try_borrow(){if main{st.main_paint(dc,r)}else{st.panel_paint(dc,r)}}else{QA_SKIPPED_PAINT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);}}EndPaint(w,&ps);}}
 unsafe fn common(w:H,m:u32,a:usize,b:isize,main:bool)->Option<isize>{
  if m==WM_NCCREATE{return Some(set_on_create(w,b))}
  if m==WM_NCDESTROY{SetWindowLongPtrW(w,GWLP_USERDATA,0);return None}
@@ -244,7 +251,7 @@ unsafe fn common(w:H,m:u32,a:usize,b:isize,main:bool)->Option<isize>{
  let cell=state_of(w)?;
  // PrintWindow/WM_PRINT uses the very same real native client-paint handlers.
  if m==0x318&&a!=0{if let Ok(st)=cell.try_borrow(){let mut r=Rect::default();GetClientRect(w,&mut r);if main{st.main_paint(a as H,r)}else{st.panel_paint(a as H,r)}}return Some(0)}
- if m==WM_DRAWITEM&&b!=0{if let Ok(st)=cell.try_borrow(){st.button_paint(&*(b as *const DrawItem));}return Some(1)}
+ if m==WM_DRAWITEM&&b!=0{if let Ok(st)=cell.try_borrow(){st.button_paint(&*(b as *const DrawItem));}else{QA_SKIPPED_DRAW.fetch_add(1,std::sync::atomic::Ordering::Relaxed);}return Some(1)}
  if m==0x4e&&b!=0{let hdr=&*(b as *const NmHeader);if hdr.code==(-12i32)as u32{if let Ok(st)=cell.try_borrow(){if hdr.from==st.child(OPACITY_ID)&&st.dark_trackbar(&*(b as *const NmCustomDraw)){return Some(4)}}}}
  if matches!(m,0x132|0x133|0x134|0x135|0x136|0x137|0x138){if let Ok(st)=cell.try_borrow(){SetBkMode(a as H,1);SetTextColor(a as H,st.pal.text);SetBkColor(a as H,st.pal.surface);if !st.panel_brush.is_null(){return Some(st.panel_brush as isize)}}}
  if m==0x10&&main{DestroyWindow(w);return Some(0)}
