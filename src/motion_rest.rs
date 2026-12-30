@@ -477,3 +477,73 @@ impl Motion {
    assert_eq!(src.smoothed,2);assert!(src.ended>=2);
  }
 }
+
+#[cfg(all(test,windows))]
+mod native_runtime_contract{
+ use super::*;
+ use crate::cache::FrameCache;
+ fn screen(dpi:f64)->Screen{Screen{key:1,left:0,top:0,right:1920,bottom:1080,dpi}}
+ fn real_step(m:&mut Motion,c:&mut FrameCache,coat:u8,p:(i32,i32),t:f64,dt:f64,dpi:f64,size:u16)->Step{
+  m.tick_with_frames(p,t,dt,screen(dpi),coat,size,100,false,c).unwrap_or_else(|e|panic!("coat={coat}, t={t}: {e}"))
+ }
+ fn verify_geometry(q:&Step,p:(i32,i32),dpi:f64,coat:u8){
+   assert!(!gesture(q.clip)&&!push_or_prop(q.clip));
+   let f=&q.cat.frame;let mut nearest=f64::INFINITY;let mut top=f64::INFINITY;
+   for j in 0..f.height{for i in 0..f.width{if f.pixels[((j*f.width+i)*4+3)as usize]>=16{
+     let x=q.cat.x+f.x as f64+i as f64+0.5;let y=q.cat.y+f.y as f64+j as f64+0.5;
+     nearest=nearest.min((x-p.0 as f64).hypot(y-p.1 as f64));top=top.min(y-0.5);
+   }}}
+   assert!(nearest.is_finite()&&top.is_finite(),"empty real silhouette coat={coat} {:?}",q.clip);
+   assert!(nearest+0.05>=12.*dpi+0.5,"pointer clearance coat={coat} {:?}: {nearest:.6}",q.clip);
+   assert!(top+0.05>=44.*dpi,"top fence coat={coat} {:?}: {top:.6}",q.clip);
+ }
+ fn moving_gait(k:Clip)->bool{matches!(k,Walk|Run|NkSlowWalk|NkLastStep)}
+ fn settled(trace:&[(Clip,f64,f64)],coat:u8){
+   assert!(!trace.is_empty());
+   for &(clip,_,_)in trace{assert!(!moving_gait(clip),"unstable {:?} coat {coat}",clip);if supports(coat){assert_eq!(clip,NkIdle,"unstable new idle coat={coat}");}}
+   if supports(coat){let (mut lo_x,mut hi_x,mut lo_y,mut hi_y)=(f64::INFINITY,f64::NEG_INFINITY,f64::INFINITY,f64::NEG_INFINITY);
+     for &(_,x,y) in trace{lo_x=lo_x.min(x);hi_x=hi_x.max(x);lo_y=lo_y.min(y);hi_y=hi_y.max(y);}
+     assert!((hi_x-lo_x).max(hi_y-lo_y)<=0.2,"settle jitter coat={coat}: {}",(hi_x-lo_x).max(hi_y-lo_y));
+   }
+ }
+ #[test]
+ fn actual_native_all_15_pointer_top_fence_rest_wake_and_stop(){
+  const DT:f64=1./30.;let center=(960,540);let moved=(960,460);let mut blended=0u32;
+  for coat in 0..15{
+   let mut c=FrameCache::new();
+   // Follow 14 pointer steps, validating actual raster silhouette on each.
+   let mut m=Motion::default();
+   for i in 0..14{let p=(center.0+i*6,center.1+(i%3)*2);let q=real_step(&mut m,&mut c,coat,p,i as f64*DT,DT,1.,55);verify_geometry(&q,p,1.,coat);blended+=u32::from(q.cat.transient);}
+   // Exercise top fence on two actual geometry scales, not synthetic screenshots.
+   for dpi in [1.,2.]{let mut m=Motion::default();let p=(center.0,4);for i in 0..6{let q=real_step(&mut m,&mut c,coat,p,i as f64*DT,DT,dpi,55);verify_geometry(&q,p,dpi,coat);}}
+   // Stationary then move-to-stop, matching upstream verifySettled windows.
+   let mut m=Motion::default();let frames=if supports(coat){135}else{90};let from=if supports(coat){100}else{50};let mut trace=Vec::new();
+   for i in 0..frames{let q=real_step(&mut m,&mut c,coat,center,i as f64*DT,DT,1.,78);if i%10==0{verify_geometry(&q,center,1.,coat);}trace.push((q.clip,q.cat.x,q.cat.y));blended+=u32::from(q.cat.transient);}
+   settled(&trace[from..],coat);
+   let mut m=Motion::default();let holds=if supports(coat){30}else{20};let mut trace=Vec::new();let mut coat_blended=0;
+   for i in 0..(25+holds){let p=if i<10{center}else{moved};let q=real_step(&mut m,&mut c,coat,p,i as f64*DT,DT,1.,78);if i%5==0{verify_geometry(&q,p,1.,coat);}if i>=25{trace.push((q.clip,q.cat.x,q.cat.y));}coat_blended+=u32::from(q.cat.transient);}
+   settled(&trace[8..],coat);blended+=coat_blended;
+   // Smooth horizontal move then stop at 60 Hz, directly following pinned upstream test.
+   let mut m=Motion::default();let hold=if supports(coat){40}else{21};let mut motion_trace=Vec::new();
+   for i in 0..(60+hold){let p=if i<30{center}else if i<60{(center.0-(i as i32-29)*5,center.1)}else{(center.0-150,center.1)};let q=real_step(&mut m,&mut c,coat,p,i as f64/60.,1./60.,1.,78);verify_geometry(&q,p,1.,coat);
+     motion_trace.push((q.clip,q.cat.x,q.cat.y,m.x,m.y,q.cat.transient));}
+   let idle=if supports(coat){NkIdle}else{Idle};let mut previous=motion_trace[59].1;
+   for row in &motion_trace[60..]{assert!(row.1<=previous+0.08,"display anchor backtracked coat={coat} {previous:.6}->{:.6}",row.1);previous=row.1;}
+   let first_idle=(60..motion_trace.len()).find(|&i|motion_trace[i].0==idle).unwrap_or_else(||panic!("never idle coat={coat}"));
+   for row in &motion_trace[first_idle..]{assert_eq!(row.0,idle,"left idle coat={coat}");assert!((row.1-row.3).hypot(row.2-row.4)<=0.1,"hidden displacement coat={coat}");}
+   let stopped=(62..motion_trace.len()-1).find(|&i|{let a=motion_trace[i-1];let b=motion_trace[i];let c=motion_trace[i+1];(a.1-b.1).hypot(a.2-b.2)<0.15&&(b.1-c.1).hypot(b.2-c.2)<0.15}).unwrap_or_else(||panic!("no stable stop coat={coat}"));
+   assert!(first_idle<=stopped+8,"stride-in-place after stop coat={coat}");
+   let mut transition_count=0;for i in 60..motion_trace.len(){let prev=motion_trace[i-1].0;let now=motion_trace[i].0;if prev!=now&&stable(prev)&&stable(now){transition_count+=1;assert!(motion_trace[i].5,"switch bypassed actual pose mix coat={coat} {prev:?}->{now:?}");assert!(i+1==motion_trace.len()||motion_trace[i+1].5,"pose mix snapped off coat={coat}");}}
+   assert!(transition_count>=if supports(coat){2}else{1},"gait key switches not exercised coat={coat}, {transition_count}");
+   assert!(!motion_trace.last().unwrap().5,"pose mix never returned to cache coat={coat}");
+   // Rest->interrupted recovery at the original native test times.
+   let mut m=Motion::default();let mut saw_rest=false;
+   for i in 0..6{let q=real_step(&mut m,&mut c,coat,center,i as f64*0.1,0.1,1.,55);verify_geometry(&q,center,1.,coat);}
+   for i in 0..=21{let q=real_step(&mut m,&mut c,coat,center,8.1+i as f64*0.1,0.1,1.,55);verify_geometry(&q,center,1.,coat);saw_rest|=m.state.seated||m.state.lying_down||m.state.rest_start>=0.||m.state.sleeping||q.period==0.;}
+   assert!(saw_rest,"rest never reached coat={coat}");let p=(center.0+20,center.1);let mut saw_wake=false;
+   for i in 0..10{let q=real_step(&mut m,&mut c,coat,p,10.3+i as f64*0.1,0.1,1.,55);verify_geometry(&q,p,1.,coat);saw_wake|=m.wake>=0.||m.state.rejoining||m.state.breed_action!=BreedAction::None;}
+   assert!(saw_wake,"wake never reached coat={coat}");println!("native runtime coat={coat} top/follow/move-settle/rest/wake pass, transition raster calls={coat_blended}");
+  }
+  assert!(blended>0);println!("passed native motion contracts for 15 coats; transient pose render samples={blended}");
+ }
+}
