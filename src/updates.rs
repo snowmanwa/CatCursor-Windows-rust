@@ -762,14 +762,14 @@ mod win {
         if english {
             title = wide("CatCursor Rust");
             heading = wide("CatCursor Rust update available");
-            content = wide(&format!("Installed version: {INSTALLED_VERSION}\nLatest stable version: {}\n\nDownload the Windows ZIP from the project's official GitHub release page. Nothing is downloaded or installed automatically.", release.tag()));
+            content = wide(&format!("Installed version: {INSTALLED_VERSION}\nLatest stable version: {}\n\nDownload the standalone Windows EXE or ZIP from the project's official GitHub release page. Nothing is downloaded or installed automatically.", release.tag()));
             open = wide("Open release page");
             later = wide("Remind me later");
             fallback = wide(&format!("Installed version: {INSTALLED_VERSION}\nLatest stable version: {}\n\nYes: open the official GitHub release page.\nNo: remind me later.", release.tag()));
         } else {
             title = wide("猫猫光标 Rust");
             heading = wide("猫猫光标 Rust 有新版本");
-            content = wide(&format!("当前版本：{INSTALLED_VERSION}\n最新正式版：{}\n\n请前往项目的 GitHub 正式发布页下载 Windows 压缩包。程序不会自动下载或安装。", release.tag()));
+            content = wide(&format!("当前版本：{INSTALLED_VERSION}\n最新正式版：{}\n\n请前往本项目的 GitHub 正式发布页下载独立 EXE 或便携 ZIP。程序不会自动下载或安装。", release.tag()));
             open = wide("打开发布页");
             later = wide("稍后提醒");
             fallback = wide(&format!("当前版本：{INSTALLED_VERSION}\n最新正式版：{}\n\n是：打开本项目的 GitHub 发布页。\n否：稍后提醒。", release.tag()));

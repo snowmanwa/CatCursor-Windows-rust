@@ -2,19 +2,29 @@
 
 Windows 原生桌面动物伙伴。基于 [libook/CatCursor-Windows](https://github.com/libook/CatCursor-Windows) 的 MIT 项目，采用 **Rust + Win32 + Direct2D**，实时计算原版动物的骨架、动作、轮廓和毛色，无需 WebView2、Electron、Node.js 或 Python。
 
-> Rust v0.7.0 开发候选，正在将上游基线跟进到 [bd5ee05](https://github.com/libook/CatCursor-Windows/commit/bd5ee05331306d9ee756cff795179d7a9453f1e2)（v1.8.0 后续修复），未完成严格验收，不代表已发布版本。见 [移植和验收计划](docs/v18-upstream-plan.md)。
+> Rust v0.7.0 开发候选，正在将上游基线跟进到 [bd5ee05](https://github.com/libook/CatCursor-Windows/commit/bd5ee05331306d9ee756cff795179d7a9453f1e2)（v1.8.0 后续修复），严格渲染与云端回归通过，实体 Win11 验收待完成，不代表已发布版本。见 [移植和验收计划](docs/v18-upstream-plan.md)。
 
 ## v0.7.0 下载 / Download
 
-本分支尚未发布。待严格验收与维护者确认后提供 Windows x64 独立 EXE 及便携 ZIP。旧版本下载直链不再列在此处。本轮实际 15 款原始 600×600 BGRA/PNG 与新版设置窗口截图待独立 CI 核验后补入，禁止以旧图或预览冒充。
+本分支尚未发布。待严格验收与维护者确认后提供 Windows x64 独立 EXE 及便携 ZIP。旧版本下载直链不再列在此处。本轮实际 15 款原始 600×600 BGRA/PNG 已核验，新版设置窗口实际截图如下。
+
+![15 款实际 Rust Direct2D 渲染（v0.7.0，新增三款）](docs/v07-15-native-pets.png)
+
+实际原生设置窗口（Windows Server 回退材质，非毛玻璃效果图）：
+
+![v0.7 明色设置窗口](docs/v07-settings-light.png)
+
+![v0.7 暗色设置窗口](docs/v07-settings-dark.png)
+
+[15 张单独原尺寸 PNG](docs/v07-native-pets/) · [逐款 SHA](docs/v07-preview-sha256.csv) · [完整 3630 样本验收](docs/v07-exact-qa-report.md)
 
 ## v0.7 · 同步上游 1.8（开发中）
 
 - 上游基线 pin: [bd5ee05](https://github.com/libook/CatCursor-Windows/commit/bd5ee05331306d9ee756cff795179d7a9453f1e2)。Rust 版本号为 0.7.0，不是上游 1.8。
 - 三款新增皮肤（银渐层、三花德文、蓝灰英长）；五猫新休息、推球、紧密跟随及后续放置契约修复。
-- 保持 16 MiB 烘焙内存预算、滚动完整子树重绘及原生 UI。15 张卡片、旧设置兼容、安装目录自启动。Win11 原生 DWM Acrylic 毛玻璃正在独立测试，尚未合入本轮首次全量渲染验收。
+- 保持 16 MiB 烘焙内存预算、滚动完整子树重绘及原生 UI。15 张卡片、旧设置兼容、安装目录自启动。Win11 原生 DWM Desktop Acrylic 已整合；系统关闭透明度、远程桌面、高对比度及不支持的环境稳定回退。Windows Server 下实际界面采用回退材质，实体 Win11 的真实模糊效果待验证。
 - 启动更新提醒仅查询本仓库正式 Release，点击前往 GitHub，不自动下载或替换程序。
-- 新增内容仍待逐样本独立 Windows MSVC/Rust 双门槛验证；参阅 [验收计划](docs/v18-upstream-plan.md)。
+- 独立 Windows MSVC/Rust 已通过 3,630/3,630 命令流、600×600 BGRA 与生产裁剪三重 SHA 对照，28,687 帧烘焙回归及 96 项单测通过。该证据针对整合候选 9c8b44a；毛玻璃独立整合候选 5f16b4d 另通过 336 项实际滚动重绘检查（零差异），实体 Win11 性能与毛玻璃视觉待复验。[验收报告](docs/v07-exact-qa-report.md)。
 
 ## v0.6 · 设置窗口滚动修复
 
