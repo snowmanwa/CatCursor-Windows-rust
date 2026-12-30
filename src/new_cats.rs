@@ -67,7 +67,7 @@ fn ncShadeLegs(E:&RigEngine,g:&mut DrawSink,cr:u32,cg:u32,cb:u32,strength:f64) {
   f.hip=project(legs[i].hip);f.foot=project(legs[i].foot);f.toe=project(legs[i].toe);
   f.dx=f.foot.x-f.hip.x;f.dy=f.foot.y-f.hip.y;f.inv=1./1.0f64.max(f.dx*f.dx+f.dy*f.dy);
   minX=minX.min(f.hip.x).min(f.toe.x).min(f.foot.x);maxX=maxX.max(f.hip.x).max(f.toe.x).max(f.foot.x);
-  minY=minY.min(f.hip.y).min(f.toe.y).min(f.foot.y);maxY=maxY.max(f.hip.y).max(f.toe.y).max(f.foot.y);
+  minY=minY.min(f.hip.y).min(f.foot.y);maxY=maxY.max(f.hip.y).max(f.foot.y);
  }
  let x0=(minX-16.).floor() as i32;let y0=(minY-10.).floor() as i32;
  let w=(maxX+16.).ceil() as i32-x0;let h=(maxY+10.).ceil() as i32-y0;
