@@ -69,6 +69,7 @@ impl Pet{
   }
   if motion_changed{self.motion.configure(s.coat,TightFollow{enabled:s.tight_follow_enabled(),sit:s.tight_sit,prone:s.tight_prone,wake:s.tight_wake,rest:s.tight_rest,dizzy:s.tight_dizzy,board:s.tight_board});}
   self.cache.set_baked(s.baked);
+  if old.size!=s.size&&s.baked{self.cache.defer_cold_bake();}
   self.settings=*s;
   if old.sounds&&!s.sounds{self.stop()}
   Ok(())
@@ -86,6 +87,7 @@ impl Pet{
  pub fn stop(&mut self){self.audio.reset_device();self.motion.stop_happy();}
  pub fn cancel_bake(&mut self){self.cache.cancel();}
  pub fn poll_bake(&mut self)->BakeStatus{self.cache.poll()}
+ pub fn bake_delay_remaining(&self)->Option<std::time::Duration>{self.cache.bake_delay_remaining()}
  pub fn rest_observed(&self)->bool{self.motion.rest_observed()}
  pub fn deep_sleep(&self)->bool{self.motion.deep_sleep()}
  pub fn diagnostic_cache(&self)->(usize,usize){self.cache.diagnostic_cache()}
