@@ -4,16 +4,44 @@ Windows 原生桌面动物伙伴。基于 [libook/CatCursor-Windows](https://git
 
 ## 下载 / Download
 
-- [v0.4.0 Windows x64](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.4.0)
-- [单文件 EXE（Windows x64，无需解压）](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.4.0/CatCursor-Rust-v0.4.0-Windows-x64.exe)
-- [便携 ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.4.0/CatCursor-Rust-v0.4.0-Windows-x64.zip)
+- [v0.5.0 Windows x64](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.5.0)
+- [单文件 EXE（Windows x64，无需解压）](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.5.0/CatCursor-Rust-v0.5.0-Windows-x64.exe)
+- [便携 ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.5.0/CatCursor-Rust-v0.5.0-Windows-x64.zip)
+- [历史 v0.4.0](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.4.0)
 - [历史 v0.3.0](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.3.0)
 
 退出正在运行的其它 CatCursor，直接双击单文件 EXE，或将 ZIP 解压至独立目录后双击 `CatCursorRust.exe`。右键系统托盘图标进入设置或暂停、退出。
 
 ![12种动物实际Windows原生渲染](docs/actual-live-preview.png)
 
-## v0.4 · 跟进原版 1.6（公开预览）
+## v0.5 · 内存与响应优化
+
+- 本地烘焙完成后，释放前台和烘焙工作线程的实时渲染资源；已有有效缓存的热启动直接加载，不重复创建完整 Direct2D 渲染器。
+- 烘焙缓存驻留预算调整为 16 MiB（实时模式原预算不变），降低图像解码复制与重复分配；保留旧缓存格式和原版画面。
+- 对低频资源采用按需初始化或释放，包括音频混音器与 WinHTTP；深度休眠时释放原生绘制表面，唤醒仍使用原 Direct2D 原生路径。
+- 优化原版姿态解算和绘制命令的临时缓冲复用，不更改浮点算法、帧率上限或材质。
+- 1,516 个独立原版样本及 1,698 帧黑猫缓存逐像素对照通过；详细链接见实机报告。
+
+### 实测资源占用对比（2026-12-30）
+
+同一台 Intel i3-12100 / Windows 11 实机，v0.5 测试候选连续采样 21 分钟（126 点）。
+
+| 主进程指标 | v0.4.0 | v0.5 测试候选 | 降幅 |
+|---|---:|---:|---:|
+| 私有内存均值 | 174.6 MiB | **17.25 MiB** | **90.1%** |
+| 私有内存峰值 | 179.5 MiB | **18.7 MiB** | |
+| 工作集均值 | 159.0 MiB | **38.60 MiB** | **75.7%** |
+| 单核 CPU 均值 | 1.917% | **0.394%** | **79.5%** |
+
+上述为用户日常使用/空闲混合的主进程采样；不代表每一模式 CPU 均下降、同配置 C++ 直接比较或全进程总内存。正式 v0.5 基于实测 E 候选，仅更新发行版本标识并重新构建、回归测试。
+
+[完整实机报告](docs/v05-real-pc-performance.md) · [脱敏原始 CSV](docs/v05-real-pc-samples.csv) · [v0.5 更新说明](docs/RELEASE-v0.5.0.md)
+
+### v0.5 已知问题
+
+新版设置窗口滚动时，在部分 Windows 环境可能出现卡片或控件重绘残影、重复、截断和错位。当前版本保留原设置 UI，计划 v0.6 修复；界面逻辑未改，若出现异常可尝试重新打开窗口。根因及具体受影响 DPI 组合待验证。
+
+## v0.4 · 跟进原版 1.6（历史更新）
 
 - **全新 Win11 风格设置**：左侧真实动物预览、实际运行状态、试听与暂停；右侧12种动物卡、指针、尺寸、透明度及偏好。设置分批应用，支持中英文、恢复默认、滚动与 DPI 缩放，窗口无法建立时回退至原生旧设置。
 - **跟随系统主题**：Windows 亮色/暗色自动刷新；深灰蓝暗色背景和橙色强调。DWM 特效视系统支持情况启用，旧系统保留可读的原生回退。
@@ -81,7 +109,7 @@ cd CatCursor-Windows-rust
 
 ## English
 
-Native Rust port of the MIT-licensed CatCursor desktop pet. v0.4 follows upstream Windows 1.6 behavior, restores volume-directed animal sounds, checks the fork's own official releases, and provides a native system-theme-aware settings window. The runner uses actual independent original MSVC/Rust command and pixel comparisons; see the linked QA report for measured coverage and physical-device limitations. A separate [20-minute physical Windows PC resource monitor](docs/v04-real-pc-performance.md) covers 123 samples: 1.92% equivalent single-core CPU utilization, 174.6 MB mean private memory (main process), with no sustained memory growth observed during that window.
+Native Rust port of the MIT-licensed CatCursor desktop pet. v0.5 focuses on baked-cache memory lifecycle and lazy resources; the physical 21-minute test recorded 17.25 MiB mean private memory and 0.394% one-core CPU in the main process, down from 174.6 MiB and 1.917% in the earlier v0.4 run on the same machine. Settings scrolling repaint artifacts are a known issue planned for v0.6. v0.4 follows upstream Windows 1.6 behavior, restores volume-directed animal sounds, checks the fork's own official releases, and provides a native system-theme-aware settings window. The runner uses actual independent original MSVC/Rust command and pixel comparisons; see the linked QA report for measured coverage and physical-device limitations. A separate [20-minute physical Windows PC resource monitor](docs/v04-real-pc-performance.md) covers 123 samples: 1.92% equivalent single-core CPU utilization, 174.6 MB mean private memory (main process), with no sustained memory growth observed during that window.
 
 ## License
 
