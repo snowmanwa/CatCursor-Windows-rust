@@ -61,7 +61,7 @@ fn prune(dir:&Path,keep:&Path){let Ok(entries)=fs::read_dir(dir)else{return};let
 // The worker's catch_unwind keeps the UI state coherent and accepts the next job.
 struct StagingGuard(Option<PathBuf>);
 impl Drop for StagingGuard{fn drop(&mut self){if let Some(path)=self.0.take(){let _=fs::remove_file(path);}}}
-fn bake(s:&Shared,j:Job,dir:&Path,session:&mut Option<render::RenderSession>,history:(f64,i32))->Result<Disk,String>{fs::create_dir_all(dir).map_err(ioerr)?;let path=dir.join(j.target.file());if let Ok(d)=inspect(&path,j.target){return Ok(d)}let ids=frame_ids(j.target.coat);let temp=dir.join(format!("staging-{}-{}.tmp",std::process::id(),j.generation));let result=(||->Result<Disk,String>{let mut staging=StagingGuard(None);let mut f=OpenOptions::new().write(true).create_new(true).open(&temp).map_err(ioerr)?;staging.0=Some(temp.clone());f.write_all(MAGIC).map_err(ioerr)?;write_u32(&mut f,j.target.coat as u32)?;write_u64(&mut f,j.target.scale)?;write_u32(&mut f,ids.len() as u32)?;for (i,id) in ids.into_iter().enumerate(){if !active(s,j){return Err("cancelled".into())}if session.is_none(){*session=Some(render::RenderSession::with_canvas_history(history)?);}let frame=session.as_mut().unwrap().render(id,j.target.value())?;let data=encode(&frame)?;if f.stream_position().map_err(ioerr)?+24+data.len() as u64>MAX_FILE{return Err("baked data exceeds disk limit".into())}for v in [id,frame.x as u32,frame.y as u32,frame.width,frame.height,data.len() as u32]{write_u32(&mut f,v)?}f.write_all(&data).map_err(ioerr)?;{let mut a=lock(s);if active(s,j){a.status.done=(i+1) as i32}}if i%8==7{thread::yield_now()}}f.sync_all().map_err(ioerr)?;drop(f);if !active(s,j){return Err("cancelled".into())}let _=inspect(&temp,j.target)?;if path.exists(){if let Ok(d)=inspect(&path,j.target){return Ok(d)}fs::remove_file(&path).map_err(ioerr)?}fs::rename(&temp,&path).map_err(ioerr)?;let d=inspect(&path,j.target)?;prune(dir,&path);Ok(d)})();result}
+fn bake(s:&Shared,j:Job,dir:&Path,session:&mut Option<render::RenderSession>,history:(f64,i32))->Result<Disk,String>{fs::create_dir_all(dir).map_err(ioerr)?;let path=dir.join(j.target.file());if let Ok(d)=inspect(&path,j.target){return Ok(d)}let ids=frame_ids(j.target.coat);let temp=dir.join(format!("staging-{}-{}.tmp",std::process::id(),j.generation));let result=(||->Result<Disk,String>{let mut staging=StagingGuard(None);let mut f=OpenOptions::new().write(true).create_new(true).open(&temp).map_err(ioerr)?;staging.0=Some(temp.clone());f.write_all(MAGIC).map_err(ioerr)?;write_u32(&mut f,j.target.coat as u32)?;write_u64(&mut f,j.target.scale)?;write_u32(&mut f,ids.len() as u32)?;for (i,id) in ids.into_iter().enumerate(){if !active(s,j){return Err("cancelled".into())}if session.is_none(){*session=Some(render::RenderSession::with_canvas_history(history)?);crate::memory_trace::mark("worker-rig-created");}let frame=session.as_mut().unwrap().render(id,j.target.value())?;if i==0{crate::memory_trace::mark("worker-first-frame-rasterized");}let data=encode(&frame)?;if f.stream_position().map_err(ioerr)?+24+data.len() as u64>MAX_FILE{return Err("baked data exceeds disk limit".into())}for v in [id,frame.x as u32,frame.y as u32,frame.width,frame.height,data.len() as u32]{write_u32(&mut f,v)?}f.write_all(&data).map_err(ioerr)?;{let mut a=lock(s);if active(s,j){a.status.done=(i+1) as i32}}if i%8==7{thread::yield_now()}}f.sync_all().map_err(ioerr)?;drop(f);if !active(s,j){return Err("cancelled".into())}let _=inspect(&temp,j.target)?;if path.exists(){if let Ok(d)=inspect(&path,j.target){return Ok(d)}fs::remove_file(&path).map_err(ioerr)?}fs::rename(&temp,&path).map_err(ioerr)?;let d=inspect(&path,j.target)?;prune(dir,&path);Ok(d)})();result}
 fn worker(s:Arc<Shared>,dir:Option<PathBuf>){
  let mut session:Option<render::RenderSession>=None;
  let mut history=(0.,0);
@@ -71,7 +71,7 @@ fn worker(s:Arc<Shared>,dir:Option<PathBuf>){
   // Finish/cancel: drop all device, rig, command and COM resources on their
   // owning worker thread BEFORE publishing ready. Keep only scalar canvas
   // history; retain this same thread (including Rabbit's intentional TLS).
-  if let Some(r)=session.take(){history=r.canvas_history();drop(r);}
+  if let Some(r)=session.take(){history=r.canvas_history();drop(r);crate::memory_trace::mark("worker-entire-session-dropped");}
   let mut g=lock(&s);if !active(&s,j){continue}
   match d{Ok(d)=>{g.status.state=2;g.status.done=g.status.total;g.ready=Some((j.generation,d))},Err(_)=>{g.status.state=3;g.ready=None}}
  }
@@ -90,7 +90,7 @@ impl FrameCache{
   // raster or PNG decode). Install it before the FIRST UI frame requests data.
   // Missing/invalid packs still use the original background bake + realtime fallback.
   if let Some(d)=dir.as_deref().and_then(|p|inspect(&p.join(t.file()),t).ok()){
-   self.disk=Some(d);self.drop_session();
+   self.disk=Some(d);self.drop_session();crate::memory_trace::mark("warm-disk-synchronous-ready");
    let mut g=lock(&self.shared);g.pending=None;g.ready=None;
    g.status=BakeStatus{state:2,total,done:total,coat:t.coat as i32,scale:t.value()};return
   }
@@ -106,7 +106,7 @@ impl FrameCache{
  fn drop_session(&mut self){if let Some(s)=self.session.take(){self.canvas_history=s.canvas_history();drop(s);}}
  pub fn poll(&mut self)->BakeStatus{
   let (ready,status)={let mut g=lock(&self.shared);(g.ready.take(),g.status)};
-  if let Some((generation,d))=ready{if generation==self.shared.generation.load(Ordering::Acquire){self.disk=Some(d);self.drop_session();}}
+  if let Some((generation,d))=ready{if generation==self.shared.generation.load(Ordering::Acquire){self.disk=Some(d);self.drop_session();crate::memory_trace::mark("disk-ready-front-session-dropped");}}
   status
  }
  /// Read-only diagnostic for native-resource handoff QA: (foreground session, worker thread, disk).
@@ -114,9 +114,10 @@ impl FrameCache{
  /// LRU accounting diagnostic: retained bytes and entries (native memory is separate).
  #[allow(dead_code)] pub fn diagnostic_cache(&self)->(usize,usize){(self.mem.bytes,self.mem.entries.len())}
  pub fn cancel(&mut self){self.shared.generation.fetch_add(1,Ordering::AcqRel);self.target=None;self.disk=None;let mut g=lock(&self.shared);g.pending=None;g.ready=None;g.status=BakeStatus::default();}
+ pub fn qa_stats(&self)->(usize,usize,usize,bool,bool){(self.mem.entries.len(),self.mem.entries.values().map(|e|e.frame.pixels.len()).sum(),self.mem.entries.values().map(|e|e.frame.allocated_bytes()).sum(),self.session.is_some(),self.disk.is_some())}
  pub fn clear(&mut self){self.mem.clear();}
  pub fn release_native(&mut self){if let Some(s)=self.session.as_mut(){s.release_surface();}}
- pub fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{let t=Target::new(0,scale).ok_or("invalid scale")?;let key=(id,t.scale);if self.baked&&self.disk.is_none(){self.poll();}if let Some(f)=self.mem.get(key){return Ok(f)}if self.baked{if self.target.map(|a|a.scale)==Some(t.scale){if let Some(d)=self.disk.as_ref(){match d.load(id){Ok(Some(f))=>{let f=Rc::new(f);self.mem.put(key,f.clone());return Ok(f)},Ok(None)=>{},Err(_)=>{self.disk=None;lock(&self.shared).status.state=3;}}}}}if self.session.is_none(){self.session=Some(render::RenderSession::with_canvas_history(self.canvas_history)?);}let f=Rc::new(self.session.as_mut().unwrap().render(id,t.value())?);self.mem.put(key,f.clone());Ok(f)}
+ pub fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{let t=Target::new(0,scale).ok_or("invalid scale")?;let key=(id,t.scale);if self.baked&&self.disk.is_none(){self.poll();}if let Some(f)=self.mem.get(key){return Ok(f)}if self.baked{if self.target.map(|a|a.scale)==Some(t.scale){if let Some(d)=self.disk.as_ref(){match d.load(id){Ok(Some(f))=>{let f=Rc::new(f);self.mem.put(key,f.clone());return Ok(f)},Ok(None)=>{},Err(_)=>{self.disk=None;lock(&self.shared).status.state=3;}}}}}if self.session.is_none(){self.session=Some(render::RenderSession::with_canvas_history(self.canvas_history)?);crate::memory_trace::mark("front-rig-created");}let f=Rc::new(self.session.as_mut().unwrap().render(id,t.value())?);crate::memory_trace::once("first-front-native-render");self.mem.put(key,f.clone());Ok(f)}
 }
 impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.shared);g.stop=true;self.shared.wake.notify_one();}if let Some(h)=self.worker_handle.take(){let _=h.join();}self.session.take();}}
 #[cfg(test)] mod tests{use super::*;

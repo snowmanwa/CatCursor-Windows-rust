@@ -1,0 +1,72 @@
+name: v0.5 exact small cold-ready-warm on actual native source
+on:
+  push:
+    branches: ['qa/v0.5-baked-trace']
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build baseline and E with identical QA trace protocol
+        shell: pwsh
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs=(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+          $vcvars=Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          $batch=Join-Path $env:RUNNER_TEMP 'catcursor-v05-msvc.cmd'
+          @('@echo off', ('call "'+$vcvars+'" >nul'), 'if errorlevel 1 exit /b 1', 'set') | Set-Content -Encoding ascii $batch
+          $lines=& cmd.exe /d /c $batch
+          if($LASTEXITCODE -ne 0){throw 'MSVC environment initialization failed'}
+          foreach($line in $lines){if($line -match '^([^=]+)=(.*)$'){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')}}
+          $root=$PWD.Path
+          git worktree add --detach "$root/baseline-src" 60b9358c49974648e3ca6b531954727e047927b2
+          if($LASTEXITCODE -ne 0){throw 'baseline trace source'}
+          Copy-Item "$root/qa/v05/baseline-trace-app.rs" "$root/baseline-src/src/app.rs" -Force
+          Copy-Item "$root/qa/v05/baseline-trace-pet.rs" "$root/baseline-src/src/pet.rs" -Force
+          Copy-Item "$root/src/memory_trace.rs" "$root/baseline-src/src/memory_trace.rs" -Force
+          foreach($dir in @("$root/baseline-src",$root)){
+            Push-Location $dir
+            try{
+              cargo build --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust
+              if($LASTEXITCODE -ne 0){throw "build failed $dir"}
+            }finally{Pop-Location}
+          }
+          New-Item -ItemType Directory "$root/trace-probes"|Out-Null
+          Copy-Item "$root/baseline-src/target/x86_64-pc-windows-msvc/release/CatCursorRust.exe" "$root/trace-probes/CatCursor-v04-trace.exe"
+          Copy-Item "$root/target/x86_64-pc-windows-msvc/release/CatCursorRust.exe" "$root/trace-probes/CatCursor-v05-E-trace.exe"
+          Copy-Item "$root/qa/v05/small-bake-lifecycle.ps1" "$root/trace-probes/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v05-actual-app-baked-trace-probes
+          path: trace-probes/
+          retention-days: 14
+      - name: Actual 55px realtime-to-bake, ready, restart warm 90s
+        shell: pwsh
+        run: |
+          & .\qa\v05\small-bake-lifecycle.ps1 -Baseline "$PWD/trace-probes/CatCursor-v04-trace.exe" -Candidate "$PWD/trace-probes/CatCursor-v05-E-trace.exe" -OutDir "$PWD/lifecycle-results" -Size 55 -WarmSeconds 90 -ColdTimeoutSeconds 300 -MonitorPoint '700,500'
+      - name: Report
+        if: always()
+        shell: pwsh
+        run: |
+          if(Test-Path lifecycle-results/report.json){Get-Content lifecycle-results/report.json}
+          if(Test-Path lifecycle-results/comparison.csv){Get-Content lifecycle-results/comparison.csv}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v05-small-bake-actual-lifecycle
+          path: |
+            lifecycle-results/**/summary.json
+            lifecycle-results/**/memory-startup.csv
+            lifecycle-results/**/bake-lifecycle.csv
+            lifecycle-results/**/samples.csv
+            lifecycle-results/report.json
+            lifecycle-results/comparison.csv
+          retention-days: 14
