@@ -48,7 +48,7 @@ impl Rect{fn new(x:i32,y:i32,w:i32,h:i32)->Self{Self{l:x,t:y,r:x+w.max(0),b:y+h.
  fn DefWindowProcW(w:H,m:u32,a:usize,b:isize)->isize;fn DestroyWindow(w:H)->i32;fn IsWindow(w:H)->i32;fn GetWindowLongPtrW(w:H,index:i32)->isize;fn SetWindowLongPtrW(w:H,index:i32,value:isize)->isize;
  fn GetFocus()->H;fn GetComboBoxInfo(w:H,info:*mut ComboInfo)->i32;fn GetClientRect(w:H,r:*mut Rect)->i32;fn GetDpiForWindow(w:H)->u32;fn MoveWindow(w:H,x:i32,y:i32,cx:i32,cy:i32,repaint:i32)->i32;fn SetWindowPos(w:H,after:H,x:i32,y:i32,cx:i32,cy:i32,flags:u32)->i32;
  fn ShowWindow(w:H,cmd:i32)->i32;fn SetForegroundWindow(w:H)->i32;fn EnableWindow(w:H,on:i32)->i32;fn SetWindowTextW(w:H,t:*const u16)->i32;fn SendMessageW(w:H,m:u32,a:usize,b:isize)->isize;fn PostMessageW(w:H,m:u32,a:usize,b:isize)->i32;
- fn InvalidateRect(w:H,r:*const Rect,erase:i32)->i32;fn BeginPaint(w:H,p:*mut PaintStruct)->H;fn EndPaint(w:H,p:*const PaintStruct)->i32;fn FillRect(dc:H,r:*const Rect,b:H)->i32;fn DrawTextW(dc:H,s:*const u16,n:i32,r:*mut Rect,flags:u32)->i32;
+ fn InvalidateRect(w:H,r:*const Rect,erase:i32)->i32;fn UpdateWindow(w:H)->i32;fn BeginPaint(w:H,p:*mut PaintStruct)->H;fn EndPaint(w:H,p:*const PaintStruct)->i32;fn FillRect(dc:H,r:*const Rect,b:H)->i32;fn DrawTextW(dc:H,s:*const u16,n:i32,r:*mut Rect,flags:u32)->i32;
  fn LoadCursorW(i:H,name:*const u16)->H;fn IsDialogMessageW(w:H,m:*mut MSG)->i32;fn SetScrollInfo(w:H,bar:i32,s:*const ScrollInfo,redraw:i32)->i32;fn GetScrollInfo(w:H,bar:i32,s:*mut ScrollInfo)->i32;
  fn SetTimer(w:H,id:usize,ms:u32,cb:H)->usize;fn KillTimer(w:H,id:usize)->i32;fn MonitorFromWindow(w:H,flags:u32)->H;fn GetMonitorInfoW(m:H,i:*mut MonitorInfo)->i32;fn GetSystemMetrics(i:i32)->i32;
 }
@@ -149,7 +149,7 @@ impl State{
   if !lang.is_null()&&GetComboBoxInfo(lang,&mut ci)!=0{control_theme(ci.item,dark,"DarkMode_CFD");control_theme(ci.list,dark,"DarkMode_Explorer");}
   self.repaint();
  }
- unsafe fn move_child(&self,id:i32,r:Rect,panel:bool){let q=if panel{self.panel_rect(r)}else{self.pr(r)};let h=self.child(id);if !h.is_null(){MoveWindow(h,q.l,q.t,q.w(),q.h(),1);}}
+ unsafe fn move_child(&self,id:i32,r:Rect,panel:bool){let q=if panel{self.panel_rect(r)}else{self.pr(r)};let h=self.child(id);if !h.is_null(){MoveWindow(h,q.l,q.t,q.w(),q.h(),1);if panel&&std::env::var_os("CATCURSOR_QA_FORCE_REENTRY").is_some(){InvalidateRect(h,null(),0);UpdateWindow(h);}}}
  unsafe fn layout(&mut self){let mut r=Rect::default();if GetClientRect(self.main,&mut r)==0{return}let w=self.dip(r.w());let h=self.dip(r.h());if w<1||h<1{return}
   self.left=(w*26/100).clamp(170,252).min((w-180).max(80));self.preview=(self.left-38).min((h-230).max(85)).max(70).min(224);
   let vw=(w-self.left-22).max(80);let vh=(h-76).max(60);MoveWindow(self.panel,self.px(self.left+10),self.px(12),self.px(vw),self.px(vh),1);
