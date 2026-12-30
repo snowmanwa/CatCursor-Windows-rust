@@ -3,7 +3,6 @@
 use crate::rig_engine::*;
 use crate::draw_sink::DrawSink;
 use std::sync::LazyLock;
-use std::cell::Cell;
 #[inline] fn mn(a:f64,b:f64)->f64{if b<a{b}else{a}}
 #[inline] fn mx(a:f64,b:f64)->f64{if a<b{b}else{a}}
 #[inline] fn cl(v:f64)->f64{clamp(v,0.0,1.0)}
@@ -142,9 +141,7 @@ pub struct HamsterExactHooks;
 pub static HAMSTER:HamsterExactHooks=HamsterExactHooks;
 pub struct RabbitExactHooks;
 pub static RABBIT:RabbitExactHooks=RabbitExactHooks;
-// Original lastFold is written by skull immediately before consumers' ears hook.
-// Thread-local preserves original call-order behavior, prevents cross-baker races.
-thread_local!{static RABBIT_LAST_FOLD:Cell<f64>=const{Cell::new(0.)};}
+// Upstream v1.8.2 stores the fold in each pose (no thread or render-order history).
 impl AnimalHooks for HamsterExactHooks{
  fn family(&self)->&'static str{"hamster"}
  fn supports(&self)->u32{HK_FACE|HK_EARS|HK_SKULL|HK_PAINT|HK_POSE}
@@ -182,17 +179,16 @@ impl AnimalHooks for RabbitExactHooks{
   let C=M.legFL;let w=M.legFR;let L=iq(8.,34.,mn(C.y,w.y))*iq(28.,38.,mn(C.z,w.z));
   M.chest.y+=7.*L;M.chest.z+=5.*L;M.head.y+=7.*L;M.head.z+=4.*L;
   let P=M.eyes.open;M.eyes.open=if P<0.42{0.1*P}else{lerp(0.042,mx(P,0.6),iq(0.42,0.5,P))};
-  M.rabTip=clamp(M.tail.wave,-1.6,2.2);M.rabNose=M.tail.phase.sin();
+  M.rabTip=clamp(M.tail.wave,-1.6,2.2);M.earL.fold=M.rabTip;M.earR.fold=M.rabTip;M.rabNose=M.tail.phase.sin();
   let EA=clamp((M.chest.y-M.pelvis.y).atan2(mx(4.,(M.chest.x-M.pelvis.x).hypot(M.chest.z-M.pelvis.z))),-0.6,0.5)*(1.-iq(8.,18.,g));
   M.tail.lift=lerp(180.,lerp(-42.-22.*EA,12.,iq(8.,18.,g)),cl(M.tail.ground))*DEG;
   M.tail.curlUp=0.;M.tail.side=0.;M.tail.curlSide=0.;M.tail.wave=0.;M.tail.phase=0.;M.tail.ground=0.;
  }
- fn skull(&self,Q:&Pose,_:&AnimalSpec)->Option<Vec<Vec<HookSkullLump>>>{
-  RABBIT_LAST_FOLD.with(|v|v.set(Q.rabTip));
+ fn skull(&self,_:&Pose,_:&AnimalSpec)->Option<Vec<Vec<HookSkullLump>>>{
   Some(vec![vec![HookSkullLump{x:12.,y:-8.,z:8.,rx:9.,ry:8.5,rz:9.5},HookSkullLump{x:-12.,y:-8.,z:8.,rx:9.,ry:8.5,rz:9.5}]])
  }
  fn ears(&self,side:i32,e:&Ear,hi:bool,_:&AnimalSpec)->Option<Vec<HookEar>>{
-  let fold=RABBIT_LAST_FOLD.with(Cell::get);let mut out=rabbitEarChain(side,e,fold,if hi{12}else{7});out.reverse();Some(out)
+  let mut out=rabbitEarChain(side,e,e.fold,if hi{12}else{7});out.reverse();Some(out)
  }
  fn lumps(&self,sk:&Skeleton,_:&Pose,_:&AnimalSpec)->Option<Vec<Vec<HookLump>>>{
   Some([&sk.legBL,&sk.legBR].into_iter().map(|L|{let p1=L.foot+L.dir*(-1.);let p2=L.foot+L.dir*7.;vec![HookLump{px:p1.x,py:p1.y,pz:p1.z,r:4.4,free:false},HookLump{px:p2.x,py:p2.y,pz:p2.z,r:3.9,free:false}]}).collect())

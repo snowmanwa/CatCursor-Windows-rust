@@ -1,0 +1,54 @@
+name: v0.8 deterministic rig order QA
+on:
+  push:
+    branches: ['qa/v08-determinism']
+permissions:
+  contents: read
+jobs:
+  commands:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        coat: [6,7,8,11]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Actual command SHA in forward, reverse and six dynamically scheduled rig contexts
+        shell: bash
+        run: |
+          cargo build --locked --release --example v08_order_qa
+          mkdir -p order
+          MODE=sample
+          if [ "${{ matrix.coat }}" = "11" ]; then MODE=full; fi
+          target/release/examples/v08_order_qa --commands "${{ matrix.coat }}" 0.39 "$MODE" > order/commands.csv
+          sha256sum order/commands.csv
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v08-order-commands-${{ matrix.coat }}
+          path: order/
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: True Windows BGRA and crop hashes (fresh session; no inherited canvas)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          cargo build --locked --release --target x86_64-pc-windows-msvc --example v08_order_qa
+          if($LASTEXITCODE -ne 0){throw 'native build failed'}
+          New-Item -ItemType Directory order|Out-Null
+          & ./target/x86_64-pc-windows-msvc/release/examples/v08_order_qa.exe --fresh-pixels 11 0.39 sample | Set-Content -Encoding ascii order/rabbit-crop.csv
+          if($LASTEXITCODE -ne 0){throw 'native order QA failed'}
+          Get-FileHash order/rabbit-crop.csv -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v08-order-native-rabbit
+          path: order/
