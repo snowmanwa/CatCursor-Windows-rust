@@ -162,11 +162,40 @@ fn cache_case(){
  for _ in 0..20{c.set_target(coat,a);assert_eq!(c.poll().state,2);assert_eq!(c.diagnostic_bake_pool(),(0,0,0));}
  assert_eq!(fingerprint(&pa),fa);assert_eq!(fingerprint(&pb),fb);
  // Rapid changes during actual cold job: latest completed warm key must win and old staging must disappear.
- let cold=0.58;assert!(!key(0,cold).exists());c.set_target(0,cold);
- let t=Instant::now();loop{let st=c.poll();assert_eq!(st.state,1);if c.diagnostic_bake_pool().1>0&&st.done>0{assert!(st.done<st.total);break}assert!(t.elapsed()<Duration::from_secs(30),"no active cold bake");std::thread::sleep(Duration::from_millis(5));}
+ let cold=0.58;
+ // Trailing 200 ms debounce: send three size targets for one coat. The display
+ // can render a genuine current target frame while no background pool is active.
+ // Test actual elapsed time instead of assuming sleep duration equals wall time.
+ let mut last=Instant::now();
+ for scale in [0.275f64,0.39,cold]{
+  let begin=Instant::now();c.defer_cold_bake();c.set_target(0,scale);last=begin;
+  let st=c.poll();assert_eq!((st.state,st.coat,st.scale.to_bits(),st.done),(1,0,scale.to_bits(),0));
+  assert_eq!(c.diagnostic_bake_pool(),(0,0,0),"cold job launched before delay");
+  let current_id=sprite_id(0,Clip::Idle,0.0,0.0);
+  let frame=c.frame(current_id,scale).unwrap();assert!(!frame.pixels.is_empty(),"no immediate realtime preview frame");
+  assert_eq!(c.diagnostic_bake_pool(),(0,0,0),"display frame triggered premature background bake");
+  std::thread::sleep(Duration::from_millis(60));
+  assert!(begin.elapsed()<Duration::from_millis(190),"runner excessively delayed debounce observation");
+  let st=c.poll();assert_eq!((st.state,st.done),(1,0));assert_eq!(c.diagnostic_bake_pool(),(0,0,0));
+  println!("debounce current_scale={} elapsed={}ms",scale,begin.elapsed().as_millis());
+ }
+ assert!(!key(0,0.275).exists()&&!key(0,0.39).exists()&&!key(0,cold).exists(),"deferred size published");
+ assert!(last.elapsed()<Duration::from_millis(190),"runner excessively delayed final debounce observation");
+ let t=Instant::now();loop{
+  let st=c.poll();assert_eq!(st.state,1);
+  if last.elapsed()<Duration::from_millis(200){assert_eq!(c.diagnostic_bake_pool(),(0,0,0),"worker before trailing deadline");}
+  if c.diagnostic_bake_pool().1>0&&st.done>0{assert!(st.done<st.total);assert!(last.elapsed()>=Duration::from_millis(200));println!("latest cold started after {}ms",last.elapsed().as_millis());break}
+  assert!(t.elapsed()<Duration::from_secs(30),"no active cold bake");std::thread::sleep(Duration::from_millis(5));
+ }
  let abandoned=[(1u8,0.58),(12,0.58),(14,0.58),(11,0.58),(3,0.58),(5,0.58),(6,0.58),(7,0.58)];
  for &(k,z) in &abandoned{c.set_target(k,z);let st=c.poll();assert_eq!((st.coat,st.scale.to_bits()),(k as i32,z.to_bits()));}
- c.set_target(coat,a);wait_ready(&mut c,coat,a);assert_eq!(c.diagnostic_bake_pool().1,0);
+ let hot_start=Instant::now();c.defer_cold_bake();c.set_target(coat,a);
+ assert!(c.diagnostic_resources().2,"completed warm pack not immediately installed while canceled worker drains");
+ let st=c.poll();println!("hot handoff immediate state={} done={}/{} pool={:?} elapsed_ms={:.3}",st.state,st.done,st.total,c.diagnostic_bake_pool(),hot_start.elapsed().as_secs_f64()*1000.);
+ assert_eq!((st.coat,st.scale.to_bits()),(coat as i32,a.to_bits()));
+ assert_eq!(st.done,st.total,"warm pack not available during drain");assert!(matches!(st.state,1|2));
+ c.clear();frame_same(&reference,&c.frame(id,a).unwrap());assert!(!c.diagnostic_resources().0,"hot handoff fell back to live renderer");
+ wait_ready(&mut c,coat,a);assert_eq!(c.diagnostic_bake_pool().1,0);assert_eq!(c.diagnostic_bake_pool().0,0,"hot key unexpectedly spawned new cold job");
  assert!(!key(0,cold).exists(),"abandoned cold job published");
  for &(k,z) in &abandoned{assert!(!key(k,z).exists(),"superseded target published");}
  assert_eq!(fingerprint(&pa),fa);assert_eq!(fingerprint(&pb),fb);
@@ -176,7 +205,7 @@ fn cache_case(){
  c.set_baked(true);assert_eq!(c.poll().state,0,"enable should defer old target");c.set_target(coat,b);wait_ready(&mut c,coat,b);
  assert_eq!(fingerprint(&pa),fa);assert_eq!(fingerprint(&pb),fb);
  drop(c);fs::remove_dir_all(&home).unwrap();
- println!("PASS native FrameCache warm/cold/rapid supersession, unchanged exact key no restart, disable realtime, deferred enable, BGRA/crop equality, no partial packs. Fixture does not run full App/Pet.");
+ println!("PASS native FrameCache warm/cold/200ms trailing/rapid supersession, unchanged exact key no restart, disable realtime, deferred enable, BGRA/crop equality, no partial packs. Fixture does not run full App/Pet.");
 }
 pub fn run(){
  let owner=Owner::new();let mut s=Settings::default();let mut startup=false;
