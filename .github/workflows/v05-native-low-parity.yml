@@ -1,11 +1,11 @@
-name: v0.5 exact native 1516 independent original golden cases
+name: v0.5 native scratch reuse 1516 exact original cases
 on:
   push:
-    branches: ['qa/v0.5-memory-native-low']
+    branches: ['qa/v0.5-memory-native-reuse']
 permissions:
   contents: read
 concurrency:
-  group: v05-native-low-${{ github.ref }}
+  group: v05-native-reuse-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   native-parity:

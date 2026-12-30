@@ -102,10 +102,10 @@ impl App{
      else if !self.mode.benchmark()&&t-self.last_tip>=2.{self.measured_fps=Some(self.frames as f64/(t-self.last_tip));let tip=if self.bake.state==1{self.hint()}else{format!("{:.1} FPS · {:.0}ms",self.frames as f64/(t-self.last_tip),self.worst*1000.)};self.tooltip(&tip);self.frames=0;self.worst=0.;self.last_tip=t;}
     }
    }
-   let now=host::now();let extra:Vec<HANDLE>=self.cursor.guard_handle().into_iter().collect();let wake=if self.inactive()||self.sleeping{
+   let now=host::now();let extra=self.cursor.guard_handle();let wake=if self.inactive()||self.sleeping{
     // Active local bake polling only; truly idle pet uses ordinary one-second waits (no active timer).
-    let timeout=if self.quiet{Some(Duration::from_secs_f64((self.last_quiet_check+QUIET_POLL-now).max(0.001)))}else if self.paused{None}else{let ordinary:f64=if self.bake.state==1{0.25}else{1.};let wait=if self.settings.auto_quiet&&!self.mode.benchmark(){ordinary.min((self.last_quiet_check+QUIET_POLL-now).max(0.001))}else{ordinary};Some(Duration::from_secs_f64(wait))};self.scheduler.wait_idle(timeout,&extra)
-   }else{self.scheduler.wait(Some(Duration::from_secs_f64((self.next-now).max(0.))),&extra)}.map_err(|e|e.to_string())?;
+    let timeout=if self.quiet{Some(Duration::from_secs_f64((self.last_quiet_check+QUIET_POLL-now).max(0.001)))}else if self.paused{None}else{let ordinary:f64=if self.bake.state==1{0.25}else{1.};let wait=if self.settings.auto_quiet&&!self.mode.benchmark(){ordinary.min((self.last_quiet_check+QUIET_POLL-now).max(0.001))}else{ordinary};Some(Duration::from_secs_f64(wait))};self.scheduler.wait_idle(timeout,extra.as_slice())
+   }else{self.scheduler.wait(Some(Duration::from_secs_f64((self.next-now).max(0.))),extra.as_slice())}.map_err(|e|e.to_string())?;
    if matches!(wake,Wake::External(_)){let _=self.cursor.restore();return Err("cursor recovery exited".into())}
   }Ok(())
  }
