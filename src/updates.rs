@@ -415,59 +415,163 @@ mod win {
     const QUERY_LOCATION: u32 = 33;
     const QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 
-    #[link(name="winhttp")]
+    // The updater is optional. Do not map WINHTTP.dll in every main and
+    // recovery process via PE imports. Only a due, enabled fetch opens it.
+    // Resolve an absolute system-directory path and prohibit DLL-search
+    // fallback (including cwd, app directory and PATH).
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+    #[link(name="kernel32")]
     extern "system" {
-        fn WinHttpOpen(agent: *const u16, access: u32, proxy: *const u16, bypass: *const u16, flags: u32) -> H;
-        fn WinHttpSetTimeouts(h: H, resolve: i32, connect: i32, send: i32, receive: i32) -> i32;
-        fn WinHttpConnect(h: H, server: *const u16, port: u16, reserved: u32) -> H;
-        fn WinHttpOpenRequest(h: H, verb: *const u16, path: *const u16, version: *const u16, referrer: *const u16, accept: *const *const u16, flags: u32) -> H;
-        fn WinHttpSetOption(h: H, option: u32, buffer: *const c_void, len: u32) -> i32;
-        fn WinHttpSendRequest(h: H, headers: *const u16, header_len: u32, body: *mut c_void, body_len: u32, total_len: u32, context: usize) -> i32;
-        fn WinHttpReceiveResponse(h: H, reserved: *mut c_void) -> i32;
-        fn WinHttpQueryHeaders(h: H, level: u32, name: *const u16, buffer: *mut c_void, len: *mut u32, index: *mut u32) -> i32;
-        fn WinHttpCloseHandle(h: H) -> i32;
+        fn GetSystemDirectoryW(path: *mut u16, size: u32) -> u32;
+        fn LoadLibraryExW(name: *const u16, file: H, flags: u32) -> H;
+        fn GetProcAddress(module: H, name: *const u8) -> H;
+        fn FreeLibrary(module: H) -> i32;
     }
-    struct Internet(H);
-    impl Internet {
-        fn from(h: H) -> Option<Self> { (!h.is_null()).then(|| Self(h)) }
-        fn option(&self, option: u32, value: u32) -> bool {
-            unsafe { WinHttpSetOption(self.0, option, (&value as *const u32).cast(), 4) != 0 }
+    type Open = unsafe extern "system" fn(*const u16, u32, *const u16, *const u16, u32) -> H;
+    type SetTimeouts = unsafe extern "system" fn(H, i32, i32, i32, i32) -> i32;
+    type Connect = unsafe extern "system" fn(H, *const u16, u16, u32) -> H;
+    type OpenRequest = unsafe extern "system" fn(H, *const u16, *const u16, *const u16, *const u16, *const *const u16, u32) -> H;
+    type SetOption = unsafe extern "system" fn(H, u32, *const c_void, u32) -> i32;
+    type SendRequest = unsafe extern "system" fn(H, *const u16, u32, *mut c_void, u32, u32, usize) -> i32;
+    type ReceiveResponse = unsafe extern "system" fn(H, *mut c_void) -> i32;
+    type QueryHeaders = unsafe extern "system" fn(H, u32, *const u16, *mut c_void, *mut u32, *mut u32) -> i32;
+    type CloseHandle = unsafe extern "system" fn(H) -> i32;
+
+    #[cfg(test)]
+    thread_local! {
+        // Thread-local: independent unit tests may run simultaneously, and
+        // Windows itself may load other copies/references to WinHTTP.
+        static LOAD_ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static SUCCESSFUL_UNLOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn system_winhttp_path() -> Option<Vec<u16>> {
+        let mut dir = [0u16; 1024];
+        let n = unsafe { GetSystemDirectoryW(dir.as_mut_ptr(), dir.len() as u32) } as usize;
+        if n == 0 || n >= dir.len() || dir[..n].contains(&0) { return None; }
+        let mut filename = dir[..n].to_vec();
+        if filename.last() != Some(&(b'\\' as u16)) { filename.push(b'\\' as u16); }
+        filename.extend("winhttp.dll".encode_utf16());
+        filename.push(0);
+        Some(filename)
+    }
+
+    struct Module { handle:H, can_unload:std::cell::Cell<bool> }
+    impl Module {
+        fn new(handle:H)->Self { Self {handle,can_unload:std::cell::Cell::new(true)} }
+    }
+    impl Drop for Module {
+        fn drop(&mut self) {
+            // If an abnormal close failed, retain the module reference rather
+            // than unloading while a native object might still need its code.
+            if self.can_unload.get() && !self.handle.is_null() {
+                let ok = unsafe { FreeLibrary(self.handle) };
+                #[cfg(test)] { if ok != 0 { SUCCESSFUL_UNLOADS.with(|v| v.set(v.get() + 1)); } }
+                #[cfg(not(test))] { let _ = ok; }
+            }
         }
     }
-    impl Drop for Internet {
-        fn drop(&mut self) { unsafe { WinHttpCloseHandle(self.0); } }
+    // Function table and its native module are confined to the fetch thread.
+    // All function pointers are resolved before making any WinHTTP call.
+    struct Api {
+        _module: Module,
+        open: Open,
+        set_timeouts: SetTimeouts,
+        connect: Connect,
+        open_request: OpenRequest,
+        set_option: SetOption,
+        send_request: SendRequest,
+        receive_response: ReceiveResponse,
+        query_headers: QueryHeaders,
+        close_handle: CloseHandle,
+    }
+    impl Api {
+        fn load() -> Option<Self> {
+            let filename = system_winhttp_path()?;
+            #[cfg(test)] LOAD_ATTEMPTS.with(|v| v.set(v.get() + 1));
+            let h = unsafe { LoadLibraryExW(filename.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+            if h.is_null() { return None; }
+            let module = Module::new(h);
+            macro_rules! proc {
+                ($name:literal, $ty:ty) => {{
+                    let p = unsafe { GetProcAddress(module.handle, concat!($name, "\0").as_ptr()) };
+                    if p.is_null() { return None; }
+                    // Win64 and Win32 GetProcAddress return a function pointer
+                    // of pointer size. The target type has its exact WINAPI ABI.
+                    unsafe { std::mem::transmute::<H, $ty>(p) }
+                }};
+            }
+            // Resolve to locals before moving the owning Module into Api.
+            let open = proc!("WinHttpOpen", Open);
+            let set_timeouts = proc!("WinHttpSetTimeouts", SetTimeouts);
+            let connect = proc!("WinHttpConnect", Connect);
+            let open_request = proc!("WinHttpOpenRequest", OpenRequest);
+            let set_option = proc!("WinHttpSetOption", SetOption);
+            let send_request = proc!("WinHttpSendRequest", SendRequest);
+            let receive_response = proc!("WinHttpReceiveResponse", ReceiveResponse);
+            let query_headers = proc!("WinHttpQueryHeaders", QueryHeaders);
+            let close_handle = proc!("WinHttpCloseHandle", CloseHandle);
+            Some(Self { _module: module, open, set_timeouts, connect, open_request,
+                set_option, send_request, receive_response, query_headers, close_handle })
+        }
+    }
+    // Borrowing the Api makes unloading before handle closure impossible,
+    // including every early return. Request, connection, session are locals
+    // created in that order, so dropping them runs in reverse order.
+    struct Internet<'a> { handle: H, api: &'a Api }
+    impl<'a> Internet<'a> {
+        fn from(api: &'a Api, h: H) -> Option<Self> {
+            (!h.is_null()).then(|| Self { handle: h, api })
+        }
+        fn option(&self, option: u32, value: u32) -> bool {
+            unsafe { (self.api.set_option)(self.handle, option, (&value as *const u32).cast(), 4) != 0 }
+        }
+    }
+    impl Drop for Internet<'_> {
+        fn drop(&mut self) {
+            if unsafe { (self.api.close_handle)(self.handle) } == 0 {
+                self.api._module.can_unload.set(false);
+            }
+        }
     }
     fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() }
     pub(super) fn fetch_latest(active: &dyn Fn() -> bool) -> Option<Release> {
         if !active() { return None; }
+        let api = Api::load()?;
+        if !active() { return None; }
+        fetch_with(&api, active)
+    }
+    fn fetch_with(api: &Api, active: &dyn Fn() -> bool) -> Option<Release> {
+        if !active() { return None; }
         let agent = wide("CatCursorRust");
-        let session = Internet::from(unsafe { WinHttpOpen(agent.as_ptr(), ACCESS_AUTOMATIC_PROXY, null(), null(), 0) })?;
-        if unsafe { WinHttpSetTimeouts(session.0, 5000, 5000, 5000, 10000) } == 0 || !active() {
+        let session = Internet::from(api, unsafe { (api.open)(agent.as_ptr(), ACCESS_AUTOMATIC_PROXY, null(), null(), 0) })?;
+        if unsafe { (api.set_timeouts)(session.handle, 5000, 5000, 5000, 10000) } == 0 || !active() {
             return None;
         }
         let server = wide("github.com");
-        let connection = Internet::from(unsafe { WinHttpConnect(session.0, server.as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0) })?;
+        let connection = Internet::from(api, unsafe { (api.connect)(session.handle, server.as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0) })?;
+        if !active() { return None; }
         let verb = wide("GET");
         let path = wide(RELEASE_LATEST);
-        let request = Internet::from(unsafe {
-            WinHttpOpenRequest(connection.0, verb.as_ptr(), path.as_ptr(), null(), null(), null(), FLAG_SECURE)
+        let request = Internet::from(api, unsafe {
+            (api.open_request)(connection.handle, verb.as_ptr(), path.as_ptr(), null(), null(), null(), FLAG_SECURE)
         })?;
-        // Fail closed if policy cannot be set. Do not permit redirect,
-        // HTTP downgrade, authentication, cookies, or certificate bypass.
+        // Fail closed: no redirect following, HTTP downgrade, authentication,
+        // cookies, or certificate validation bypass.
         if !request.option(OPTION_REDIRECT_POLICY, REDIRECT_POLICY_NEVER)
             || !request.option(OPTION_DISABLE_FEATURE, DISABLE_COOKIES | DISABLE_REDIRECTS | DISABLE_AUTHENTICATION)
             || !active()
         { return None; }
         let header = wide("Accept: text/html\r\n");
-        if unsafe { WinHttpSendRequest(request.0, header.as_ptr(), (header.len()-1) as u32, null_mut(), 0, 0, 0) } == 0
+        if unsafe { (api.send_request)(request.handle, header.as_ptr(), (header.len()-1) as u32, null_mut(), 0, 0, 0) } == 0
             || !active()
-            || unsafe { WinHttpReceiveResponse(request.0, null_mut()) } == 0
+            || unsafe { (api.receive_response)(request.handle, null_mut()) } == 0
             || !active()
         { return None; }
         let mut status = 0u32;
         let mut length = 4u32;
         if unsafe {
-            WinHttpQueryHeaders(request.0, QUERY_STATUS_CODE | QUERY_FLAG_NUMBER, null(),
+            (api.query_headers)(request.handle, QUERY_STATUS_CODE | QUERY_FLAG_NUMBER, null(),
                 (&mut status as *mut u32).cast(), &mut length, null_mut())
         } == 0 || length != 4 || !matches!(status,301|302|303|307|308) {
             return None;
@@ -475,14 +579,172 @@ mod win {
         let mut buffer = [0u16;1024];
         let mut bytes = (buffer.len()*2) as u32;
         if unsafe {
-            WinHttpQueryHeaders(request.0, QUERY_LOCATION, null(), buffer.as_mut_ptr().cast(), &mut bytes, null_mut())
+            (api.query_headers)(request.handle, QUERY_LOCATION, null(), buffer.as_mut_ptr().cast(), &mut bytes, null_mut())
         } == 0 || bytes % 2 != 0 || bytes as usize > buffer.len()*2 {
             return None;
         }
-        let end = buffer.iter().position(|&c|c==0).unwrap_or(buffer.len());
-        let location = String::from_utf16(&buffer[..end]).ok()?;
-        // No response body is read. A successful request yields only safe tag metadata.
+        // WinHTTP documents bytes excluding the UTF-16 NUL terminator. Accept
+        // one trailing NUL if supplied, but never ignore an embedded NUL/suffix.
+        let units = &buffer[..bytes as usize/2];
+        let units = units.strip_suffix(&[0u16]).unwrap_or(units);
+        if units.is_empty() || units.contains(&0) || !active() { return None; }
+        let location = String::from_utf16(units).ok()?;
+        // No response body is read. The parser still allows only our exact
+        // numeric stable tag, and rebuilds the final safe URL itself.
         release_from_redirect(status, &location)
+    }
+
+    #[cfg(test)]
+    mod dynamic_tests {
+        use super::*;
+        use std::cell::RefCell;
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum Call {
+            Open(String,u32,bool,u32),
+            Timeouts(usize,[i32;4]),
+            Connect(usize,String,u16,u32),
+            Request(usize,String,String,bool,u32),
+            Option(usize,u32,u32),
+            Send(usize,String,u32,bool,u32,u32,usize),
+            Receive(usize,bool),
+            Query(usize,u32),
+            Close(usize),
+        }
+        struct Trace {
+            calls: Vec<Call>, status:u32, location:Vec<u16>,
+            bad_option:Option<u32>, bad_close:Option<usize>, cancel_on_receive:bool, active:bool,
+        }
+        impl Default for Trace {
+            fn default()->Self{Self{calls:Vec::new(),status:302,
+                location:format!("{TAG_URL}v99999.1.0").encode_utf16().collect(),
+                bad_option:None,bad_close:None,cancel_on_receive:false,active:true}}
+        }
+        thread_local! { static TRACE: RefCell<Trace> = RefCell::new(Trace::default()); }
+        fn reset(){TRACE.with(|t|*t.borrow_mut()=Trace::default());}
+        fn calls()->Vec<Call>{TRACE.with(|t|std::mem::take(&mut t.borrow_mut().calls))}
+        fn active()->bool{TRACE.with(|t|t.borrow().active)}
+        unsafe fn read_wide(p:*const u16)->String{
+            if p.is_null(){return String::new()}
+            let mut n=0;while n<4096 && *p.add(n)!=0{n+=1;}
+            String::from_utf16_lossy(std::slice::from_raw_parts(p,n))
+        }
+        unsafe extern "system" fn m_open(agent:*const u16,access:u32,proxy:*const u16,bypass:*const u16,flags:u32)->H{
+            TRACE.with(|t|t.borrow_mut().calls.push(Call::Open(read_wide(agent),access,proxy.is_null()&&bypass.is_null(),flags)));1usize as H
+        }
+        unsafe extern "system" fn m_timeouts(h:H,r:i32,c:i32,s:i32,v:i32)->i32{
+            TRACE.with(|t|t.borrow_mut().calls.push(Call::Timeouts(h as usize,[r,c,s,v])));1
+        }
+        unsafe extern "system" fn m_connect(h:H,server:*const u16,port:u16,reserved:u32)->H{
+            TRACE.with(|t|t.borrow_mut().calls.push(Call::Connect(h as usize,read_wide(server),port,reserved)));2usize as H
+        }
+        unsafe extern "system" fn m_request(h:H,verb:*const u16,path:*const u16,version:*const u16,referrer:*const u16,accept:*const *const u16,flags:u32)->H{
+            TRACE.with(|t|t.borrow_mut().calls.push(Call::Request(h as usize,read_wide(verb),read_wide(path),version.is_null()&&referrer.is_null()&&accept.is_null(),flags)));3usize as H
+        }
+        unsafe extern "system" fn m_option(h:H,option:u32,p:*const c_void,len:u32)->i32{
+            if p.is_null()||len!=4{return 0}
+            TRACE.with(|t|{let mut t=t.borrow_mut();t.calls.push(Call::Option(h as usize,option,p.cast::<u32>().read_unaligned()));if t.bad_option==Some(option){0}else{1}})
+        }
+        unsafe extern "system" fn m_send(h:H,header:*const u16,len:u32,body:*mut c_void,body_len:u32,total:u32,ctx:usize)->i32{
+            TRACE.with(|t|t.borrow_mut().calls.push(Call::Send(h as usize,read_wide(header),len,body.is_null(),body_len,total,ctx)));1
+        }
+        unsafe extern "system" fn m_receive(h:H,reserved:*mut c_void)->i32{
+            TRACE.with(|t|{let mut t=t.borrow_mut();t.calls.push(Call::Receive(h as usize,reserved.is_null()));if t.cancel_on_receive{t.active=false;}});1
+        }
+        unsafe extern "system" fn m_query(h:H,level:u32,_name:*const u16,buf:*mut c_void,len:*mut u32,_index:*mut u32)->i32{
+            if buf.is_null()||len.is_null(){return 0}
+            TRACE.with(|t|{let mut t=t.borrow_mut();t.calls.push(Call::Query(h as usize,level));
+                match level{
+                    n if n == (QUERY_STATUS_CODE|QUERY_FLAG_NUMBER)=>{
+                        if *len<4{return 0}buf.cast::<u32>().write_unaligned(t.status);*len=4;1
+                    },
+                    QUERY_LOCATION=>{
+                        let bytes=t.location.len()*2;
+                        if bytes+2>*len as usize{return 0}
+                        std::ptr::copy_nonoverlapping(t.location.as_ptr(),buf.cast::<u16>(),t.location.len());
+                        *buf.cast::<u16>().add(t.location.len())=0;*len=bytes as u32;1
+                    },
+                    _=>0,
+                }
+            })
+        }
+        unsafe extern "system" fn m_close(h:H)->i32{
+            TRACE.with(|t|{let mut t=t.borrow_mut();t.calls.push(Call::Close(h as usize));if t.bad_close==Some(h as usize){0}else{1}})
+        }
+        fn mock()->Api{Api{_module:Module::new(null_mut()),open:m_open,set_timeouts:m_timeouts,connect:m_connect,
+            open_request:m_request,set_option:m_option,send_request:m_send,receive_response:m_receive,
+            query_headers:m_query,close_handle:m_close}}
+        fn closed(c:&[Call]){assert!(c.ends_with(&[Call::Close(3),Call::Close(2),Call::Close(1)]));}
+
+        #[test]
+        fn inactive_does_not_map_winhttp(){
+            let before=LOAD_ATTEMPTS.with(std::cell::Cell::get);
+            assert!(fetch_latest(&||false).is_none());
+            assert_eq!(LOAD_ATTEMPTS.with(std::cell::Cell::get),before);
+        }
+        #[test]
+        fn actual_system_exports_resolve_and_unload_without_network(){
+            let p=system_winhttp_path().expect("system directory");
+            assert!(String::from_utf16_lossy(&p[..p.len()-1]).to_ascii_lowercase().ends_with("\\winhttp.dll"));
+            let before=LOAD_ATTEMPTS.with(std::cell::Cell::get);
+            let before_free=SUCCESSFUL_UNLOADS.with(std::cell::Cell::get);
+            let a=Api::load().expect("all nine required WinHTTP exports");
+            assert!(!a._module.handle.is_null());
+            // Deliberately do NOT invoke WinHttpOpen/Connect/SendRequest.
+            drop(a);
+            assert_eq!(LOAD_ATTEMPTS.with(std::cell::Cell::get),before+1);
+            assert_eq!(SUCCESSFUL_UNLOADS.with(std::cell::Cell::get),before_free+1);
+        }
+        #[test]
+        fn actual_transport_function_uses_fixed_secure_endpoint_and_reverse_raii(){
+            reset();let api=mock();
+            assert_eq!(fetch_with(&api,&active).unwrap().tag(),"v99999.1.0");
+            let c=calls();closed(&c);
+            assert_eq!(c,vec![
+                Call::Open("CatCursorRust".into(),4,true,0),
+                Call::Timeouts(1,[5000,5000,5000,10000]),
+                Call::Connect(1,"github.com".into(),443,0),
+                Call::Request(2,"GET".into(),RELEASE_LATEST.into(),true,FLAG_SECURE),
+                Call::Option(3,OPTION_REDIRECT_POLICY,REDIRECT_POLICY_NEVER),
+                Call::Option(3,OPTION_DISABLE_FEATURE,DISABLE_COOKIES|DISABLE_REDIRECTS|DISABLE_AUTHENTICATION),
+                Call::Send(3,"Accept: text/html\r\n".into(),19,true,0,0,0),
+                Call::Receive(3,true),
+                Call::Query(3,QUERY_STATUS_CODE|QUERY_FLAG_NUMBER),
+                Call::Query(3,QUERY_LOCATION),
+                Call::Close(3),Call::Close(2),Call::Close(1),
+            ]);
+        }
+        #[test]
+        fn close_failure_keeps_module_reference_alive(){
+            reset();TRACE.with(|t|t.borrow_mut().bad_close=Some(3));
+            let api=mock();let _=fetch_with(&api,&active);closed(&calls());
+            assert!(!api._module.can_unload.get());
+        }
+        #[test]
+        fn unsafe_policy_cancel_or_redirect_close_without_notification(){
+            let api=mock();
+            for opt in [OPTION_REDIRECT_POLICY,OPTION_DISABLE_FEATURE]{
+                reset();TRACE.with(|t|t.borrow_mut().bad_option=Some(opt));
+                assert!(fetch_with(&api,&active).is_none());
+                let c=calls();closed(&c);assert!(!c.iter().any(|v|matches!(v,Call::Send(..))));
+            }
+            reset();TRACE.with(|t|t.borrow_mut().cancel_on_receive=true);
+            assert!(fetch_with(&api,&active).is_none());
+            let c=calls();closed(&c);assert!(!c.iter().any(|v|matches!(v,Call::Query(..))));
+            for location in [
+                "http://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v99999.1.0",
+                "https://github.com.example/snowmanwa/CatCursor-Windows-rust/releases/tag/v99999.1.0",
+                "https://github.com/libook/CatCursor-Windows/releases/tag/v99999.1.0",
+                "https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v99999.1.0-beta",
+                "https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v99999.1.0\0extra",
+            ]{
+                reset();TRACE.with(|t|t.borrow_mut().location=location.encode_utf16().collect());
+                assert!(fetch_with(&api,&active).is_none(),"{location:?}");
+                closed(&calls());
+            }
+            reset();TRACE.with(|t|t.borrow_mut().status=200);
+            assert!(fetch_with(&api,&active).is_none());closed(&calls());
+        }
     }
 
     #[link(name="user32")]

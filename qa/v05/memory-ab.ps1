@@ -135,7 +135,7 @@ try{
   Measure-Run $pair[0] $pair[1] 'active60' '--benchmark' 13 $false
   Measure-Run $pair[0] $pair[1] 'idle' '--benchmark-idle' 23 $false
   Measure-Run $pair[0] $pair[1] 'baked-cold' '--benchmark-baked' 13 $false
-  Measure-Run $pair[0] $pair[1] 'normal' '' 40 $true
+  Measure-Run $pair[0] $pair[1] 'normal' '' 60 $true
   if($WarmBake){
    $warmAppdata=Join-Path $out "$($pair[0])-warm-appdata"
    Warm-Prepare $pair[0] $pair[1] $warmAppdata

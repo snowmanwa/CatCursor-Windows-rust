@@ -1,7 +1,7 @@
-name: v0.5 memory candidate A-B
+name: v0.5 native exact low-memory candidate A-B
 on:
   push:
-    branches: ['qa/v0.5-memory']
+    branches: ['qa/v0.5-memory-native-low']
 permissions:
   contents: read
 jobs:
@@ -49,6 +49,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: v05-memory-candidate-exe
+          name: v05-native-low-candidate-exe
           path: target/x86_64-pc-windows-msvc/release/CatCursorRust.exe
           retention-days: 14

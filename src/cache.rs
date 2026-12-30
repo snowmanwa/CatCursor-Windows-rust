@@ -7,9 +7,8 @@ const MAX_IMAGE:u32=1024;
 const MAX_ENCODED:usize=5*1024*1024;
 const MAX_FILE:u64=128*1024*1024;
 const MAX_DISK:u64=160*1024*1024;
-// Account for pixels AND collision outlines, not only raw pixel lengths.
-const MAX_MEM:usize=2*1024*1024;
-const MAX_ENTRIES:usize=72;
+const MAX_MEM:usize=32*1024*1024;
+const MAX_ENTRIES:usize=512;
 #[derive(Clone,Copy,Debug,Default)] pub struct BakeStatus {pub state:i32,pub total:i32,pub done:i32,pub coat:i32,pub scale:f64}
 #[derive(Clone,Copy,Debug,Hash,PartialEq,Eq)] struct Target{coat:u8,scale:u64}
 impl Target{fn new(coat:u8,scale:f64)->Option<Self>{if coat>11||!scale.is_finite()||scale<=0.||scale>20.{return None}Some(Self{coat,scale:scale.to_bits()})}fn value(self)->f64{f64::from_bits(self.scale)}fn file(self)->String{format!("cat-{}-{:016x}.ccrp",self.coat,self.scale)}}
@@ -18,7 +17,7 @@ fn frame_ids(coat:u8)->Vec<u32>{let counts=[96,384,320,18,18,40,36,26,120,120,14
 struct Disk{path:PathBuf,records:HashMap<u32,Record>}
 struct Entry{frame:Rc<Frame>,used:u64,bytes:usize}
 struct Memory{entries:HashMap<(u32,u64),Entry>,bytes:usize,clock:u64}
-impl Memory{fn new()->Self{Self{entries:HashMap::new(),bytes:0,clock:0}}fn clear(&mut self){self.entries=HashMap::new();self.bytes=0;self.clock=0;}fn get(&mut self,key:(u32,u64))->Option<Rc<Frame>>{self.clock=self.clock.wrapping_add(1);let e=self.entries.get_mut(&key)?;e.used=self.clock;Some(e.frame.clone())}fn put(&mut self,key:(u32,u64),frame:Rc<Frame>){let n=frame.allocated_bytes().saturating_add(std::mem::size_of::<Entry>()).saturating_add(std::mem::size_of::<(u32,u64)>());if n>MAX_MEM{return}if let Some(old)=self.entries.remove(&key){self.bytes-=old.bytes}while self.bytes+n>MAX_MEM||self.entries.len()>=MAX_ENTRIES{let Some(k)=self.entries.iter().min_by_key(|(_,v)|v.used).map(|(k,_)|*k)else{break};if let Some(old)=self.entries.remove(&k){self.bytes-=old.bytes}}self.clock=self.clock.wrapping_add(1);self.bytes+=n;self.entries.insert(key,Entry{frame,used:self.clock,bytes:n});}}
+impl Memory{fn new()->Self{Self{entries:HashMap::new(),bytes:0,clock:0}}fn clear(&mut self){self.entries=HashMap::new();self.bytes=0;self.clock=0;}fn get(&mut self,key:(u32,u64))->Option<Rc<Frame>>{self.clock=self.clock.wrapping_add(1);let e=self.entries.get_mut(&key)?;e.used=self.clock;Some(e.frame.clone())}fn put(&mut self,key:(u32,u64),frame:Rc<Frame>){let n=frame.pixels.len();if n>MAX_MEM{return}if let Some(old)=self.entries.remove(&key){self.bytes-=old.bytes}while self.bytes+n>MAX_MEM||self.entries.len()>=MAX_ENTRIES{let Some(k)=self.entries.iter().min_by_key(|(_,v)|v.used).map(|(k,_)|*k)else{break};if let Some(old)=self.entries.remove(&k){self.bytes-=old.bytes}}self.clock=self.clock.wrapping_add(1);self.bytes+=n;self.entries.insert(key,Entry{frame,used:self.clock,bytes:n});}}
 #[derive(Clone,Copy)] struct Job{generation:u64,target:Target}
 struct Signal{pending:Option<Job>,stop:bool,status:BakeStatus,ready:Option<(u64,Disk)>}
 struct Shared{generation:AtomicU64,signal:Mutex<Signal>,wake:Condvar}
@@ -52,7 +51,8 @@ impl FrameCache{
  pub fn set_target(&mut self,coat:u8,scale:f64){let Some(t)=Target::new(coat,scale)else{return};if self.target==Some(t){return}self.cancel();self.target=Some(t);self.start(t);}
  pub fn poll(&mut self)->BakeStatus{let mut g=lock(&self.shared);if let Some((generation,d))=g.ready.take(){if generation==self.shared.generation.load(Ordering::Acquire){self.disk=Some(d);if let Some(s)=self.session.as_mut(){s.release_surface();}}}g.status}
  pub fn cancel(&mut self){self.shared.generation.fetch_add(1,Ordering::AcqRel);self.target=None;self.disk=None;let mut g=lock(&self.shared);g.pending=None;g.ready=None;g.status=BakeStatus::default();}
- pub fn clear(&mut self){self.mem.clear();if let Some(s)=self.session.as_mut(){s.release_surface();}}
+ pub fn clear(&mut self){self.mem.clear();}
+ pub fn release_native(&mut self){if let Some(s)=self.session.as_mut(){s.release_surface();}}
  pub fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{let t=Target::new(0,scale).ok_or("invalid scale")?;let key=(id,t.scale);if let Some(f)=self.mem.get(key){return Ok(f)}if self.baked{self.poll();if self.target.map(|a|a.scale)==Some(t.scale){if let Some(d)=self.disk.as_ref(){match d.load(id){Ok(Some(f))=>{let f=Rc::new(f);self.mem.put(key,f.clone());return Ok(f)},Ok(None)=>{},Err(_)=>{self.disk=None;lock(&self.shared).status.state=3;}}}}}if self.session.is_none(){self.session=Some(render::RenderSession::new()?);}let f=Rc::new(self.session.as_mut().unwrap().render(id,t.value())?);self.mem.put(key,f.clone());Ok(f)}
 }
 impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.shared);g.stop=true;self.shared.wake.notify_one();}if let Some(h)=self.worker_handle.take(){let _=h.join();}self.session.take();}}
@@ -62,7 +62,6 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
  #[test]fn png_roundtrip(){let f=Frame::from_pixels(2,1,-2,3,vec![20,40,60,255,0,0,0,0]).unwrap();let raw=encode(&f).unwrap();let r=Record{x:f.x,y:f.y,w:f.width,h:f.height,off:0,len:raw.len() as u32};let q=decode(&raw,r).unwrap();assert_eq!((q.width,q.height,q.x,q.y,q.pixels),(2,1,-2,3,f.pixels));assert!(decode(&raw[..24],r).is_err());}
  #[cfg(windows)] #[test]fn rendered_alpha_png_exact(){let mut alpha_pixels=0usize;for coat in 0..12u8{for clip in [render::Clip::Idle,render::Clip::Walk,render::Clip::Purr360,render::Clip::Ball]{for scale in [0.39,0.78]{let id=render::sprite_id(coat,clip,0.7,0.3);let f=render::render(id,scale).unwrap();alpha_pixels+=f.pixels.chunks_exact(4).filter(|p|p[3]>0&&p[3]<255).count();let raw=encode(&f).unwrap();let r=Record{x:f.x,y:f.y,w:f.width,h:f.height,off:0,len:raw.len() as u32};let q=decode(&raw,r).unwrap();assert_eq!((q.width,q.height,q.x,q.y),(f.width,f.height,f.x,f.y));assert_eq!(q.pixels,f.pixels,"coat {coat}, clip {clip:?}, scale {scale}, id {id}");}}}assert!(alpha_pixels>0);}
  #[test]fn staging_cleanup_on_unwind(){let p=std::env::temp_dir().join(format!("catcursor-pure-test-cleanup-{}-{:?}.tmp",std::process::id(),std::thread::current().id()));let r=std::panic::catch_unwind(||{let mut guard=StagingGuard(None);let _f=OpenOptions::new().write(true).create_new(true).open(&p).unwrap();guard.0=Some(p.clone());panic!("test failure");});assert!(r.is_err());assert!(!p.exists());}
- #[test]fn lru_is_bounded(){let mut m=Memory::new();for i in 0..600{let f=Rc::new(Frame::from_pixels(1,1,0,0,vec![0;4]).unwrap());m.put((i,10000),f);}assert_eq!(m.entries.len(),MAX_ENTRIES);assert!(m.bytes<=MAX_MEM);assert!(m.bytes>MAX_ENTRIES*4);assert!(m.get((0,10000)).is_none());assert!(m.get((599,10000)).is_some());m.clear();assert_eq!(m.bytes,0);}
- #[test]fn lru_accounts_for_pixels_and_edges(){let mut m=Memory::new();for i in 0..100{let mut pixels=vec![0u8;128*128*4];for (n,p) in pixels.chunks_exact_mut(4).enumerate(){if (n%128+n/128)%2==0{p.copy_from_slice(&[1,1,1,255]);}}let f=Rc::new(Frame::from_pixels(128,128,0,0,pixels).unwrap());assert!(f.allocated_bytes()>f.pixels.len());m.put((i,0),f);assert!(m.bytes<=MAX_MEM);}assert!(m.entries.len()<MAX_ENTRIES);assert!(m.get((0,0)).is_none());assert!(m.get((99,0)).is_some());m.clear();assert_eq!(m.bytes,0);assert_eq!(m.entries.capacity(),0);}
+ #[test]fn lru_is_bounded(){let mut m=Memory::new();for i in 0..600{let f=Rc::new(Frame::from_pixels(1,1,0,0,vec![0;4]).unwrap());m.put((i,10000),f);}assert_eq!(m.entries.len(),MAX_ENTRIES);assert_eq!(m.bytes,MAX_ENTRIES*4);assert!(m.get((0,10000)).is_none());assert!(m.get((599,10000)).is_some());m.clear();assert_eq!(m.bytes,0);}
  #[test]fn disabling_cancels_without_disk(){let mut c=FrameCache::new();c.set_target(3,1.0);assert_eq!(c.poll().state,0);assert!(!c.worker_started);c.cancel();assert_eq!(c.poll().state,0);}
 }
