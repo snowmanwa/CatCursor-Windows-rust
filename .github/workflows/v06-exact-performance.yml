@@ -1,0 +1,74 @@
+name: v0.6 exact binary performance and settings memory proof
+on:
+  push:
+    branches: ['qa/v0.6-scroll-perf-proof']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  active-fps:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Five alternating exact EXE active and baked-warm trials
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=$PWD.Path;New-Item -ItemType Directory baseline-bin,candidate-bin|Out-Null
+          gh release download v0.5.0 --repo "$env:GITHUB_REPOSITORY" --pattern CatCursor-Rust-v0.5.0-Windows-x64.exe --dir "$root/baseline-bin"
+          if($LASTEXITCODE -ne 0){throw 'baseline download failed'}
+          gh run download 52674176984 --repo "$env:GITHUB_REPOSITORY" --name v06-scroll-candidate --dir "$root/candidate-bin"
+          if($LASTEXITCODE -ne 0){throw 'candidate download failed'}
+          $baseline="$root/baseline-bin/CatCursor-Rust-v0.5.0-Windows-x64.exe"
+          $candidate="$root/candidate-bin/CatCursorRust.exe"
+          if((Get-FileHash $baseline -Algorithm SHA256).Hash.ToLower() -ne '52c5a356bc5624cbc8172a3225c5e12f8ce7747702667096b5cfe4df6f9789dc'){throw 'baseline SHA mismatch'}
+          if((Get-FileHash $candidate -Algorithm SHA256).Hash.ToLower() -ne '2161c31f981f35647a1ac4b4487f2f61b1ec892af6b9174493b663bab031d574'){throw 'candidate SHA mismatch'}
+          & .\qa\v06\memory-ab-repeat.ps1 -Baseline $baseline -Candidate $candidate -OutDir "$root/exact-active"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v06-exact-active-fps
+          path: |
+            exact-active/**/*.csv
+            exact-active/**/*.json
+            exact-active/**/benchmark.txt
+          retention-days: 14
+  settings-window:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Open genuine production native tray settings, sample before/during/after
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=$PWD.Path;New-Item -ItemType Directory baseline-bin,candidate-bin|Out-Null
+          gh release download v0.5.0 --repo "$env:GITHUB_REPOSITORY" --pattern CatCursor-Rust-v0.5.0-Windows-x64.exe --dir "$root/baseline-bin"
+          if($LASTEXITCODE -ne 0){throw 'baseline download failed'}
+          gh run download 52674176984 --repo "$env:GITHUB_REPOSITORY" --name v06-scroll-candidate --dir "$root/candidate-bin"
+          if($LASTEXITCODE -ne 0){throw 'candidate download failed'}
+          $baseline="$root/baseline-bin/CatCursor-Rust-v0.5.0-Windows-x64.exe"
+          $candidate="$root/candidate-bin/CatCursorRust.exe"
+          if((Get-FileHash $baseline -Algorithm SHA256).Hash.ToLower() -ne '52c5a356bc5624cbc8172a3225c5e12f8ce7747702667096b5cfe4df6f9789dc'){throw 'baseline SHA mismatch'}
+          if((Get-FileHash $candidate -Algorithm SHA256).Hash.ToLower() -ne '2161c31f981f35647a1ac4b4487f2f61b1ec892af6b9174493b663bab031d574'){throw 'candidate SHA mismatch'}
+          & .\qa\v06\settings-memory.ps1 -Exe $baseline -OutDir "$root/settings-baseline" -Cycles 3 -AutoOpen -EnvironmentLabel 'Windows Server 2025 GitHub runner VM'
+          & .\qa\v06\settings-memory.ps1 -Exe $candidate -OutDir "$root/settings-candidate" -Cycles 3 -AutoOpen -EnvironmentLabel 'Windows Server 2025 GitHub runner VM'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v06-exact-settings-window-memory
+          path: |
+            settings-baseline/*.csv
+            settings-baseline/*.json
+            settings-candidate/*.csv
+            settings-candidate/*.json
+          retention-days: 14

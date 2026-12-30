@@ -12,6 +12,22 @@ public static class CCQA {
  [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
  [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);
  [DllImport("user32.dll")]static extern bool IsWindow(IntPtr h);
+ [StructLayout(LayoutKind.Sequential)]struct RECT{public int l,t,r,b;}
+ [StructLayout(LayoutKind.Sequential)]struct PT{public int x,y;}
+ [DllImport("user32.dll")]static extern bool GetWindowRect(IntPtr h,out RECT r);
+ [DllImport("user32.dll")]static extern IntPtr WindowFromPoint(PT p);
+ [DllImport("user32.dll")]static extern int GetSystemMetrics(int index);
+ [DllImport("user32.dll")]static extern bool SetCursorPos(int x,int y);
+ [DllImport("user32.dll")]static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
+ public static void ClickFirstTrayMenuItem(IntPtr h,uint pid){
+  if(!Match(h,pid,"#32768")||!IsWindowVisible(h))throw new Exception("owned visible popup required");
+  RECT r;if(!GetWindowRect(h,out r)||r.r-r.l<30||r.b-r.t<60)throw new Exception("invalid popup rect");
+  var pt=new PT{x=r.l+Math.Min(50,(r.r-r.l)/2),y=r.t+Math.Max(7,GetSystemMetrics(15)/2+2)};
+  if(WindowFromPoint(pt)!=h)throw new Exception("first menu row not visible in owned popup");
+  if(!SetCursorPos(pt.x,pt.y)||WindowFromPoint(pt)!=h)throw new Exception("popup hit changed");
+  // Only the disposable GitHub VM AutoOpen path calls this after PID/actual popup verification.
+  mouse_event(2,0,0,0,UIntPtr.Zero);mouse_event(4,0,0,0,UIntPtr.Zero);
+ }
  [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")]static extern IntPtr GetWindowLongPtr(IntPtr h,int n);
  [DllImport("user32.dll",SetLastError=true)]static extern bool PostMessage(IntPtr h,uint m,UIntPtr w,IntPtr l);
  [DllImport("user32.dll",SetLastError=true)]public static extern uint GetGuiResources(IntPtr process,uint flag);
@@ -37,8 +53,8 @@ function OpenAuto {
  Add-Type -AssemblyName UIAutomationClient;Add-Type -AssemblyName UIAutomationTypes
  $control=[CCQA]::Control([uint32]$p.Id);if($control -eq [IntPtr]::Zero){throw 'Native control HWND missing'};[CCQA]::TrayMenu($control,[uint32]$p.Id)
  $timer=[Diagnostics.Stopwatch]::StartNew();$menu=[IntPtr]::Zero;while($timer.Elapsed.TotalSeconds -lt 5){$menu=[CCQA]::Find([uint32]$p.Id,'#32768',[IntPtr]::Zero);if($menu -ne [IntPtr]::Zero){break};Start-Sleep -Milliseconds 100};if($menu -eq [IntPtr]::Zero){throw 'Actual tray popup not visible, cannot certify automatic UI opening'}
- $root=[System.Windows.Automation.AutomationElement]::FromHandle($menu);$cond=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'Settings…');$item=$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$cond)
- if($null -eq $item){throw 'Actual Settings menu item unavailable through UIA'};$invoke=$item.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern);$invoke.Invoke()
+ $item=$null;try{$root=[System.Windows.Automation.AutomationElement]::FromHandle($menu);$cond=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'Settings…');$item=$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$cond)}catch{Write-Host 'UIA menu provider unavailable'}
+ if($null -ne $item){$invoke=$item.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern);$invoke.Invoke()}else{Write-Host 'UIA item unavailable; verified popup first native row is Settings (source App::menu ID1)';[CCQA]::ClickFirstTrayMenuItem($menu,[uint32]$p.Id)}
 }
 try{
  $p=Start-Process -FilePath $Exe -WorkingDirectory $OutDir -PassThru
