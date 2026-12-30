@@ -2,6 +2,8 @@
 
 Windows 原生桌面动物伙伴。基于 [libook/CatCursor-Windows](https://github.com/libook/CatCursor-Windows) 的 MIT 项目，采用 **Rust + Win32 + Direct2D**，实时计算原版动物的骨架、动作、轮廓和毛色，无需 WebView2、Electron、Node.js 或 Python。
 
+> 本分支正在将上游基线跟进到 [bd5ee05](https://github.com/libook/CatCursor-Windows/commit/bd5ee05331306d9ee756cff795179d7a9453f1e2)（v1.8.0 后续修复），未完成严格验收，不代表已发布版本。见 [移植和验收计划](docs/v18-upstream-plan.md)。
+
 ## 下载 / Download
 
 - [v0.6.0 Windows x64](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.6.0)
@@ -123,4 +125,4 @@ Native Rust port of the MIT-licensed CatCursor desktop pet. v0.5 focuses on bake
 
 ## License
 
-[MIT](LICENSE)。感谢上游作者 [libook](https://github.com/libook) 和原项目贡献者。保留原版资源与许可证，本仓库为独立 Rust 移植，不代表原作者官方版本。
+[MIT](LICENSE)。感谢上游作者 [libook](https://github.com/libook) 和原项目贡献者。上游 v1.8 三款新猫、重做的休息周期、推球四档步态、紧密跟随与相关脚本及数据来自 [ICLiuLi/CatCursor4Win](https://github.com/ICLiuLi/CatCursor4Win)（MIT），此分支将保留其来源与许可声明。保留原版资源与许可证，本仓库为独立 Rust 移植，不代表原作者官方版本。
