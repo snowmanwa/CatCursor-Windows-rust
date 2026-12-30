@@ -34,6 +34,7 @@ impl LiveRig{
  pub struct RenderSession { raster:crate::d2d::Rasterizer,rig:LiveRig,_com:Com }
  impl RenderSession {
   pub fn new()->Result<Self,String>{Ok(Self{raster:crate::d2d::Rasterizer::default(),rig:LiveRig::new(),_com:Com::new()?})}
+  pub fn release_surface(&mut self){self.raster.release_surface();}
   pub fn render(&mut self,id:u32,scale:f64)->Result<Frame,String>{let (_,_,_,k)=LiveRig::draw_params(id,scale)?;
    let rig=&mut self.rig;let mut result=Ok(());
    let f=self.raster.rasterize(scale,k,|sink|{result=rig.commands(id,scale,sink);});

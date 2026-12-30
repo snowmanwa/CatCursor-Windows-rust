@@ -108,23 +108,24 @@ impl CallGate{
   if let Some(m)=self.master.take(){m.DestroyVoice();}
   drop(self.engine.take());if !self.module.is_null(){FreeLibrary(self.module);}
  }}}
- pub struct AudioPlayer{engine:Option<Engine>,retry:Option<Instant>,enabled:bool,gate:CallGate,rng:u64,_thread:PhantomData<Rc<()>>}
+ pub struct AudioPlayer{engine:Option<Engine>,retry:Option<Instant>,hold_until:Option<Instant>,enabled:bool,gate:CallGate,rng:u64,_thread:PhantomData<Rc<()>>}
  impl AudioPlayer{
-  pub fn new()->Self{Self{engine:None,retry:None,enabled:true,gate:CallGate::default(),rng:0x98c4a6d2a1b29e61,_thread:PhantomData}}
+  pub fn new()->Self{Self{engine:None,retry:None,hold_until:None,enabled:true,gate:CallGate::default(),rng:0x98c4a6d2a1b29e61,_thread:PhantomData}}
   pub fn disabled()->Self{let mut s=Self::new();s.enabled=false;s}
   fn ensure(&mut self)->bool{if !self.enabled{return false;}if self.engine.is_some(){return true;}if self.retry.is_some_and(|t|Instant::now()<t){return false;}
-   self.engine=Engine::new();self.retry=if self.engine.is_none(){Some(Instant::now()+Duration::from_secs(5))}else{None};self.engine.is_some()}
+   self.engine=Engine::new();self.retry=if self.engine.is_none(){Some(Instant::now()+Duration::from_secs(5))}else{None};if self.engine.is_some(){self.hold_until=Some(Instant::now()+Duration::from_secs(8));}self.engine.is_some()}
   fn choose(&mut self,ids:&[u16])->u16{self.rng^=self.rng<<13;self.rng^=self.rng>>7;self.rng^=self.rng<<17;ids[(self.rng%ids.len() as u64) as usize]}
-  // Startup / re-enable warmup opens the mixer but never submits audio.
-  pub fn prepare(&mut self)->bool{self.ensure()}
+  // The mixer opens only on the first audible event; timer-based maintenance never opens it.
+  // Allow the submitted sample/loops to finish, then destroy voices and the native engine.
+  pub fn trim_idle(&mut self){if self.hold_until.is_some_and(|d|Instant::now()>=d){self.engine=None;self.hold_until=None;}}
   // Recover a failed native voice once, without replaying a previously accepted
   // sound or repeatedly tearing down the engine in an error loop.
   fn play(&mut self,w:Wav<'static>,gain:f32,loops:u32,happy:bool)->bool{
    if !self.ensure(){return false}
    for attempt in 0..2 {
     let e=self.engine.as_ref().unwrap();
-    if Engine::play(if happy{&e.happy}else{&e.voice},w,gain,loops){return true}
-    self.engine=None;self.retry=None;
+    if Engine::play(if happy{&e.happy}else{&e.voice},w,gain,loops){let until=Instant::now()+Duration::from_secs_f64(w.seconds*(f64::from(loops)+1.)+8.);self.hold_until=Some(self.hold_until.map_or(until,|old|old.max(until)));return true}
+    self.engine=None;self.retry=None;self.hold_until=None;
     if attempt==0&&!self.ensure(){return false}
    }
    self.retry=Some(Instant::now()+Duration::from_secs(5));false
@@ -145,7 +146,7 @@ impl CallGate{
   }
   pub fn stop_happy(&mut self){if let Some(e)=self.engine.as_ref(){Engine::stop(&e.happy);}}
   pub fn stop_all(&mut self){if let Some(e)=self.engine.as_ref(){Engine::stop(&e.voice);Engine::stop(&e.happy);}self.gate.stop();}
-  pub fn reset_device(&mut self){self.stop_all();self.engine=None;self.retry=None;}
+  pub fn reset_device(&mut self){self.stop_all();self.engine=None;self.retry=None;self.hold_until=None;}
  }
  pub const VOLUME_MESSAGE:u32=0x8005;
  pub const DEVICE_MESSAGE:u32=0x8006;

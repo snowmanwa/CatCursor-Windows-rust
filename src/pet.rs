@@ -42,7 +42,7 @@ fn screen(p:(i32,i32))->Screen{unsafe{let monitor=MonitorFromPoint(Point{x:p.0,y
 pub struct Pet{motion:Motion,cache:FrameCache,audio:AudioPlayer,cat:Layer,yarn:Layer,settings:Settings,audible:bool}
 impl Pet{
  pub fn new(cat:H,yarn:H)->Result<Self,String>{Ok(Self{motion:Motion::default(),cache:FrameCache::new(),audio:AudioPlayer::new(),cat:Layer::new(cat)?,yarn:Layer::new(yarn)?,settings:Settings::default(),audible:false})}
- pub fn config(&mut self,s:&Settings)->Result<(),String>{if s.coat>=12||!matches!(s.size,55|78|116)||!(10..=100).contains(&s.opacity){return Err("invalid pet settings".into())}self.settings=*s;self.cache.set_baked(s.baked);if !s.sounds{self.stop()}self.cat.reset();self.yarn.reset();Ok(())}
+ pub fn config(&mut self,s:&Settings)->Result<(),String>{if s.coat>=12||!matches!(s.size,55|78|116)||!(10..=100).contains(&s.opacity){return Err("invalid pet settings".into())}let visual_change=self.settings.coat!=s.coat||self.settings.size!=s.size;self.settings=*s;if visual_change{self.cache.clear();}self.cache.set_baked(s.baked);if !s.sounds{self.stop()}self.cat.reset();self.yarn.reset();Ok(())}
  fn cue(&mut self,s:SoundCue){if s.stop_happy{self.audio.stop_happy();}if s.start_happy&&self.settings.sounds&&self.audible{self.audio.turn(self.settings.coat,2.6);}}
  pub fn render(&mut self,p:(i32,i32),t:f64,dt:f64)->Result<f64,String>{let sc=screen(p);if self.settings.baked{self.cache.set_target(self.settings.coat,sc.scale(self.settings.size));}let settings=self.settings;let cache=&mut self.cache;let step=self.motion.tick(p,t,dt,sc,settings.coat,settings.size,settings.opacity,settings.sounds&&self.audible,|id,scale|cache.frame(id,scale))?;self.cue(step.cues);self.cat.show(&step.cat)?;if let Some(yarn)=step.yarn{let was_hidden=!self.yarn.shown;self.yarn.show(&yarn)?;if was_hidden{unsafe{SetWindowPos(self.cat.hwnd,-1isize as H,0,0,0,0,0x1|0x2|0x10|0x200);}}}else{self.yarn.hide();}Ok(step.period)}
  pub fn set_cap_hz(&mut self,hz:u32){self.motion.set_cap_hz(hz);}
@@ -52,13 +52,13 @@ impl Pet{
  pub fn reset(&mut self){self.motion.reset_screen();self.cat.reset();self.yarn.hide();self.yarn.reset();}
  pub fn clear(&mut self){self.cache.clear();self.cat.clear_bitmap();self.yarn.clear_bitmap();}
  pub fn hide(&mut self){self.cat.hide();self.yarn.hide();}
- pub fn stop(&mut self){self.audio.stop_all();self.motion.stop_happy();}
+ pub fn stop(&mut self){self.audio.reset_device();self.motion.stop_happy();}
  pub fn cancel_bake(&mut self){self.cache.cancel();}
  pub fn poll_bake(&mut self)->BakeStatus{self.cache.poll()}
  pub fn state(&self)->PetState{PetState{x:self.motion.last.0,y:self.motion.last.1,drag:self.motion.drag as i32,dpi:self.motion.dpi}}
  pub fn set_audible(&mut self,value:bool){if self.audible&&!value{self.stop();}self.audible=value;}
  pub fn preview_sound(&mut self,coat:u8,t:f64){if coat<12&&self.settings.sounds&&self.audible{self.audio.call(coat,true,t,true);}}
- pub fn prepare_audio(&mut self){if self.settings.sounds{self.audio.prepare();}}
+ pub fn trim_audio(&mut self){self.audio.trim_idle();}
  pub fn reset_audio_device(&mut self){self.audio.reset_device();self.motion.stop_happy();}
  pub fn volume(&mut self,up:bool,audible:bool,t:f64){self.set_audible(audible);if self.motion.drag{return}self.play(14,t);if self.settings.sounds&&self.audible{self.audio.call(self.settings.coat,up,t,audible);}}
 }

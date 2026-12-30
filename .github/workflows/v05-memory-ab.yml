@@ -1,0 +1,46 @@
+name: v0.5 memory candidate A-B
+on:
+  push:
+    branches: ['qa/v0.5-memory']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build actual native candidate
+        shell: pwsh
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          cargo test --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust -- --test-threads=1
+          if($LASTEXITCODE -ne 0){throw 'unit test failure'}
+          cargo build --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust
+          if($LASTEXITCODE -ne 0){throw 'candidate build failure'}
+      - name: Compare published baseline and candidate on the same physical-runner VM
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Path "$PWD/baseline" | Out-Null
+          gh release download v0.4.0 --repo "$env:GITHUB_REPOSITORY" --pattern CatCursor-Rust-v0.4.0-Windows-x64.exe --dir "$PWD/baseline"
+          if($LASTEXITCODE -ne 0){throw 'download baseline failed'}
+          $exe="$PWD/baseline/CatCursor-Rust-v0.4.0-Windows-x64.exe"
+          if((Get-FileHash $exe -Algorithm SHA256).Hash.ToLower() -ne '20b3df542eb8b5e600d00c99cee4220c1f993eb4cf06b961045672970f1be456'){throw 'baseline hash mismatch'}
+          & .\qa\v05\memory-ab.ps1 -Baseline $exe -Candidate "$PWD/target/x86_64-pc-windows-msvc/release/CatCursorRust.exe" -OutDir "$PWD/memory-results"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v05-memory-ab
+          path: memory-results/
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: v05-memory-candidate-exe
+          path: target/x86_64-pc-windows-msvc/release/CatCursorRust.exe
+          retention-days: 14
