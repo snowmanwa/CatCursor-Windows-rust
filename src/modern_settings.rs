@@ -110,52 +110,65 @@ unsafe fn system_backdrop(w:H,requested:bool)->bool{
  let _=DwmSetWindowAttribute(w,38,(&none as *const i32).cast(),4);
  let zero=Margins{left:0,right:0,top:0,bottom:0};let _=DwmExtendFrameIntoClientArea(w,&zero);false
 }
-// Native compositor owns the acrylic. Only our own GDI primitives enter this
-// transient dirty-region DIB. Keep a distinct untouched marker, not black:
-// legitimate black pet pixels and all foreground text must remain opaque.
-const GLASS_CLEAR:u32=0x00010203;
+// Semantic alpha is rendered independently of RGB. No color key; white
+// fur, white glyphs and black paint keep their native coverage. Both passes
+// traverse the actual GDI paint path and are premultiplied before BitBlt.
 const GLASS_FALLBACK:u32=0x8185;
-fn glass_pixel(px:u32,surface_bgr:u32)->u32{
- let c=px&0x00ff_ffff;if c==GLASS_CLEAR{return 0}
- if c==surface_bgr{let a=248u32;let prem=|n:u32|(((c>>n)&255)*a+127)/255;return (a<<24)|(prem(16)<<16)|(prem(8)<<8)|prem(0)}
- c|0xff00_0000
+const A_BASE:u32=0;const A_SURFACE:u32=114;const A_CARD:u32=152;
+const A_BORDER:u32=132;const A_SELECTED:u32=180;const A_STATUS:u32=152;
+fn alpha_color(a:u32)->u32{a|(a<<8)|(a<<16)}
+thread_local!{static GLASS_PASS:std::cell::Cell<u8>=const{std::cell::Cell::new(0)};}
+fn in_glass_pass()->bool{GLASS_PASS.with(|p|p.get()!=0)}
+fn mask_pass()->bool{GLASS_PASS.with(|p|p.get()==2)}
+struct PaintPass(u8);
+impl PaintPass{fn set(pass:u8)->Self{Self(GLASS_PASS.with(|p|p.replace(pass)))}}
+impl Drop for PaintPass{fn drop(&mut self){GLASS_PASS.with(|p|p.set(self.0));}}
+fn glass_pixel(px:u32,mask:u32)->u32{
+ let c=px&0x00ff_ffff;let a=(mask&255).max((mask>>8)&255).max((mask>>16)&255);
+ let prem=|n:u32|(((c>>n)&255)*a+127)/255;
+ (a<<24)|(prem(16)<<16)|(prem(8)<<8)|prem(0)
 }
 fn dib_bgr(c:u32)->u32{((c&255)<<16)|(c&0x00ff00)|((c>>16)&255)}
-// Tile oversized invalid regions: no desktop capture, no retained full-window
-// texture, no >8 MiB scratch BGRA allocation. Include a viewport origin for
-// partially clipped child controls and any nonzero invalid rectangle.
-unsafe fn paint_argb<F:FnMut(H)>(dst:H,client:Rect,dirty:Rect,surface:Option<u32>,matte:u32,mut draw:F)->bool{
+struct Scratch{dc:H,bm:H,old:H,bits:*mut u32}
+impl Scratch{unsafe fn new(dst:H,w:i32,h:i32)->Option<Self>{
+ let dc=CreateCompatibleDC(dst);if dc.is_null(){return None}
+ let bi=BitmapInfo{header:BitmapHeader{size:std::mem::size_of::<BitmapHeader>()as u32,width:w,height:-h,planes:1,bpp:32,compression:0,image_size:0,xppm:0,yppm:0,used:0,important:0},color:0};
+ let mut bits:H=null_mut();let bm=CreateDIBSection(dc,&bi,0,&mut bits,null_mut(),0);
+ if bm.is_null()||bits.is_null(){if !bm.is_null(){DeleteObject(bm);}DeleteDC(dc);return None}
+ let old=SelectObject(dc,bm);if old.is_null()||old as isize==-1{DeleteObject(bm);DeleteDC(dc);return None}
+ Some(Self{dc,bm,old,bits:bits.cast()})
+}}
+impl Drop for Scratch{fn drop(&mut self){unsafe{SelectObject(self.dc,self.old);DeleteObject(self.bm);DeleteDC(self.dc);}}}
+// Two real DIBs, tiled at a combined maximum of 8 MiB. No desktop capture,
+// retained full-window texture or per-pixel color-key heuristics.
+unsafe fn paint_argb<F:FnMut(H)>(dst:H,client:Rect,dirty:Rect,matte:u32,mut draw:F)->bool{
  let q=Rect{l:dirty.l.max(client.l),t:dirty.t.max(client.t),r:dirty.r.min(client.r),b:dirty.b.min(client.b)};
  if q.w()<=0||q.h()<=0{return true}
- let cap=2usize*1024*1024;let w=q.w()as usize;if w>cap{return false}
+ let cap=1024usize*1024;let w=q.w()as usize;if w>cap{return false}
  let rows=(cap/w).min(q.h()as usize) as i32;if rows<=0{return false}
  let mut top=q.t;
  while top<q.b{
   let tile=Rect{t:top,b:(top+rows).min(q.b),..q};
   let Some(n)=w.checked_mul(tile.h()as usize)else{return false};
-  let mem=CreateCompatibleDC(dst);if mem.is_null(){return false}
-  let bi=BitmapInfo{header:BitmapHeader{size:std::mem::size_of::<BitmapHeader>()as u32,width:tile.w(),height:-tile.h(),planes:1,bpp:32,compression:0,image_size:0,xppm:0,yppm:0,used:0,important:0},color:0};
-  let mut bits:H=null_mut();let bm=CreateDIBSection(mem,&bi,0,&mut bits,null_mut(),0);
-  if bm.is_null()||bits.is_null(){if !bm.is_null(){DeleteObject(bm);}DeleteDC(mem);return false}
-  let old=SelectObject(mem,bm);if old.is_null()||old as isize==-1{DeleteObject(bm);DeleteDC(mem);return false}
-  std::slice::from_raw_parts_mut(bits.cast::<u32>(),n).fill(if surface.is_some(){GLASS_CLEAR}else{dib_bgr(matte)});
-  let mut ok=false;
-  if SetViewportOrgEx(mem,-tile.l,-tile.t,null_mut())!=0{
-   draw(mem);GdiFlush();
-   for px in std::slice::from_raw_parts_mut(bits.cast::<u32>(),n){*px=if let Some(s)=surface{glass_pixel(*px,s)}else{(*px&0xffffff)|0xff000000};}
-   if SetViewportOrgEx(mem,0,0,null_mut())!=0{ok=BitBlt(dst,tile.l,tile.t,tile.w(),tile.h(),mem,0,0,0x00cc0020)!=0;}
+  let Some(rgb)=Scratch::new(dst,tile.w(),tile.h())else{return false};
+  let Some(mask)=Scratch::new(dst,tile.w(),tile.h())else{return false};
+  std::slice::from_raw_parts_mut(rgb.bits,n).fill(dib_bgr(matte));
+  std::slice::from_raw_parts_mut(mask.bits,n).fill(0);
+  for (pass,buf) in [(1,&rgb),(2,&mask)]{
+   if SetViewportOrgEx(buf.dc,-tile.l,-tile.t,null_mut())==0{return false}
+   let _scope=PaintPass::set(pass);draw(buf.dc);GdiFlush();
   }
-  SelectObject(mem,old);DeleteObject(bm);DeleteDC(mem);
-  if !ok{return false}top=tile.b;
- }
- true
+  for (px,m) in std::slice::from_raw_parts_mut(rgb.bits,n).iter_mut().zip(std::slice::from_raw_parts(mask.bits,n)){*px=glass_pixel(*px,*m);}
+  if SetViewportOrgEx(rgb.dc,0,0,null_mut())==0||BitBlt(dst,tile.l,tile.t,tile.w(),tile.h(),rgb.dc,0,0,0x00cc0020)==0{return false}
+  top=tile.b;
+ }true
 }
 unsafe fn paint_glass(st:&State,dst:H,client:Rect,dirty:Rect,main:bool)->bool{
- paint_argb(dst,client,dirty,Some(dib_bgr(st.pal.surface)),st.pal.base,|mem|if main{st.main_paint(mem,client,true)}else{st.panel_paint(mem,client,true)})
+ paint_argb(dst,client,dirty,st.pal.base,|mem|if main{st.main_paint(mem,client,true)}else{st.panel_paint(mem,client,true)})
 }
-// Standard child controls still own input/accessibility and native WM_PRINTCLIENT
-// painting. The compositor frame needs explicit opaque alpha on them; raw GDI
-// leaves alpha 0, which previously erased labels, borders and selection paint.
+// Keep native controls, input, tab/focus, accessibility and native owner draw.
+// The closed combo and trackbar paint their native geometry with glass palette;
+// nested WM_DRAWITEM inside WM_PRINTCLIENT sees the same alpha mask pass.
 unsafe extern "system" fn glass_child(w:H,m:u32,a:usize,b:isize,id:usize,data:usize)->isize{
  if m==WM_NCDESTROY{RemoveWindowSubclass(w,Some(glass_child),id);return DefSubclassProc(w,m,a,b)}
  if m!=WM_PAINT||data==0{return DefSubclassProc(w,m,a,b)}
@@ -166,14 +179,19 @@ unsafe extern "system" fn glass_child(w:H,m:u32,a:usize,b:isize,id:usize,data:us
  if !st.glass{return DefSubclassProc(w,m,a,b)}
  let mut ps:PaintStruct=std::mem::zeroed();let dc=BeginPaint(w,&mut ps);
  if !dc.is_null(){let mut rc=Rect::default();GetClientRect(w,&mut rc);
-  // WM_PRINTCLIENT is still the real Win32 control renderer. Prefix/clip its
-  // entire client, then mark pixels opaque on the extended DWM frame.
-  let ok=paint_argb(dc,rc,rc,None,st.pal.surface,|mem|{DefSubclassProc(w,0x318,mem as usize,0x4|0x8);});
+  let ok=paint_argb(dc,rc,rc,st.pal.surface,|mem|{
+   if w==st.child(LANGUAGE_ID){st.combo_paint(mem,rc,w);}
+   else if w==st.child(OPACITY_ID){st.trackbar_paint(mem,w);}
+   else{DefSubclassProc(w,0x318,mem as usize,0x4|0x8);}
+  });
   EndPaint(w,&ps);if !ok{PostMessageW(st.main,GLASS_FALLBACK,0,0);InvalidateRect(w,null(),0);}
  }0
 }
 #[derive(Clone,Copy)]struct Palette{base:u32,base2:u32,surface:u32,card:u32,border:u32,text:u32,muted:u32,accent:u32,selected:u32,pill:u32,pill_text:u32,disabled:u32}
 impl Palette{fn get(dark:bool)->Self{if dark{Self{base:rgb(28,31,38),base2:rgb(35,42,52),surface:rgb(39,45,56),card:rgb(47,54,67),border:rgb(67,76,91),text:rgb(240,243,248),muted:rgb(170,180,197),accent:rgb(241,129,103),selected:rgb(74,53,52),pill:rgb(46,69,63),pill_text:rgb(133,220,175),disabled:rgb(100,111,130)}}else{Self{base:rgb(240,243,247),base2:rgb(231,237,244),surface:rgb(251,252,254),card:rgb(247,249,252),border:rgb(216,222,231),text:rgb(35,42,52),muted:rgb(91,105,122),accent:rgb(235,121,93),selected:rgb(255,240,234),pill:rgb(221,244,231),pill_text:rgb(31,121,78),disabled:rgb(157,168,181)}}}}
+impl Palette{fn paint(self)->Self{if !mask_pass(){return self}let a=alpha_color;
+ Self{base:a(A_BASE),base2:a(72),surface:a(A_SURFACE),card:a(A_CARD),border:a(A_BORDER),text:a(255),muted:a(255),accent:a(255),selected:a(A_SELECTED),pill:a(A_STATUS),pill_text:a(255),disabled:a(255)}
+}}
 unsafe fn solid(dc:H,r:Rect,c:u32){if r.w()<=0||r.h()<=0{return}let b=CreateSolidBrush(c);if !b.is_null(){FillRect(dc,&r,b);DeleteObject(b);}}
 unsafe fn rounded(dc:H,r:Rect,fill:u32,line:u32,rad:i32,width:i32){if r.w()<=0||r.h()<=0{return}let b=CreateSolidBrush(fill);let p=CreatePen(0,width.max(1),line);if b.is_null()||p.is_null(){if !b.is_null(){DeleteObject(b);}if !p.is_null(){DeleteObject(p);}return}let ob=SelectObject(dc,b);let op=SelectObject(dc,p);RoundRect(dc,r.l,r.t,r.r,r.b,rad,rad);SelectObject(dc,op);SelectObject(dc,ob);DeleteObject(p);DeleteObject(b);}
 unsafe fn dot(dc:H,r:Rect,c:u32){let p=CreatePen(0,1,c);let b=CreateSolidBrush(c);if !p.is_null()&&!b.is_null(){let op=SelectObject(dc,p);let ob=SelectObject(dc,b);Ellipse(dc,r.l,r.t,r.r,r.b);SelectObject(dc,ob);SelectObject(dc,op);}if !b.is_null(){DeleteObject(b);}if !p.is_null(){DeleteObject(p);}}
@@ -182,11 +200,11 @@ const CENTER:u32=1|4|0x20|0x8000;const LEFT:u32=4|0x20|0x8000;const WRAP:u32=0x1
 unsafe fn gradient(dc:H,r:Rect,a:u32,b:u32){let strips=32;for i in 0..strips{let c=|sh:u32|{let x=((a>>sh)&255)as i32;let y=((b>>sh)&255)as i32;(x+(y-x)*i/(strips-1))as u32};let t=r.t+r.h()*i/strips;let bot=r.t+r.h()*(i+1)/strips;solid(dc,Rect{l:r.l,t,r:r.r,b:bot},c(0)|(c(8)<<8)|(c(16)<<16));}}
 struct State{
  main:H,panel:H,owner:H,instance:H,controls:Vec<(i32,H)>,applied:Settings,draft:Settings,startup:bool,startup_draft:bool,paused:bool,quiet:bool,hint:String,fps:Option<f64>,elapsed:f64,
- dpi:u32,dark:bool,theme_override:Option<bool>,glass:bool,glass_wanted:bool,glass_fault:bool,glass_controls:bool,glass_override:Option<bool>,pal:Palette,font:H,small:H,bold:H,large:H,panel_brush:H,images:Vec<H>,image_dc:H,
+ dpi:u32,dark:bool,theme_override:Option<bool>,glass:bool,glass_wanted:bool,glass_fault:bool,glass_controls:bool,glass_override:Option<bool>,pal:Palette,font:H,small:H,bold:H,large:H,panel_brush:H,images:Vec<H>,image_bits:Vec<*const u32>,image_dc:H,mask_pet:Option<Scratch>,
  left:i32,preview:i32,scroll:i32,scroll_max:i32,total:i32,sections:[Rect;4],panel_w:i32,view_h:i32,cols:i32,card_y:i32,row_display:i32,row_pref:i32
 }
 impl State{
- fn new(owner:H,instance:H,s:&Settings,paused:bool,startup:bool,hint:&str)->Self{let dark=!light_system();Self{main:null_mut(),panel:null_mut(),owner,instance,controls:vec![],applied:*s,draft:*s,startup,startup_draft:startup,paused,quiet:false,hint:hint.into(),fps:None,elapsed:0.,dpi:96,dark,theme_override:None,glass:false,glass_wanted:false,glass_fault:false,glass_controls:true,glass_override:None,pal:Palette::get(dark),font:null_mut(),small:null_mut(),bold:null_mut(),large:null_mut(),panel_brush:null_mut(),images:vec![],image_dc:null_mut(),left:240,preview:200,scroll:0,scroll_max:0,total:0,sections:[Rect::default();4],panel_w:772,view_h:600,cols:4,card_y:42,row_display:0,row_pref:0}}
+ fn new(owner:H,instance:H,s:&Settings,paused:bool,startup:bool,hint:&str)->Self{let dark=!light_system();Self{main:null_mut(),panel:null_mut(),owner,instance,controls:vec![],applied:*s,draft:*s,startup,startup_draft:startup,paused,quiet:false,hint:hint.into(),fps:None,elapsed:0.,dpi:96,dark,theme_override:None,glass:false,glass_wanted:false,glass_fault:false,glass_controls:true,glass_override:None,pal:Palette::get(dark),font:null_mut(),small:null_mut(),bold:null_mut(),large:null_mut(),panel_brush:null_mut(),images:vec![],image_bits:vec![],image_dc:null_mut(),mask_pet:None,left:240,preview:200,scroll:0,scroll_max:0,total:0,sections:[Rect::default();4],panel_w:772,view_h:600,cols:4,card_y:42,row_display:0,row_pref:0}}
  fn tr<'a>(&self,z:&'a str,e:&'a str)->&'a str{if self.draft.english{e}else{z}}
  fn coat_name(&self,i:usize)->&'static str{if self.draft.english{COAT_EN[i.min(COAT_COUNT-1)]}else{COAT_ZH[i.min(COAT_COUNT-1)]}}
  fn px(&self,v:i32)->i32{((v as i64*self.dpi as i64+if v>=0{48}else{-48})/96)as i32}
@@ -204,8 +222,9 @@ impl State{
   let current=crate::settings_preview::new_thumbnails()?;
   for b in PETS.iter().map(|b|b.as_slice()).chain(current.iter().map(|b|b.as_slice())){
    if b.len()!=102400{return Err(io::Error::new(io::ErrorKind::InvalidData,"invalid settings preview"))}
-   let mut dst:H=null_mut();let bm=CreateDIBSection(null_mut(),&bi,0,&mut dst,null_mut(),0);if bm.is_null()||dst.is_null(){if !bm.is_null(){DeleteObject(bm);}return Err(io::Error::last_os_error())}std::ptr::copy_nonoverlapping(b.as_ptr(),dst.cast::<u8>(),b.len());self.images.push(bm);
+   let mut dst:H=null_mut();let bm=CreateDIBSection(null_mut(),&bi,0,&mut dst,null_mut(),0);if bm.is_null()||dst.is_null(){if !bm.is_null(){DeleteObject(bm);}return Err(io::Error::last_os_error())}std::ptr::copy_nonoverlapping(b.as_ptr(),dst.cast::<u8>(),b.len());self.images.push(bm);self.image_bits.push(dst.cast::<u32>());
   }
+  self.mask_pet=Scratch::new(null_mut(),160,160);if self.mask_pet.is_none(){self.glass_controls=false;}
   Ok(())
  }
  unsafe fn fonts(&mut self){let newfont=|height:i32,weight:i32|CreateFontW(-self.px(height),0,0,0,weight,0,0,0,1,0,0,5,0,wide("Microsoft YaHei UI").as_ptr());
@@ -214,7 +233,17 @@ impl State{
   let lang=self.child(LANGUAGE_ID);if !lang.is_null(){SendMessageW(lang,0x153,0,self.px(23)as isize);SendMessageW(lang,0x153,usize::MAX,self.px(23)as isize);}
   for f in old{if !f.is_null(){DeleteObject(f);}}
  }
- unsafe fn paint_pet(&self,dc:H,i:usize,r:Rect){if i>=self.images.len()||self.image_dc.is_null()||r.w()<=0||r.h()<=0{return}let n=r.w().min(r.h());let x=r.l+(r.w()-n)/2;let y=r.t+(r.h()-n)/2;let old=SelectObject(self.image_dc,self.images[i]);if !old.is_null()&&old as isize!=-1{AlphaBlend(dc,x,y,n,n,self.image_dc,0,0,160,160,Blend{op:0,flags:0,alpha:255,format:1});SelectObject(self.image_dc,old);}}
+ unsafe fn paint_pet(&self,dc:H,i:usize,r:Rect){
+  if i>=self.images.len()||self.image_dc.is_null()||r.w()<=0||r.h()<=0{return}
+  let n=r.w().min(r.h());let x=r.l+(r.w()-n)/2;let y=r.t+(r.h()-n)/2;
+  if mask_pass(){if let Some(mask)=&self.mask_pet{
+   // This is the same alpha plane as the real avatar, including antialiasing,
+   // not a white-RGB key. White fur, highlights and silhouette remain correct.
+   GdiFlush();for (d,p) in std::slice::from_raw_parts_mut(mask.bits,160*160).iter_mut().zip(std::slice::from_raw_parts(self.image_bits[i],160*160)){let a=*p>>24;*d=(a<<24)|alpha_color(a);}
+   AlphaBlend(dc,x,y,n,n,mask.dc,0,0,160,160,Blend{op:0,flags:0,alpha:255,format:1});GdiFlush();
+  }return}
+  let old=SelectObject(self.image_dc,self.images[i]);if !old.is_null()&&old as isize!=-1{AlphaBlend(dc,x,y,n,n,self.image_dc,0,0,160,160,Blend{op:0,flags:0,alpha:255,format:1});SelectObject(self.image_dc,old);}
+ }
  unsafe fn make(&mut self,parent:H,id:i32,class:&str,text:&str,style:u32)->io::Result<()>{
   let h=CreateWindowExW(0,wide(class).as_ptr(),wide(text).as_ptr(),WS_CHILD|WS_VISIBLE|style,0,0,1,1,parent,id as usize as H,self.instance,null_mut());if h.is_null(){return Err(io::Error::last_os_error())}self.controls.push((id,h));Ok(())
  }
@@ -308,9 +337,9 @@ impl State{
 }
 impl Drop for State{fn drop(&mut self){unsafe{for h in self.images.drain(..){DeleteObject(h);}if !self.image_dc.is_null(){DeleteDC(self.image_dc);}for h in [self.font,self.small,self.bold,self.large,self.panel_brush]{if !h.is_null(){DeleteObject(h);}}}}}
 impl State{
- unsafe fn main_paint(&self,dc:H,r:Rect,glass:bool){if !glass{gradient(dc,r,self.pal.base,self.pal.base2);}let h=self.dip(r.h());let p=self.pal;let footer=(h-58).max(0);
+ unsafe fn main_paint(&self,dc:H,r:Rect,glass:bool){if !glass{gradient(dc,r,self.pal.base,self.pal.base2);}let h=self.dip(r.h());let p=self.pal.paint();let footer=(h-58).max(0);
   solid(dc,self.pr(Rect::new(self.left,0,1,footer)),p.border);
-  let card=self.pr(Rect::new(18,20,(self.left-36).max(60),self.preview));rounded(dc,card,p.surface,p.border,self.px(14),self.px(1));let q=card.inset(self.px(10));let n=self.px(16).max(4);let dc_dot=if self.dark{rgb(58,66,81)}else{rgb(230,234,240)};let mut y=q.t+n/2;while y<q.b{let mut x=q.l+n/2;while x<q.r{dot(dc,Rect::new(x,y,2,2),dc_dot);x+=n;}y+=n;}
+  let card=self.pr(Rect::new(18,20,(self.left-36).max(60),self.preview));rounded(dc,card,p.surface,p.border,self.px(14),self.px(1));let q=card.inset(self.px(10));let n=self.px(16).max(4);let dc_dot=if mask_pass(){alpha_color(90)}else if self.dark{rgb(58,66,81)}else{rgb(230,234,240)};let mut y=q.t+n/2;while y<q.b{let mut x=q.l+n/2;while x<q.r{dot(dc,Rect::new(x,y,2,2),dc_dot);x+=n;}y+=n;}
   self.paint_pet(dc,self.draft.coat as usize,card.inset(self.px(10)));
   let bh=29;let by=20+self.preview+12;let badge=self.pr(Rect::new(30,by,(self.left-60).max(70),bh));rounded(dc,badge,p.pill,p.pill,self.px(22),1);let status=if self.quiet{self.tr("全屏静默中","Fullscreen quiet").into()}else if self.paused{self.tr("已暂停","Paused").into()}else if let Some(f)=self.fps{format!("{} · {:.0} FPS",if self.applied.baked{self.tr("运行中","Running")}else{self.tr("实时渲染","Live render")},f)}else{format!("{} · — FPS",self.tr("实时渲染","Live render"))};write(dc,&status,badge.inset(self.px(4)),self.small,p.pill_text,CENTER);
   let ty=20+self.preview+110;let name=format!("{}  {}",self.tr("当前宠物","Current pet"),self.coat_name(self.applied.coat as usize));let name_rect=self.pr(Rect::new(18,ty,self.left-36,24));if glass{rounded(dc,name_rect,p.surface,p.surface,self.px(4),1);}write(dc,&name,name_rect,self.bold,p.text,LEFT);
@@ -320,7 +349,7 @@ impl State{
   if !self.hint.is_empty()&&rty+120<footer{let q=self.pr(Rect::new(18,rty+74,self.left-36,42));if glass{rounded(dc,q,p.surface,p.surface,self.px(4),1);}write(dc,&self.hint,q,self.small,p.muted,WRAP);}
   let fw=self.dip(r.w());solid(dc,self.pr(Rect::new(0,footer,fw,58)),p.surface);solid(dc,self.pr(Rect::new(0,footer,fw,1)),p.border);if self.dirty()&&fw-self.left>520{write(dc,self.tr("有未应用更改","Unapplied changes"),self.pr(Rect::new(self.left+174,footer+9,188,37)),self.small,p.accent,LEFT);}
  }
- unsafe fn panel_paint(&self,dc:H,r:Rect,glass:bool){if !glass{solid(dc,r,self.pal.base);}let p=self.pal;for q in self.sections{rounded(dc,self.panel_rect(q),p.surface,p.border,self.px(13),1)}
+ unsafe fn panel_paint(&self,dc:H,r:Rect,glass:bool){if !glass{solid(dc,r,self.pal.base);}let p=self.pal.paint();for q in self.sections{rounded(dc,self.panel_rect(q),p.surface,p.border,self.px(13),1)}
   let w=self.panel_w;let a=self.sections[0].t;let b=self.row_display;let c=self.row_pref;
   for (yy,t) in [(a+6,self.tr("动物外观","Animal appearance")),(b+6,self.tr("指针与显示","Pointer and display")),(c+6,self.tr("偏好设置","Preferences")),(self.sections[3].t+6,self.tr("跟随行为","Follow Behavior"))]{dot(dc,self.panel_rect(Rect::new(14,yy+12,8,8)),p.accent);write(dc,t,self.panel_rect(Rect::new(29,yy,w-46,29)),self.bold,p.text,LEFT);}
   for(yy,t)in[(b+43,self.tr("指针模式","Pointer mode")),(b+86,self.tr("尺寸","Size")),(b+128,self.tr("透明度","Opacity")),(c+39,self.tr("帧率上限","Frame rate"))]{write(dc,t,self.panel_rect(Rect::new(14,yy,104,33)),self.font,p.text,LEFT);}
@@ -328,21 +357,32 @@ impl State{
  }
  // NM_CUSTOMDRAW only paints the native opacity trackbar. Drag, keyboard,
  // actual value and hit areas still belong entirely to the real Win32 control.
+ unsafe fn combo_paint(&self,dc:H,r:Rect,w:H){
+  let p=self.pal.paint();solid(dc,r,p.surface);let inside=r.inset(self.px(1));
+  rounded(dc,inside,p.card,if GetFocus()==w{p.accent}else{p.border},self.px(7),1);
+  let arrow=self.px(24).min(r.w()/2);
+  let i=SendMessageW(w,0x147,0,0);let language=if i==1{"English"}else{"简体中文"};
+  write(dc,language,Rect::new(r.l+self.px(7),r.t,(r.w()-arrow-self.px(9)).max(0),r.h()),self.font,p.text,LEFT);
+  write(dc,"▾",Rect::new(r.r-arrow,r.t,arrow,r.h()),self.font,p.muted,CENTER);
+ }
  unsafe fn dark_trackbar(&self,n:&NmCustomDraw)->bool{
-  if !self.dark||n.header.from!=self.child(OPACITY_ID)||n.header.code!=(-12i32)as u32||n.stage!=1||n.dc.is_null(){return false}
+  if !(self.dark||self.glass)||n.header.from!=self.child(OPACITY_ID)||n.header.code!=(-12i32)as u32||n.stage!=1||n.dc.is_null(){return false}
+  self.trackbar_paint(n.dc,n.header.from)
+ }
+ unsafe fn trackbar_paint(&self,dc:H,w:H)->bool{
   let mut r=Rect::default();let mut channel=Rect::default();let mut thumb=Rect::default();
-  if GetClientRect(n.header.from,&mut r)==0{return false}
-  SendMessageW(n.header.from,0x41a,0,(&mut channel as *mut Rect)as isize);
-  SendMessageW(n.header.from,0x419,0,(&mut thumb as *mut Rect)as isize);
+  if GetClientRect(w,&mut r)==0{return false}
+  SendMessageW(w,0x41a,0,(&mut channel as *mut Rect)as isize);
+  SendMessageW(w,0x419,0,(&mut thumb as *mut Rect)as isize);
   if r.w()<=0||r.h()<=0||channel.w()<=0||thumb.w()<=0||thumb.h()<=0{return false}
-  let p=self.pal;solid(n.dc,r,p.surface);
-  let cy=(channel.t+channel.b)/2;let rail=Rect::new(channel.l,cy-self.px(2),channel.w(),self.px(4).max(3));rounded(n.dc,rail,p.border,p.border,self.px(4),1);
-  let center=((thumb.l+thumb.r)/2).clamp(rail.l,rail.r);if center>rail.l{rounded(n.dc,Rect{r:center,..rail},p.accent,p.accent,self.px(4),1);}
-  let knob=thumb.inset(self.px(1));rounded(n.dc,knob,p.accent,p.accent,self.px(7),1);
-  if GetFocus()==n.header.from{rounded(n.dc,Rect::new(knob.l+1,knob.t+1,(knob.w()-2).max(0),(knob.h()-2).max(0)),p.accent,p.text,self.px(5),1);}
+  let p=self.pal.paint();solid(dc,r,p.surface);
+  let cy=(channel.t+channel.b)/2;let rail=Rect::new(channel.l,cy-self.px(2),channel.w(),self.px(4).max(3));rounded(dc,rail,p.border,p.border,self.px(4),1);
+  let center=((thumb.l+thumb.r)/2).clamp(rail.l,rail.r);if center>rail.l{rounded(dc,Rect{r:center,..rail},p.accent,p.accent,self.px(4),1);}
+  let knob=thumb.inset(self.px(1));rounded(dc,knob,p.accent,p.accent,self.px(7),1);
+  if GetFocus()==w{rounded(dc,Rect::new(knob.l+1,knob.t+1,(knob.w()-2).max(0),(knob.h()-2).max(0)),p.accent,p.text,self.px(5),1);}
   true
  }
- unsafe fn button_paint(&self,d:&DrawItem){let id=d.id as i32;let p=self.pal;let r=d.rect;
+ unsafe fn button_paint(&self,d:&DrawItem){let id=d.id as i32;let p=self.pal.paint();let r=d.rect;
   if id==LANGUAGE_ID{
    let selected=d.state&1!=0;let field=d.state&0x1000!=0;let bg=if selected&&!field{p.selected}else{p.surface};solid(d.dc,r,bg);
    let i=if d.item_id<2{d.item_id}else{self.draft.english as u32};
@@ -355,9 +395,50 @@ impl State{
   if TOGGLES.contains(&id)||(TIGHT_FIRST..=TIGHT_LAST).contains(&id){solid(d.dc,r,p.surface);rounded(d.dc,r.inset(1),if pressed{p.card}else{p.surface},if focus{p.accent}else{p.surface},self.px(7),1);let tcol=if disabled{p.disabled}else{p.text};write(d.dc,&self.label(id),Rect::new(r.l+self.px(8),r.t,r.w()-self.px(62),r.h()),self.font,tcol,LEFT);
    let ww=self.px(40);let hh=self.px(20);let q=Rect::new(r.r-ww-self.px(9),r.t+(r.h()-hh)/2,ww,hh);let switch=if selected&&!disabled{p.accent}else{p.border};rounded(d.dc,q,switch,switch,hh,1);let n=hh-self.px(6);let xx=if selected{q.r-n-self.px(3)}else{q.l+self.px(3)};dot(d.dc,Rect::new(xx,q.t+self.px(3),n,n),if disabled{p.disabled}else{rgb(255,255,255)});return
   }
-  let prim=id==APPLY_ID&&!disabled;let b=if prim{p.accent}else if selected{p.selected}else if pressed{p.base2}else{p.card};solid(d.dc,r,if id>=RESET_ID||id==PREVIEW_ID||id==PAUSE_ID{p.base}else{p.surface});rounded(d.dc,r.inset(1),b,if selected||prim{p.accent}else{focus_color},self.px(9),1);let c=if prim{rgb(32,35,40)}else if disabled{p.disabled}else{p.text};write(d.dc,&self.label(id),r.inset(self.px(3)),self.small,c,CENTER);
+  let prim=id==APPLY_ID&&!disabled;let b=if prim{p.accent}else if selected{p.selected}else if pressed{p.base2}else{p.card};solid(d.dc,r,if self.glass&&(id==RESET_ID||id==APPLY_ID){p.surface}else if id>=RESET_ID||id==PREVIEW_ID||id==PAUSE_ID{p.base}else{p.surface});rounded(d.dc,r.inset(1),b,if selected||prim{p.accent}else{focus_color},self.px(9),1);let c=if prim&&!mask_pass(){rgb(32,35,40)}else if disabled{p.disabled}else{p.text};write(d.dc,&self.label(id),r.inset(self.px(3)),self.small,c,CENTER);
  }
 }
+// Isolated native QA: inspect production premultiplied pixels after transfer
+// into a real DIB. This does not capture or impersonate desktop composition.
+type GlassAudit=(String,usize,usize,usize,usize,usize);
+unsafe fn audit_pixels(name:&str,b:&Scratch,client:Rect,region:Rect)->GlassAudit{
+ let r=Rect{l:region.l.max(client.l),t:region.t.max(client.t),r:region.r.min(client.r),b:region.b.min(client.b)};
+ let mut zero=0;let mut partial=0;let mut opaque=0;let mut invalid=0;let mut opaque_white=0;
+ for y in r.t..r.b{for x in r.l..r.r{
+  let px=*b.bits.add(((y-client.t)*client.w()+(x-client.l))as usize);let a=px>>24;let bb=px&255;let g=(px>>8)&255;let rr=(px>>16)&255;
+  if a==0{zero+=1}else if a==255{opaque+=1;if bb>=230&&g>=230&&rr>=230{opaque_white+=1}}else{partial+=1}
+  if bb>a||g>a||rr>a{invalid+=1}
+ }}
+ (name.into(),zero,partial,opaque,invalid,opaque_white)
+}
+impl State{unsafe fn audit_glass(&self)->Vec<GlassAudit>{
+ let mut out=Vec::new();if !self.glass{return out}
+ let mut r=Rect::default();GetClientRect(self.main,&mut r);
+ if let Some(buf)=Scratch::new(null_mut(),r.w(),r.h()){
+  if paint_glass(self,buf.dc,r,r,true){GdiFlush();let h=self.dip(r.h());
+   let preview=self.pr(Rect::new(18,20,(self.left-36).max(60),self.preview));
+   let by=20+self.preview+12;let badge=self.pr(Rect::new(30,by,(self.left-60).max(70),29));
+   let rty=20+self.preview+110+52;
+   for (name,q) in [("outer",r),("preview",preview),("status",badge),("info",self.pr(Rect::new(18,rty,self.left-36,64))),("footer",self.pr(Rect::new(0,(h-58).max(0),self.dip(r.w()),58)))]{out.push(audit_pixels(name,&buf,r,q));}
+  }
+ }
+ let mut panel=Rect::default();GetClientRect(self.panel,&mut panel);
+ if let Some(buf)=Scratch::new(null_mut(),panel.w(),panel.h()){
+  if paint_glass(self,buf.dc,panel,panel,false){GdiFlush();out.push(audit_pixels("sections",&buf,panel,panel));}
+ }
+ for (name,id) in [("selected-card",CARD_FIRST+self.draft.coat as i32),("ordinary-card",CARD_FIRST+(self.draft.coat as i32+1)%COAT_COUNT as i32),("pointer",POINTER_FIRST),("toggle",SOUNDS_ID),("trackbar",OPACITY_ID),("language",LANGUAGE_ID),("reset",RESET_ID),("apply",APPLY_ID)]{
+  let w=self.child(id);let mut r=Rect::default();GetClientRect(w,&mut r);
+  if r.w()<=0||r.h()<=0{continue}if let Some(buf)=Scratch::new(null_mut(),r.w(),r.h()){
+   let ok=paint_argb(buf.dc,r,r,self.pal.surface,|dc|{
+    if id==LANGUAGE_ID{self.combo_paint(dc,r,w)}
+    else if id==OPACITY_ID{self.trackbar_paint(dc,w);}
+    else{SendMessageW(w,0x318,dc as usize,0x4|0x8);}
+   });
+   if ok{GdiFlush();out.push(audit_pixels(name,&buf,r,r));}
+  }
+ }
+ out
+}}
 unsafe fn state_of(w:H)->Option<&'static RefCell<State>>{let p=GetWindowLongPtrW(w,GWLP_USERDATA)as *const RefCell<State>;p.as_ref()}
 unsafe fn set_on_create(w:H,lp:isize)->isize{if lp==0{return 0}let p=*(lp as *const H);if p.is_null(){return 0}SetWindowLongPtrW(w,GWLP_USERDATA,p as isize);1}
 unsafe fn paint_proc(w:H,main:bool){let mut retry=false;let mut ps:PaintStruct=std::mem::zeroed();let dc=BeginPaint(w,&mut ps);if !dc.is_null(){let mut r=Rect::default();GetClientRect(w,&mut r);if let Some(cell)=state_of(w){if let Ok(st)=cell.try_borrow(){if st.glass{if !paint_glass(&st,dc,r,ps.rect,main){PostMessageW(st.main,GLASS_FALLBACK,0,0);if main{st.main_paint(dc,r,false)}else{st.panel_paint(dc,r,false)}}}else if main{st.main_paint(dc,r,false)}else{st.panel_paint(dc,r,false)}}else{retry=true;}}EndPaint(w,&ps);}if retry{InvalidateRect(w,null(),0);}}
@@ -370,8 +451,24 @@ unsafe fn common(w:H,m:u32,a:usize,b:isize,main:bool)->Option<isize>{
  if main&&m==GLASS_FALLBACK{if let Ok(mut st)=cell.try_borrow_mut(){st.glass_fault=true;st.theme(true);}return Some(0)}
  // PrintWindow/WM_PRINT uses the very same real native client-paint handlers.
  if m==0x318&&a!=0{if let Ok(st)=cell.try_borrow(){let mut r=Rect::default();GetClientRect(w,&mut r);if main{st.main_paint(a as H,r,false)}else{st.panel_paint(a as H,r,false)}}return Some(0)}
- if m==WM_DRAWITEM&&b!=0{let d=&*(b as *const DrawItem);if let Ok(st)=cell.try_borrow(){if st.glass{let mut item=*d;let ok=paint_argb(d.dc,d.rect,d.rect,None,st.pal.surface,|mem|{item.dc=mem;st.button_paint(&item);});if !ok{PostMessageW(st.main,GLASS_FALLBACK,0,0);}}else{st.button_paint(d);}}else if !d.hwnd.is_null()&&IsChild(w,d.hwnd)!=0{InvalidateRect(d.hwnd,null(),0);}return Some(1)}
- if m==0x4e&&b!=0{let hdr=&*(b as *const NmHeader);if hdr.code==(-12i32)as u32{if let Ok(st)=cell.try_borrow(){if hdr.from==st.child(OPACITY_ID){let n=&*(b as *const NmCustomDraw);if st.glass&&st.dark&&n.stage==1&&!n.dc.is_null(){let mut rc=Rect::default();GetClientRect(n.header.from,&mut rc);let mut q=*n;let mut painted=false;let ok=paint_argb(n.dc,rc,rc,None,st.pal.surface,|mem|{q.dc=mem;painted=st.dark_trackbar(&q);});if !ok{PostMessageW(st.main,GLASS_FALLBACK,0,0);}if painted&&ok{return Some(4)}}else if st.dark_trackbar(n){return Some(4)}}}else if !hdr.from.is_null()&&IsChild(w,hdr.from)!=0{InvalidateRect(hdr.from,null(),0);}}}
+ if m==WM_DRAWITEM&&b!=0{
+  let d=&*(b as *const DrawItem);
+  if let Ok(st)=cell.try_borrow(){
+   // Dropdown list itself is a real native popup outside the extended frame;
+   // leave list rows opaque for readability. Closed field is glass_child.
+   if !st.glass||in_glass_pass()||(d.id as i32==LANGUAGE_ID&&d.state&0x1000==0){st.button_paint(d);}
+   else{let mut item=*d;let ok=paint_argb(d.dc,d.rect,d.rect,st.pal.surface,|mem|{item.dc=mem;st.button_paint(&item);});if !ok{PostMessageW(st.main,GLASS_FALLBACK,0,0);}}
+  }else if !d.hwnd.is_null()&&IsChild(w,d.hwnd)!=0{InvalidateRect(d.hwnd,null(),0);}return Some(1)
+ }
+ if m==0x4e&&b!=0{let hdr=&*(b as *const NmHeader);if hdr.code==(-12i32)as u32{
+  if let Ok(st)=cell.try_borrow(){if hdr.from==st.child(OPACITY_ID){
+   let n=&*(b as *const NmCustomDraw);
+   if st.glass&&n.stage==1&&!n.dc.is_null()&&!in_glass_pass(){let mut rc=Rect::default();GetClientRect(n.header.from,&mut rc);let mut painted=false;
+    let ok=paint_argb(n.dc,rc,rc,st.pal.surface,|mem|{painted=st.trackbar_paint(mem,n.header.from);});
+    if !ok{PostMessageW(st.main,GLASS_FALLBACK,0,0);}if painted&&ok{return Some(4)}
+   }else if st.dark_trackbar(n){return Some(4)}
+  }}else if !hdr.from.is_null()&&IsChild(w,hdr.from)!=0{InvalidateRect(hdr.from,null(),0);}
+ }}
  if matches!(m,0x132|0x133|0x134|0x135|0x136|0x137|0x138){if let Ok(st)=cell.try_borrow(){SetBkMode(a as H,1);SetTextColor(a as H,st.pal.text);SetBkColor(a as H,st.pal.surface);if !st.panel_brush.is_null(){return Some(st.panel_brush as isize)}}}
  if m==0x10&&main{DestroyWindow(w);return Some(0)}
  if m==2&&main{KillTimer(w,2);if let Ok(st)=cell.try_borrow(){let _=st.post(12,w as isize);}return Some(0)}
@@ -421,10 +518,15 @@ impl SettingsWindow{
  pub fn set_status(&mut self,fps:Option<f64>,elapsed:f64,quiet:bool){if let Inner::Modern(w)=&mut self.inner{w.status(fps,elapsed,quiet)}}
  /// Isolated screenshot QA only; changes no global OS theme preference.
  #[doc(hidden)]pub fn set_theme_for_test(&mut self,dark:bool){if let Inner::Modern(w)=&mut self.inner{w.theme_override(dark)}}
+ #[doc(hidden)]pub fn glass_alpha_probe_for_test(&self)->Vec<GlassAudit>{match &self.inner{Inner::Modern(w)=>unsafe{w.state.borrow().audit_glass()},_=>Vec::new()}}
  #[doc(hidden)]pub fn backdrop_active_for_test(&self)->bool{match &self.inner{Inner::Modern(w)=>w.state.borrow().glass,_=>false}}
  #[doc(hidden)]pub fn set_glass_for_test(&mut self,force:Option<bool>){if let Inner::Modern(w)=&mut self.inner{let mut s=w.state.borrow_mut();s.glass_override=force;s.glass_fault=false;unsafe{s.theme(true);}}}
  /// The actual native child HWND, exposed for isolated UI QA (not a fake control model).
  #[doc(hidden)]pub fn control_for_test(&self,id:i32)->HWND{match &self.inner{Inner::Modern(w)=>HWND(w.state.borrow().child(id)),_=>HWND(null_mut())}}
 
 }
-#[cfg(test)]mod tests{use super::*;#[test]fn premultiplied_glass_pixels_are_bounded(){assert_eq!(glass_pixel(GLASS_CLEAR,0x00abcdef),0);assert_eq!(glass_pixel(0,0x00abcdef),0xff000000);assert_eq!(glass_pixel(0x00334455,0x00abcdef),0xff334455);let q=glass_pixel(0x00abcdef,0x00abcdef);assert_eq!(q>>24,248);assert!((q&255)<=248&&((q>>8)&255)<=248&&((q>>16)&255)<=248);}#[test]fn layout_repaint_is_deferred_and_covers_children(){assert_eq!(LAYOUT_MOVE_FLAGS&0x11c,0x11c);assert_eq!(LAYOUT_INVALIDATE_FLAGS&0x481,0x481);assert_eq!(LAYOUT_INVALIDATE_FLAGS&(0x100|0x200),0);}#[test]fn packed_roundtrip_and_invalid_inputs(){for c in 0..COAT_COUNT as u8{for size in [55,78,116]{for o in [10,55,100]{let mut s=Settings::default();s.coat=c;s.size=size;s.opacity=o;s.pointer=PointerMode::SystemDot;s.rate=RateMode::Fps30;s.auto_quiet=false;s.english=true;s.tight_follow=true;s.tight_sit=false;s.tight_prone=false;s.tight_wake=false;s.tight_rest=true;s.tight_dizzy=true;s.tight_board=true;assert_eq!(decode_apply(encode_apply(&s)),Some(s));}}}assert_eq!(decode_apply(encode_apply(&Settings::default())&0x7fffff),Some(Settings::default()));assert!(decode_apply(-1).is_none());assert!(decode_apply(1isize<<31).is_none());assert!(decode_apply(1<<23).is_none());assert!(decode_apply(0).is_none());}}
+#[cfg(test)]mod tests{use super::*;#[test]fn premultiplied_glass_pixels_are_bounded(){
+ assert_eq!(glass_pixel(0xffffff,0),0);assert_eq!(glass_pixel(0,0xffffff),0xff000000);assert_eq!(glass_pixel(0xffffff,0xffffff),0xffffffff);
+ for a in [A_BASE,A_SURFACE,A_CARD,A_BORDER,A_SELECTED,A_STATUS,255]{let q=glass_pixel(0x00abcdef,alpha_color(a));assert_eq!(q>>24,a);assert!((q&255)<=a&&((q>>8)&255)<=a&&((q>>16)&255)<=a);}
+ assert!(A_SURFACE>0&&A_SURFACE<200&&A_CARD<220&&A_SELECTED<230&&A_STATUS<220);
+}#[test]fn layout_repaint_is_deferred_and_covers_children(){assert_eq!(LAYOUT_MOVE_FLAGS&0x11c,0x11c);assert_eq!(LAYOUT_INVALIDATE_FLAGS&0x481,0x481);assert_eq!(LAYOUT_INVALIDATE_FLAGS&(0x100|0x200),0);}#[test]fn packed_roundtrip_and_invalid_inputs(){for c in 0..COAT_COUNT as u8{for size in [55,78,116]{for o in [10,55,100]{let mut s=Settings::default();s.coat=c;s.size=size;s.opacity=o;s.pointer=PointerMode::SystemDot;s.rate=RateMode::Fps30;s.auto_quiet=false;s.english=true;s.tight_follow=true;s.tight_sit=false;s.tight_prone=false;s.tight_wake=false;s.tight_rest=true;s.tight_dizzy=true;s.tight_board=true;assert_eq!(decode_apply(encode_apply(&s)),Some(s));}}}assert_eq!(decode_apply(encode_apply(&Settings::default())&0x7fffff),Some(Settings::default()));assert!(decode_apply(-1).is_none());assert!(decode_apply(1isize<<31).is_none());assert!(decode_apply(1<<23).is_none());assert!(decode_apply(0).is_none());}}

@@ -189,6 +189,20 @@ pub fn glass_probe(){let out="glass-results";std::fs::create_dir_all(out).unwrap
  capture_pair(&mut d,fx,false,out,"system");capture_pair(&mut d,fx,true,out,"system");
  d.set_glass_for_test(Some(false));capture_pair(&mut d,fx,false,out,"opaque");capture_pair(&mut d,fx,true,out,"opaque");
  d.set_glass_for_test(Some(true));capture_pair(&mut d,fx,false,out,"qa-forced");capture_pair(&mut d,fx,true,out,"qa-forced");
+ // Audit actual native DIBs in both themes, including a cream/white avatar.
+ // The screen fixture only proves real Acrylic when composition responds.
+ for dark in [false,true]{
+  d.set_theme_for_test(dark);tap(&d,CARD_FIRST+3);settle();full_redraw(d.hwnd().0);
+  let rows=d.glass_alpha_probe_for_test();assert_eq!(rows.len(),14,"all semantic regions returned");
+  for (name,zero,partial,opaque,bad,white) in rows{
+   println!("alpha-audit theme={} region={} zero={} partial={} opaque={} invalid_premul={} opaque_white={}",dark,name,zero,partial,opaque,bad,white);
+   assert_eq!(bad,0,"invalid premult in {name}");
+   assert!(partial>30,"opaque or empty semantic surface {name}");
+   if name=="preview"{assert!(opaque>100&&white>20,"white avatar must retain opaque highlights");}
+   if ["selected-card","ordinary-card","pointer","toggle","trackbar","language","reset","apply"].contains(&name.as_str()){assert!(opaque>5,"foreground lost in {name}");}
+  }
+  tap(&d,CARD_FIRST);settle();
+ }
  d.set_glass_for_test(None);
  d.close();DestroyWindow(fx);UnregisterClassW(c.as_ptr(),owner.inst.0);
  }}
