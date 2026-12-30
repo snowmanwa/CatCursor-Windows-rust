@@ -15,7 +15,7 @@ fn next_live_serial()->Option<u32>{LIVE_SERIAL.fetch_update(Ordering::Relaxed,Or
 fn appearance_value(s:&Settings,w:usize)->Option<isize>{match w{1=>Some(s.coat as isize),2=>Some(s.size as isize),3=>Some(s.opacity as isize),4=>Some(s.pointer as isize),_=>None}}
 fn valid_live(w:usize,v:isize)->bool{match w{1=>(0..COAT_COUNT as isize).contains(&v),2=>matches!(v,55|78|116),3=>(10..=100).contains(&v),4=>(0..=2).contains(&v),_=>false}}
 fn set_appearance(s:&mut Settings,w:usize,v:isize){if valid_live(w,v){match w{1=>s.coat=v as u8,2=>s.size=v as u16,3=>s.opacity=v as u8,4=>s.pointer=PointerMode::from_index(v as i32),_=>{}}}}
-pub fn encode_live(w:usize,v:isize,serial:u32)->Option<isize>{if !valid_live(w,v)||serial==0||serial>LIVE_SERIAL_MAX{return None}Some((((serial<<9)|((v as u32)<<2)|((w-1)as u32))as isize))}
+pub fn encode_live(w:usize,v:isize,serial:u32)->Option<isize>{if !valid_live(w,v)||serial==0||serial>LIVE_SERIAL_MAX{return None}Some(((serial<<9)|((v as u32)<<2)|((w-1)as u32))as isize)}
 pub fn decode_live(raw:isize)->Option<(usize,isize,u32)>{let q=u32::try_from(raw).ok()?;if q&0x80000000!=0{return None}let w=(q&3)as usize+1;let v=((q>>2)&127)as isize;let serial=q>>9;if serial==0||!valid_live(w,v){return None}Some((w,v,serial))}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]struct PendingLive{serial:u32,value:isize}
 #[derive(Default)]struct LiveDraft{pending:[Option<PendingLive>;4]}
@@ -351,12 +351,12 @@ impl State{
  unsafe fn ack_live(&mut self,serial:u32,w:usize,s:&Settings,success:bool){
   let old=self.draft;
   if let Some(ok)=self.live.ack(&mut self.applied,&mut self.draft,serial,w,s,success){
-   self.action_failed=!ok;self.sync_appearance(w,&old);
+   if !ok{self.action_failed=true;}self.sync_appearance(w,&old);
    if w==1||w==4||!ok{InvalidateRect(self.main,null(),0);}
   }
  }
- unsafe fn ack_preferences(&mut self,s:&Settings){if let Some(sent)=self.pref_pending.take(){let ok=preferences_equal(&sent,s);copy_preferences(&mut self.applied,s);self.action_failed=!ok;self.sync();}}
- unsafe fn ack_startup(&mut self,value:bool){if let Some(sent)=self.startup_pending.take(){self.startup=value;self.action_failed=sent!=value;self.sync();}}
+ unsafe fn ack_preferences(&mut self,s:&Settings){if let Some(sent)=self.pref_pending.take(){let ok=preferences_equal(&sent,s);copy_preferences(&mut self.applied,s);if !ok{self.action_failed=true;}self.sync();}}
+ unsafe fn ack_startup(&mut self,value:bool){if let Some(sent)=self.startup_pending.take(){self.startup=value;if sent!=value{self.action_failed=true;}self.sync();}}
  unsafe fn theme(&mut self,force:bool){let dark=self.theme_override.unwrap_or_else(||!light_system());let wanted=self.glass_controls&&!self.glass_fault&&self.glass_override.unwrap_or_else(allow_system_glass);if !force&&dark==self.dark&&wanted==self.glass_wanted{return}self.glass_wanted=wanted;
   self.dark=dark;self.pal=Palette::get(dark);let b=CreateSolidBrush(self.pal.surface);if !b.is_null(){let old=self.panel_brush;self.panel_brush=b;if !old.is_null(){DeleteObject(old);}}
   let d=dark as i32;let p=(&d as *const i32).cast();if DwmSetWindowAttribute(self.main,20,p,4)<0{DwmSetWindowAttribute(self.main,19,p,4);}self.glass=system_backdrop(self.main,wanted);
@@ -394,7 +394,7 @@ impl State{
   match id{CARD_FIRST..=CARD_LAST=>{self.live_change(1,(id-CARD_FIRST)as isize);return},POINTER_FIRST..=2122=>{self.live_change(4,(id-POINTER_FIRST)as isize);return},SIZE_FIRST..=2132=>{self.live_change(2,[55,78,116][(id-SIZE_FIRST)as usize]);return},RATE_FIRST..=2142=>self.draft.rate=RateMode::from_index(id-RATE_FIRST),
   SHAPES_ID if self.draft.pointer==PointerMode::Laser=>self.draft.shapes=!self.draft.shapes,SOUNDS_ID=>self.draft.sounds=!self.draft.sounds,BAKED_ID=>self.draft.baked=!self.draft.baked,QUIET_ID=>self.draft.auto_quiet=!self.draft.auto_quiet,STARTUP_ID=>self.startup_draft=!self.startup_draft,UPDATES_ID=>self.draft.updates=!self.draft.updates,
   TIGHT_FIRST..=TIGHT_LAST if self.draft.tight_available()&&(id==TIGHT_FIRST||self.draft.tight_follow)=>{let i=(id-TIGHT_FIRST)as usize;self.draft.set_tight_option(i,!self.draft.tight_options()[i]);},
-  RESET_ID=>{let defaults=Settings::default();for w in 1..=4{self.live_change(w,appearance_value(&defaults,w).unwrap());}copy_preferences(&mut self.draft,&defaults);self.startup_draft=false;},
+  RESET_ID=>{let defaults=Settings::default();self.action_failed=false;let mut any_failed=false;for w in 1..=4{self.live_change(w,appearance_value(&defaults,w).unwrap());any_failed|=self.action_failed;}self.action_failed=any_failed;copy_preferences(&mut self.draft,&defaults);self.startup_draft=false;},
   APPLY_ID=>{
    self.action_failed=false;
    if self.pref_pending.is_none()&&!preferences_equal(&self.draft,&self.applied){
@@ -625,7 +625,7 @@ impl SettingsWindow{
  #[test]fn bounded_live_protocol(){
   for (w,values) in [(1,(0..COAT_COUNT as isize).collect::<Vec<_>>()),(2,vec![55,78,116]),(3,vec![10,11,55,100]),(4,vec![0,1,2])]{for v in values{for n in [1,LIVE_SERIAL_MAX]{assert_eq!(decode_live(encode_live(w,v,n).unwrap()),Some((w,v,n)));}}}
   for (w,v,n) in [(0,1,1),(5,1,1),(1,COAT_COUNT as isize,1),(2,56,1),(3,101,1),(4,3,1),(1,1,0),(1,1,LIVE_SERIAL_MAX+1)]{assert!(encode_live(w,v,n).is_none());}
-  assert!(decode_live(-1).is_none());assert!(decode_live(0).is_none());assert!(decode_live((1isize<<31)).is_none());
+  assert!(decode_live(-1).is_none());assert!(decode_live(0).is_none());assert!(decode_live(1isize<<31).is_none());
  }
  #[test]fn live_aba_stale_refresh_and_ack_never_rollback(){
   let mut applied=Settings::default();let mut draft=applied;draft.baked=true;draft.rate=RateMode::Fps30;
