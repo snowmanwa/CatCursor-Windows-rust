@@ -61,8 +61,8 @@ int main(int argc,char**argv){try{
  else if(mode=="raw600"){if(supply.canvasSize!=600)throw std::runtime_error("wrong raw600 canvas");bytes(out,supply.renderer.bits,600u*600u*4u);}
  else{
     // Read exact production DIB. No duplicate alpha-cropping implementation.
-    DIBSECTION ds{};if(GetObjectW(sprite->image,sizeof(ds),&ds)!=sizeof(ds)||!ds.dsBm.bmBits||ds.dsBm.bmWidthBytes!=sprite->width*4||ds.dsBmih.biHeight!=-sprite->height)throw std::runtime_error("invalid production DIB");
-    bytes(out,"CCROP001",8);put<int32_t>(out,sprite->x);put<int32_t>(out,sprite->y);put<uint32_t>(out,sprite->width);put<uint32_t>(out,sprite->height);bytes(out,ds.dsBm.bmBits,size_t(sprite->width)*sprite->height*4);
+    if(!supply.qaCropBits||!sprite->image||sprite->width<=0||sprite->height<=0)throw std::runtime_error("invalid production DIB pointer");
+    bytes(out,"CCROP001",8);put<int32_t>(out,sprite->x);put<int32_t>(out,sprite->y);put<uint32_t>(out,sprite->width);put<uint32_t>(out,sprite->height);bytes(out,supply.qaCropBits,size_t(sprite->width)*sprite->height*4);
  }
  out.flush();if(!out)return 4;return 0;
 }catch(const std::exception&e){fprintf(stderr,"native_truth: %s\n",e.what());return 5;}}

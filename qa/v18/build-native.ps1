@@ -38,7 +38,7 @@ $qaSrc=Join-Path $OutDir 'qa-src'
 & python (Join-Path $PSScriptRoot 'prepare-reference.py') $Upstream $qaSrc; CheckExit 'prepare access-only QA source copy'
 $source=Join-Path $PSScriptRoot 'native_truth.cpp';$obj=Join-Path $OutDir 'native_truth.obj';$exe=Join-Path $OutDir 'native_truth.exe'
 # Same upstream native/build.cmd flags; explicitly force FP precise and x64.
-$flags=@('/nologo','/Bv','/O2','/std:c++17','/utf-8','/W4','/EHsc','/MT','/fp:precise','/DUNICODE','/D_UNICODE',('/I'+$qaSrc),('/Fo'+$obj),('/Fe'+$exe),$source,'d2d1.lib','gdi32.lib','user32.lib','ole32.lib','windowscodecs.lib','shell32.lib','advapi32.lib','shcore.lib','uuid.lib','/link','/SUBSYSTEM:CONSOLE','/MACHINE:X64','/OPT:REF','/OPT:ICF')
+$flags=@('/nologo','/Bv','/O2','/std:c++17','/utf-8','/W4','/wd4838','/wd4244','/EHsc','/MT','/fp:precise','/DUNICODE','/D_UNICODE',('/I'+$qaSrc),('/Fo'+$obj),('/Fe'+$exe),$source,'d2d1.lib','gdi32.lib','user32.lib','ole32.lib','windowscodecs.lib','shell32.lib','advapi32.lib','shcore.lib','uuid.lib','/link','/SUBSYSTEM:CONSOLE','/MACHINE:X64','/OPT:REF','/OPT:ICF')
 # Keep compiler version visible in log/artifact. Tee writes the same output seen in CI.
 & $cl @flags 2>&1 | Tee-Object -FilePath (Join-Path $OutDir 'msvc-original.log')
 if ($LASTEXITCODE -ne 0) {

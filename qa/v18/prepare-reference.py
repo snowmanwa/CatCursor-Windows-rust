@@ -9,15 +9,18 @@ shutil.copytree(source,out)
 def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 g=out/"graphics.h";s=g.read_text(encoding="utf-8")
 replacements=[
- ("class SpriteSupply {","class SpriteSupply {\npublic:\n    bool qaFixedCanvas=false; // QA-only observation mode"),
+ ("class SpriteSupply {","class SpriteSupply {\npublic:\n    bool qaFixedCanvas=false; // QA-only observation mode\n    const void* qaCropBits=nullptr; // pointer into the actual returned DIB lifetime"),
  ("canvasSize=initialCanvas(scale);","canvasSize=qaFixedCanvas?600:initialCanvas(scale);"),
  ("if(clipped && canvasSize<1280)","if(!qaFixedCanvas && clipped && canvasSize<1280)"),
 ]
 for old,new in replacements:
  if s.count(old)!=1:raise ValueError(f"pinned graphics.h adapter anchor appears {s.count(old)} times: {old}")
  s=s.replace(old,new)
+needle="check(s->image!=nullptr&&bits!=nullptr);"
+if s.count(needle)!=2:raise ValueError("pinned production DIB creation anchors changed")
+s=s.replace(needle,needle+" qaCropBits=bits;")
 target=out/"graphics_qa.h";target.write_text(s,encoding="utf-8")
-journal={"graphics_sha256":sha(source/"graphics.h"),"qa_graphics_sha256":sha(target),"adapter_replacements":replacements,"explicit_tail_casts":0}
+journal={"graphics_sha256":sha(source/"graphics.h"),"qa_graphics_sha256":sha(target),"adapter_replacements":replacements,"crop_bits_observation":"pointer at actual CreateDIBSection, two anchors","explicit_tail_casts":0}
 tail=out/"rig/rest_clips_gen.h"
 journal["upstream_rest_clips_sha256"]=sha(source/"rig/rest_clips_gen.h")
 if a.explicit_tail_casts:
