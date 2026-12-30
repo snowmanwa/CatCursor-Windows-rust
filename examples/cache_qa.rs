@@ -235,7 +235,17 @@ fn extra_samples(run:&Path)->Q<(usize,usize)>{
  io(w.flush())?;println!("Rabbit prior-frame order probe: {changed}/{total} differ (reported separately, not hidden)");Ok((n,changed))
 }
 
+fn sequence_run(parent:&Path)->Q<()>{
+ sha_selftest()?;let run=new_run(parent)?;let _root=isolate(&run)?;let mut w=BufWriter::new(io(File::create(run.join("sequence.csv")))?);io(writeln!(w,"step,label,id,scale_bits,w,h,x,y,bgra_sha256,collision_sha256"))?;
+ let rabbit=frame_ids(11);let skin=animals_gen::skin_at(11).unwrap();let hook=animal_hooks::hooks_for_skin(skin).unwrap();let mut lo=(f64::INFINITY,0);let mut hi=(f64::NEG_INFINITY,0);
+ for &id in &rabbit{let k=(id>>16)as usize;if k>=16{continue}let m=META[k];let l=id&4095;let yaw=if m.dirs==1{-pose::PI/4.}else{pose::TAU*(l/m.count)as f64/m.dirs as f64};let mut p=pose::make_frame_pose(m.key,l%m.count,m.count,yaw,Some(skin.coat));hook.pose(&mut p,&skin.spec);if p.rabTip<lo.0{lo=(p.rabTip,id)}if p.rabTip>hi.0{hi=(p.rabTip,id)}}
+ check(lo.0<hi.0,"missing rabbit extremes")?;let mut c=FrameCache::new();let mut serial=0usize;let mut request=|c:&mut FrameCache,label:&str,id:u32,scale:f64|->Q<()>{let f=c.frame(id,scale)?;let mut p=Vec::new();for k in 0..16{let a=k as f64*std::f64::consts::TAU/16.;let q=super::render::place(&f,(12.,40.),(12.+2.*a.cos(),40.+2.*a.sin()),20.,43.);p.extend_from_slice(&q.0.to_bits().to_le_bytes());p.extend_from_slice(&q.1.to_bits().to_le_bytes());}io(writeln!(w,"{serial},{label},{id:08x},{:016x},{},{},{},{},{},{}",scale.to_bits(),f.width,f.height,f.x,f.y,sha(&f.pixels),sha(&p)))?;serial+=1;Ok(())};
+ let cats=frame_ids(0);for i in [0,23,95,96,127,480,799,820,845,957,1180,1400,1490,1600,1633]{let id=rabbit[i];if id==lo.1||id==hi.1{continue}c.clear();request(&mut c,"prime_lo",lo.1,SCALE)?;request(&mut c,"first",id,SCALE)?;request(&mut c,"prime_hi",hi.1,SCALE)?;for &j in cats.iter().take(80){request(&mut c,"pressure80",j,SCALE)?;}request(&mut c,"old_logical_hit",id,SCALE)?;request(&mut c,"next",rabbit[(i+1)%1634],SCALE)?;request(&mut c,"dpi_other",id,0.3438)?;request(&mut c,"dpi_return",id,SCALE)?;}
+ c.clear();request(&mut c,"old_eviction_lo",lo.1,SCALE)?;request(&mut c,"old_eviction_first",rabbit[23],SCALE)?;for &j in cats.iter().take(520){request(&mut c,"pressure520",j,0.78)?;}request(&mut c,"old_eviction_hi",hi.1,SCALE)?;request(&mut c,"old_eviction_return",rabbit[23],SCALE)?;
+ c.clear();request(&mut c,"after_clear",rabbit[23],SCALE)?;drop(request);io(w.flush())?;println!("sequence {} rows: {}",serial,run.display());Ok(())
+}
 pub fn run(parent:&Path)->Q<()>{
+ if std::env::var_os("CC_CACHE_SEQUENCE").is_some(){return sequence_run(parent);}
  sha_selftest()?;let run=new_run(parent)?;println!("QA output directory {}",run.display());let root=isolate(&run)?;io(fs::create_dir_all(&root))?;
  let old3=root.parent().unwrap().join("frame-cache-v3");let old5=root.parent().unwrap().join("frame-cache-v5");io(fs::create_dir(&old3))?;io(fs::create_dir(&old5))?;
  let old_name=format!("cat-0-{}.ccrp",(SCALE*10000.).round()as u32);let p3=old3.join(&old_name);let p5=old5.join(&old_name);
