@@ -2,11 +2,46 @@
 //! No WebView, newly synthesized animal art, system-theme writes, or actual input injection.
 #![allow(non_snake_case)]
 use crate::{config::{Settings,PointerMode,RateMode,COAT_ZH,COAT_EN,COAT_COUNT},settings_ui::{SettingsDialog,SETTINGS_MESSAGE}};
-use std::{cell::RefCell,ffi::c_void,io,ptr::{null,null_mut}};
+use std::{cell::RefCell,ffi::c_void,io,ptr::{null,null_mut},sync::atomic::{AtomicU32,Ordering}};
 use windows::Win32::{Foundation::{HINSTANCE,HWND},UI::WindowsAndMessaging::MSG};
 type H=*mut c_void;
 const APP:u32=SETTINGS_MESSAGE;
-pub const PREVIEW_SOUND:usize=15;pub const APPLY_MODERN:usize=16;
+pub const PREVIEW_SOUND:usize=15;pub const APPLY_MODERN:usize=16;pub const LIVE_MODERN:usize=24;
+// Appearance posts carry only bounded scalars, never window pointers. A process-wide
+// non-reused serial keeps an old dialog's queued ACK from affecting a new dialog.
+const LIVE_SERIAL_MAX:u32=(1<<22)-1;
+static LIVE_SERIAL:AtomicU32=AtomicU32::new(1);
+fn next_live_serial()->Option<u32>{LIVE_SERIAL.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|v|if v<=LIVE_SERIAL_MAX{Some(v+1)}else{None}).ok()}
+fn appearance_value(s:&Settings,w:usize)->Option<isize>{match w{1=>Some(s.coat as isize),2=>Some(s.size as isize),3=>Some(s.opacity as isize),4=>Some(s.pointer as isize),_=>None}}
+fn valid_live(w:usize,v:isize)->bool{match w{1=>(0..COAT_COUNT as isize).contains(&v),2=>matches!(v,55|78|116),3=>(10..=100).contains(&v),4=>(0..=2).contains(&v),_=>false}}
+fn set_appearance(s:&mut Settings,w:usize,v:isize){if valid_live(w,v){match w{1=>s.coat=v as u8,2=>s.size=v as u16,3=>s.opacity=v as u8,4=>s.pointer=PointerMode::from_index(v as i32),_=>{}}}}
+pub fn encode_live(w:usize,v:isize,serial:u32)->Option<isize>{if !valid_live(w,v)||serial==0||serial>LIVE_SERIAL_MAX{return None}Some((((serial<<9)|((v as u32)<<2)|((w-1)as u32))as isize))}
+pub fn decode_live(raw:isize)->Option<(usize,isize,u32)>{let q=u32::try_from(raw).ok()?;if q&0x80000000!=0{return None}let w=(q&3)as usize+1;let v=((q>>2)&127)as isize;let serial=q>>9;if serial==0||!valid_live(w,v){return None}Some((w,v,serial))}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]struct PendingLive{serial:u32,value:isize}
+#[derive(Default)]struct LiveDraft{pending:[Option<PendingLive>;4]}
+impl LiveDraft{
+ fn waiting(&self,w:usize)->bool{self.pending.get(w.wrapping_sub(1)).is_some_and(Option::is_some)}
+ fn record(&mut self,draft:&mut Settings,w:usize,value:isize,serial:u32){debug_assert!(encode_live(w,value,serial).is_some());self.pending[w-1]=Some(PendingLive{serial,value});set_appearance(draft,w,value);}
+ // Only a matching latest ACK may retire its field. Do NOT copy the whole
+ // snapshot: other fields can have newer pending posts (and preference drafts).
+ fn ack(&mut self,applied:&mut Settings,draft:&mut Settings,serial:u32,w:usize,s:&Settings,success:bool)->Option<bool>{
+  let i=w.checked_sub(1)?;let p=*self.pending.get(i)?.as_ref()?;if p.serial!=serial{return None}
+  let v=appearance_value(s,w)?;self.pending[i]=None;
+  set_appearance(applied,w,v);set_appearance(draft,w,v);
+  Some(success&&v==p.value)
+ }
+}
+fn preferences_equal(a:&Settings,b:&Settings)->bool{let mut q=*a;for w in 1..=4{set_appearance(&mut q,w,appearance_value(b,w).unwrap());}q==*b}
+fn copy_preferences(dst:&mut Settings,src:&Settings){let live=[dst.coat as isize,dst.size as isize,dst.opacity as isize,dst.pointer as isize];*dst=*src;for(w,v)in live.into_iter().enumerate(){set_appearance(dst,w+1,v);}}
+fn refresh_draft(draft:&mut Settings,old:&Settings,new:&Settings,live:&LiveDraft,pref_pending:bool){
+ // Refresh committed fields individually. An unrelated live update must not
+ // replace staged preference edits. While Apply is in flight, even an edit
+ // back to the old applied value counts as a new draft until its ACK arrives.
+ if !pref_pending{macro_rules! adopt{($($f:ident),+)=>{$(if draft.$f==old.$f{draft.$f=new.$f;})+}}
+  adopt!(shapes,sounds,baked,updates,english,rate,auto_quiet,tight_follow,tight_sit,tight_prone,tight_wake,tight_rest,tight_dizzy,tight_board);
+ }
+ for w in 1..=4{if !live.waiting(w){set_appearance(draft,w,appearance_value(new,w).unwrap());}}
+}
 // Packed, bounded value only; never a pointer received through WM_APP.
 pub fn encode_apply(s:&Settings)->isize{
  let z=match s.size{55=>0,116=>2,_=>1}; let mut v=u32::from(s.coat.min((COAT_COUNT-1) as u8))|(z<<4)|(u32::from(s.opacity.clamp(10,100))<<6)|((s.pointer as u32)<<13);
@@ -199,12 +234,12 @@ unsafe fn write(dc:H,s:&str,mut r:Rect,font:H,c:u32,flags:u32){if r.w()<=0||r.h(
 const CENTER:u32=1|4|0x20|0x8000;const LEFT:u32=4|0x20|0x8000;const WRAP:u32=0x10;
 unsafe fn gradient(dc:H,r:Rect,a:u32,b:u32){let strips=32;for i in 0..strips{let c=|sh:u32|{let x=((a>>sh)&255)as i32;let y=((b>>sh)&255)as i32;(x+(y-x)*i/(strips-1))as u32};let t=r.t+r.h()*i/strips;let bot=r.t+r.h()*(i+1)/strips;solid(dc,Rect{l:r.l,t,r:r.r,b:bot},c(0)|(c(8)<<8)|(c(16)<<16));}}
 struct State{
- main:H,panel:H,owner:H,instance:H,controls:Vec<(i32,H)>,applied:Settings,draft:Settings,startup:bool,startup_draft:bool,paused:bool,quiet:bool,hint:String,fps:Option<f64>,elapsed:f64,
+ main:H,panel:H,owner:H,instance:H,controls:Vec<(i32,H)>,applied:Settings,draft:Settings,live:LiveDraft,pref_pending:Option<Settings>,startup_pending:Option<bool>,action_failed:bool,startup:bool,startup_draft:bool,paused:bool,quiet:bool,hint:String,fps:Option<f64>,elapsed:f64,
  dpi:u32,dark:bool,theme_override:Option<bool>,glass:bool,glass_wanted:bool,glass_fault:bool,glass_controls:bool,glass_override:Option<bool>,pal:Palette,font:H,small:H,bold:H,large:H,panel_brush:H,images:Vec<H>,image_bits:Vec<*const u32>,image_dc:H,mask_pet:Option<Scratch>,
  left:i32,preview:i32,scroll:i32,scroll_max:i32,total:i32,sections:[Rect;4],panel_w:i32,view_h:i32,cols:i32,card_y:i32,row_display:i32,row_pref:i32
 }
 impl State{
- fn new(owner:H,instance:H,s:&Settings,paused:bool,startup:bool,hint:&str)->Self{let dark=!light_system();Self{main:null_mut(),panel:null_mut(),owner,instance,controls:vec![],applied:*s,draft:*s,startup,startup_draft:startup,paused,quiet:false,hint:hint.into(),fps:None,elapsed:0.,dpi:96,dark,theme_override:None,glass:false,glass_wanted:false,glass_fault:false,glass_controls:true,glass_override:None,pal:Palette::get(dark),font:null_mut(),small:null_mut(),bold:null_mut(),large:null_mut(),panel_brush:null_mut(),images:vec![],image_bits:vec![],image_dc:null_mut(),mask_pet:None,left:240,preview:200,scroll:0,scroll_max:0,total:0,sections:[Rect::default();4],panel_w:772,view_h:600,cols:4,card_y:42,row_display:0,row_pref:0}}
+ fn new(owner:H,instance:H,s:&Settings,paused:bool,startup:bool,hint:&str)->Self{let dark=!light_system();Self{main:null_mut(),panel:null_mut(),owner,instance,controls:vec![],applied:*s,draft:*s,live:LiveDraft::default(),pref_pending:None,startup_pending:None,action_failed:false,startup,startup_draft:startup,paused,quiet:false,hint:hint.into(),fps:None,elapsed:0.,dpi:96,dark,theme_override:None,glass:false,glass_wanted:false,glass_fault:false,glass_controls:true,glass_override:None,pal:Palette::get(dark),font:null_mut(),small:null_mut(),bold:null_mut(),large:null_mut(),panel_brush:null_mut(),images:vec![],image_bits:vec![],image_dc:null_mut(),mask_pet:None,left:240,preview:200,scroll:0,scroll_max:0,total:0,sections:[Rect::default();4],panel_w:772,view_h:600,cols:4,card_y:42,row_display:0,row_pref:0}}
  fn tr<'a>(&self,z:&'a str,e:&'a str)->&'a str{if self.draft.english{e}else{z}}
  fn coat_name(&self,i:usize)->&'static str{if self.draft.english{COAT_EN[i.min(COAT_COUNT-1)]}else{COAT_ZH[i.min(COAT_COUNT-1)]}}
  fn px(&self,v:i32)->i32{((v as i64*self.dpi as i64+if v>=0{48}else{-48})/96)as i32}
@@ -212,7 +247,8 @@ impl State{
  fn pr(&self,r:Rect)->Rect{Rect{l:self.px(r.l),t:self.px(r.t),r:self.px(r.r),b:self.px(r.b)}}
  fn panel_rect(&self,r:Rect)->Rect{self.pr(Rect{l:r.l,t:r.t-self.scroll,r:r.r,b:r.b-self.scroll})}
  fn child(&self,id:i32)->H{self.controls.iter().find(|(i,_)|*i==id).map(|(_,h)|*h).unwrap_or(null_mut())}
- fn dirty(&self)->bool{self.draft!=self.applied||self.startup!=self.startup_draft}
+ fn dirty(&self)->bool{!preferences_equal(&self.draft,&self.applied)||self.startup!=self.startup_draft}
+ fn apply_ready(&self)->bool{(self.pref_pending.is_none()&&!preferences_equal(&self.draft,&self.applied))||(self.startup_pending.is_none()&&self.startup!=self.startup_draft)}
  unsafe fn post(&self,id:usize,val:isize)->bool{PostMessageW(self.owner,APP,id,val)!=0}
  unsafe fn image_init(&mut self)->io::Result<()>{
   self.image_dc=CreateCompatibleDC(null_mut());if self.image_dc.is_null(){return Err(io::Error::last_os_error())}
@@ -286,10 +322,41 @@ impl State{
   for(id,c)in &self.controls{if *id!=LANGUAGE_ID&&*id!=OPACITY_ID{let l=self.label(*id);SetWindowTextW(*c,wide(&l).as_ptr());}}
   SendMessageW(self.child(LANGUAGE_ID),0x14e,self.draft.english as usize,0);SendMessageW(self.child(OPACITY_ID),0x405,1,self.draft.opacity as isize);
   EnableWindow(self.child(SHAPES_ID),(self.draft.pointer==PointerMode::Laser)as i32);
-  for id in TIGHT_FIRST..=TIGHT_LAST{EnableWindow(self.child(id),(self.draft.tight_available()&&(id==TIGHT_FIRST||self.draft.tight_follow)) as i32);}EnableWindow(self.child(PREVIEW_ID),(!self.quiet&&!self.paused&&self.applied.sounds&&self.draft.sounds)as i32);EnableWindow(self.child(APPLY_ID),self.dirty()as i32);
+  for id in TIGHT_FIRST..=TIGHT_LAST{EnableWindow(self.child(id),(self.draft.tight_available()&&(id==TIGHT_FIRST||self.draft.tight_follow)) as i32);}EnableWindow(self.child(PREVIEW_ID),(!self.quiet&&!self.paused&&self.applied.sounds&&self.draft.sounds)as i32);EnableWindow(self.child(APPLY_ID),self.apply_ready()as i32);
   SetWindowTextW(self.main,wide(&format!("{} · v{}",self.tr("CatCursor 设置","CatCursor Settings"),env!("CARGO_PKG_VERSION"))).as_ptr());self.repaint();
  }
  unsafe fn repaint(&self){if !self.main.is_null(){InvalidateRect(self.main,null(),0);}if !self.panel.is_null(){InvalidateRect(self.panel,null(),0);}for (_,h)in &self.controls{InvalidateRect(*h,null(),0);}}
+ // Target only appearance controls. Slider drag never resets every button,
+ // label, combo, or the entire scrollbar subtree on each WM_HSCROLL.
+ unsafe fn sync_appearance(&self,w:usize,old:&Settings){
+  match w{
+   1=>{for i in [old.coat,self.draft.coat]{InvalidateRect(self.child(CARD_FIRST+i as i32),null(),0);}
+    for id in TIGHT_FIRST..=TIGHT_LAST{EnableWindow(self.child(id),(self.draft.tight_available()&&(id==TIGHT_FIRST||self.draft.tight_follow))as i32);}
+    InvalidateRect(self.main,null(),0);
+   },
+   2=>{for id in SIZE_FIRST..=SIZE_FIRST+2{InvalidateRect(self.child(id),null(),0);}},
+   3=>{let h=self.child(OPACITY_ID);if SendMessageW(h,0x400,0,0)!=self.draft.opacity as isize{SendMessageW(h,0x405,1,self.draft.opacity as isize);}let q=self.panel_rect(Rect::new(self.panel_w-60,self.row_display+128,50,33));InvalidateRect(self.panel,&q,0);},
+   4=>{for id in POINTER_FIRST..=POINTER_FIRST+2{InvalidateRect(self.child(id),null(),0);}EnableWindow(self.child(SHAPES_ID),(self.draft.pointer==PointerMode::Laser)as i32);InvalidateRect(self.main,null(),0);},
+   _=>{}
+  }
+ }
+ unsafe fn live_change(&mut self,w:usize,value:isize){
+  if !valid_live(w,value)||appearance_value(&self.draft,w)==Some(value){return}
+  let old=self.draft;let prior_error=self.action_failed;
+  if let Some(serial)=next_live_serial(){if let Some(payload)=encode_live(w,value,serial){if self.post(LIVE_MODERN,payload){self.live.record(&mut self.draft,w,value,serial);self.action_failed=false;self.sync_appearance(w,&old);if prior_error||w==1{InvalidateRect(self.main,null(),0);}return}}}
+  // Post failed (or serial exhausted): do not replace the previous pending value.
+  // In particular, restore the slider's actual native thumb to the displayed value.
+  self.action_failed=true;self.sync_appearance(w,&old);InvalidateRect(self.main,null(),0);
+ }
+ unsafe fn ack_live(&mut self,serial:u32,w:usize,s:&Settings,success:bool){
+  let old=self.draft;
+  if let Some(ok)=self.live.ack(&mut self.applied,&mut self.draft,serial,w,s,success){
+   self.action_failed=!ok;self.sync_appearance(w,&old);
+   if w==1||w==4||!ok{InvalidateRect(self.main,null(),0);}
+  }
+ }
+ unsafe fn ack_preferences(&mut self,s:&Settings){if let Some(sent)=self.pref_pending.take(){let ok=preferences_equal(&sent,s);copy_preferences(&mut self.applied,s);self.action_failed=!ok;self.sync();}}
+ unsafe fn ack_startup(&mut self,value:bool){if let Some(sent)=self.startup_pending.take(){self.startup=value;self.action_failed=sent!=value;self.sync();}}
  unsafe fn theme(&mut self,force:bool){let dark=self.theme_override.unwrap_or_else(||!light_system());let wanted=self.glass_controls&&!self.glass_fault&&self.glass_override.unwrap_or_else(allow_system_glass);if !force&&dark==self.dark&&wanted==self.glass_wanted{return}self.glass_wanted=wanted;
   self.dark=dark;self.pal=Palette::get(dark);let b=CreateSolidBrush(self.pal.surface);if !b.is_null(){let old=self.panel_brush;self.panel_brush=b;if !old.is_null(){DeleteObject(old);}}
   let d=dark as i32;let p=(&d as *const i32).cast();if DwmSetWindowAttribute(self.main,20,p,4)<0{DwmSetWindowAttribute(self.main,19,p,4);}self.glass=system_backdrop(self.main,wanted);
@@ -324,16 +391,32 @@ impl State{
  unsafe fn scroll_to(&mut self,y:i32){let v=y.clamp(0,self.scroll_max);if v!=self.scroll{self.scroll=v;self.layout_panel();}}
  unsafe fn scroll_msg(&mut self,code:usize){let old=self.scroll;let mut s=ScrollInfo{size:std::mem::size_of::<ScrollInfo>()as u32,mask:0x10,min:0,max:0,page:0,pos:0,track:0};GetScrollInfo(self.panel,1,&mut s);let n=match code&0xffff{0=>old-28,1=>old+28,2=>old-self.view_h+32,3=>old+self.view_h-32,4|5=>s.track,6=>0,7=>self.scroll_max,_=>old};self.scroll_to(n);}
  unsafe fn button(&mut self,id:i32,notify:u16){if id==LANGUAGE_ID&&notify==1{self.draft.english=SendMessageW(self.child(id),0x147,0,0)==1;self.sync();return}if notify!=0{return}
-  match id{CARD_FIRST..=CARD_LAST=>self.draft.coat=(id-CARD_FIRST)as u8,POINTER_FIRST..=2122=>self.draft.pointer=PointerMode::from_index(id-POINTER_FIRST),SIZE_FIRST..=2132=>self.draft.size=[55,78,116][(id-SIZE_FIRST)as usize],RATE_FIRST..=2142=>self.draft.rate=RateMode::from_index(id-RATE_FIRST),
+  match id{CARD_FIRST..=CARD_LAST=>{self.live_change(1,(id-CARD_FIRST)as isize);return},POINTER_FIRST..=2122=>{self.live_change(4,(id-POINTER_FIRST)as isize);return},SIZE_FIRST..=2132=>{self.live_change(2,[55,78,116][(id-SIZE_FIRST)as usize]);return},RATE_FIRST..=2142=>self.draft.rate=RateMode::from_index(id-RATE_FIRST),
   SHAPES_ID if self.draft.pointer==PointerMode::Laser=>self.draft.shapes=!self.draft.shapes,SOUNDS_ID=>self.draft.sounds=!self.draft.sounds,BAKED_ID=>self.draft.baked=!self.draft.baked,QUIET_ID=>self.draft.auto_quiet=!self.draft.auto_quiet,STARTUP_ID=>self.startup_draft=!self.startup_draft,UPDATES_ID=>self.draft.updates=!self.draft.updates,
   TIGHT_FIRST..=TIGHT_LAST if self.draft.tight_available()&&(id==TIGHT_FIRST||self.draft.tight_follow)=>{let i=(id-TIGHT_FIRST)as usize;self.draft.set_tight_option(i,!self.draft.tight_options()[i]);},
-  RESET_ID=>{self.draft=Settings::default();self.startup_draft=false;},
-  APPLY_ID=>{if self.draft!=self.applied{let _=self.post(APPLY_MODERN,encode_apply(&self.draft));}if self.startup!=self.startup_draft{let _=self.post(8,self.startup_draft as isize);}},
+  RESET_ID=>{let defaults=Settings::default();for w in 1..=4{self.live_change(w,appearance_value(&defaults,w).unwrap());}copy_preferences(&mut self.draft,&defaults);self.startup_draft=false;},
+  APPLY_ID=>{
+   self.action_failed=false;
+   if self.pref_pending.is_none()&&!preferences_equal(&self.draft,&self.applied){
+    let sent=self.draft;if self.post(APPLY_MODERN,encode_apply(&sent)){self.pref_pending=Some(sent);}else{self.action_failed=true;}
+   }
+   if self.startup_pending.is_none()&&self.startup!=self.startup_draft{
+    let sent=self.startup_draft;if self.post(8,sent as isize){self.startup_pending=Some(sent);}else{self.action_failed=true;}
+   }
+  },
   PREVIEW_ID if !self.quiet&&!self.paused&&self.applied.sounds&&self.draft.sounds=>{let _=self.post(PREVIEW_SOUND,self.draft.coat as isize);},
   PAUSE_ID=>{let _=self.post(11,0);},_=>{}}
   self.sync();
  }
- unsafe fn refresh(&mut self,s:&Settings,paused:bool,startup:bool,hint:&str){if self.draft==self.applied||self.draft==*s{self.draft=*s;}if self.startup_draft==self.startup||self.startup_draft==startup{self.startup_draft=startup;}self.applied=*s;self.paused=paused;self.startup=startup;self.hint=hint.to_owned();self.sync();}
+ unsafe fn refresh(&mut self,s:&Settings,paused:bool,startup:bool,hint:&str){
+  let old_view=self.draft;let old_applied=self.applied;let old_startup=self.startup_draft;let old_paused=self.paused;let old_ready=self.apply_ready();let old_dirty=self.dirty();let info_changed=self.hint!=hint;
+  refresh_draft(&mut self.draft,&self.applied,s,&self.live,self.pref_pending.is_some());
+  if self.startup_pending.is_none()&&self.startup_draft==self.startup{self.startup_draft=startup;}
+  self.applied=*s;self.paused=paused;self.startup=startup;if info_changed{self.hint=hint.to_owned();}
+  if !preferences_equal(&old_view,&self.draft)||old_applied.sounds!=s.sounds||old_startup!=self.startup_draft||old_paused!=paused||old_ready!=self.apply_ready()||old_dirty!=self.dirty(){self.sync();return}
+  for w in 1..=4{if appearance_value(&old_view,w)!=appearance_value(&self.draft,w){self.sync_appearance(w,&old_view);}}
+  if info_changed||old_applied.coat!=s.coat||old_applied.pointer!=s.pointer||old_applied.baked!=s.baked{InvalidateRect(self.main,null(),0);}
+ }
 }
 impl Drop for State{fn drop(&mut self){unsafe{for h in self.images.drain(..){DeleteObject(h);}if !self.image_dc.is_null(){DeleteDC(self.image_dc);}for h in [self.font,self.small,self.bold,self.large,self.panel_brush]{if !h.is_null(){DeleteObject(h);}}}}}
 impl State{
@@ -343,7 +426,7 @@ impl State{
   self.paint_pet(dc,self.draft.coat as usize,card.inset(self.px(10)));
   let bh=29;let by=20+self.preview+12;let badge=self.pr(Rect::new(30,by,(self.left-60).max(70),bh));rounded(dc,badge,p.pill,p.pill,self.px(22),1);let status=if self.quiet{self.tr("全屏静默中","Fullscreen quiet").into()}else if self.paused{self.tr("已暂停","Paused").into()}else if let Some(f)=self.fps{format!("{} · {:.0} FPS",if self.applied.baked{self.tr("运行中","Running")}else{self.tr("实时渲染","Live render")},f)}else{format!("{} · — FPS",self.tr("实时渲染","Live render"))};write(dc,&status,badge.inset(self.px(4)),self.small,p.pill_text,CENTER);
   let ty=20+self.preview+110;let name=format!("{}  {}",self.tr("当前宠物","Current pet"),self.coat_name(self.applied.coat as usize));let name_rect=self.pr(Rect::new(18,ty,self.left-36,24));if glass{rounded(dc,name_rect,p.surface,p.surface,self.px(4),1);}write(dc,&name,name_rect,self.bold,p.text,LEFT);
-  if self.draft.coat!=self.applied.coat{let text=format!("{}  {}",self.tr("待应用","Pending"),self.coat_name(self.draft.coat as usize));let q=self.pr(Rect::new(18,ty+24,self.left-36,23));if glass{rounded(dc,q,p.surface,p.surface,self.px(4),1);}write(dc,&text,q,self.small,p.accent,LEFT);}
+  if self.action_failed||self.live.waiting(1){let text=if self.action_failed{self.tr("设置未完全应用，请重试","Change not fully applied").to_owned()}else{format!("{}  {}",self.tr("正在切换","Switching"),self.coat_name(self.draft.coat as usize))};let q=self.pr(Rect::new(18,ty+24,self.left-36,23));if glass{rounded(dc,q,p.surface,p.surface,self.px(4),1);}write(dc,&text,q,self.small,p.accent,LEFT);}
   let runtime=if self.elapsed.is_finite()&&self.elapsed>0.{let secs=self.elapsed as u64;format!("{}  {:02}:{:02}:{:02}",self.tr("运行时间","Uptime"),secs/3600,(secs/60)%60,secs%60)}else{format!("{}  —",self.tr("运行时间","Uptime"))};let pointer=format!("{}  {}",self.tr("当前指针","Pointer"),[self.tr("激光光标","Laser cursor"),self.tr("系统指针","System pointer"),self.tr("系统+红点","Pointer + dot")][self.applied.pointer as usize]);
   let rty=ty+52;if rty+68<footer{let info=self.pr(Rect::new(18,rty,self.left-36,64));rounded(dc,info,p.surface,p.border,self.px(10),1);write(dc,&runtime,self.pr(Rect::new(29,rty+8,self.left-58,22)),self.small,p.text,LEFT);write(dc,&pointer,self.pr(Rect::new(29,rty+31,self.left-58,22)),self.small,p.muted,LEFT);}
   if !self.hint.is_empty()&&rty+120<footer{let q=self.pr(Rect::new(18,rty+74,self.left-36,42));if glass{rounded(dc,q,p.surface,p.surface,self.px(4),1);}write(dc,&self.hint,q,self.small,p.muted,WRAP);}
@@ -473,7 +556,7 @@ unsafe fn common(w:H,m:u32,a:usize,b:isize,main:bool)->Option<isize>{
  if m==0x10&&main{DestroyWindow(w);return Some(0)}
  if m==2&&main{KillTimer(w,2);if let Ok(st)=cell.try_borrow(){let _=st.post(12,w as isize);}return Some(0)}
  if m==WM_COMMAND{let id=(a&0xffff)as i32;if main&&id==2{DestroyWindow(w);return Some(0)}if let Ok(mut st)=cell.try_borrow_mut(){st.button(id,((a>>16)&0xffff)as u16);}return Some(0)}
- if m==WM_HSCROLL{if let Ok(mut st)=cell.try_borrow_mut(){if b as H==st.child(OPACITY_ID){st.draft.opacity=SendMessageW(st.child(OPACITY_ID),0x400,0,0).clamp(10,100)as u8;st.sync();}}return Some(0)}
+ if m==WM_HSCROLL{if let Ok(mut st)=cell.try_borrow_mut(){if b as H==st.child(OPACITY_ID){let v=SendMessageW(st.child(OPACITY_ID),0x400,0,0).clamp(10,100);st.live_change(3,v);}}return Some(0)}
  if m==WM_VSCROLL&&!main{if let Ok(mut st)=cell.try_borrow_mut(){st.scroll_msg(a);}return Some(0)}
  if m==WM_MOUSEWHEEL{if let Ok(mut st)=cell.try_borrow_mut(){let d=((a>>16)&0xffff)as u16 as i16 as i32;let n=st.scroll-d*48/120;st.scroll_to(n);}return Some(0)}
  if m==WM_SIZE&&main{if let Ok(mut st)=cell.try_borrow_mut(){if !st.panel.is_null(){st.layout();}}return Some(0)}
@@ -499,6 +582,9 @@ impl ModernWindow{
  fn preprocess(&self,m:&mut MSG)->bool{self.is_open()&&unsafe{IsDialogMessageW(self.hwnd.0,m)!=0}}
  fn close(&mut self){if self.is_open(){unsafe{DestroyWindow(self.hwnd.0);}}self.hwnd=HWND(null_mut());}
  fn refresh(&mut self,s:&Settings,paused:bool,startup:bool,hint:&str){if self.is_open(){unsafe{self.state.borrow_mut().refresh(s,paused,startup,hint);}}}
+ fn ack_live(&mut self,serial:u32,w:usize,s:&Settings,success:bool){if self.is_open(){unsafe{self.state.borrow_mut().ack_live(serial,w,s,success);}}}
+ fn ack_preferences(&mut self,s:&Settings){if self.is_open(){unsafe{self.state.borrow_mut().ack_preferences(s);}}}
+ fn ack_startup(&mut self,value:bool){if self.is_open(){unsafe{self.state.borrow_mut().ack_startup(value);}}}
  fn status(&mut self,fps:Option<f64>,elapsed:f64,quiet:bool){if self.is_open(){let mut s=self.state.borrow_mut();let old=s.quiet;s.fps=fps.filter(|v|v.is_finite()&&*v>=0.&&*v<=1000.);s.elapsed=if elapsed.is_finite(){elapsed.max(0.)}else{0.};s.quiet=quiet;unsafe{if old!=quiet{s.sync()}else{InvalidateRect(s.main,null(),0);}}}}
  fn theme_override(&mut self,dark:bool){if self.is_open(){let mut s=self.state.borrow_mut();s.theme_override=Some(dark);unsafe{s.theme(true);}}}
 }
@@ -515,6 +601,9 @@ impl SettingsWindow{
  pub fn preprocess(&self,m:&mut MSG)->bool{match &self.inner{Inner::Modern(w)=>w.preprocess(m),Inner::Legacy(w)=>w.preprocess(m)}}
  pub fn close(&mut self){match &mut self.inner{Inner::Modern(w)=>w.close(),Inner::Legacy(w)=>w.close()}}
  pub fn refresh(&mut self,s:&Settings,paused:bool,startup:bool,hint:&str){match &mut self.inner{Inner::Modern(w)=>w.refresh(s,paused,startup,hint),Inner::Legacy(w)=>w.refresh(s,paused,startup,hint)}}
+ pub fn ack_live(&mut self,serial:u32,field_w:usize,s:&Settings,success:bool){if let Inner::Modern(w)=&mut self.inner{w.ack_live(serial,field_w,s,success);}}
+ pub fn ack_preferences(&mut self,s:&Settings){if let Inner::Modern(w)=&mut self.inner{w.ack_preferences(s);}}
+ pub fn ack_startup(&mut self,value:bool){if let Inner::Modern(w)=&mut self.inner{w.ack_startup(value);}}
  pub fn set_status(&mut self,fps:Option<f64>,elapsed:f64,quiet:bool){if let Inner::Modern(w)=&mut self.inner{w.status(fps,elapsed,quiet)}}
  /// Isolated screenshot QA only; changes no global OS theme preference.
  #[doc(hidden)]pub fn set_theme_for_test(&mut self,dark:bool){if let Inner::Modern(w)=&mut self.inner{w.theme_override(dark)}}
@@ -530,3 +619,41 @@ impl SettingsWindow{
  for a in [A_BASE,A_SURFACE,A_CARD,A_BORDER,A_SELECTED,A_STATUS,255]{let q=glass_pixel(0x00abcdef,alpha_color(a));assert_eq!(q>>24,a);assert!((q&255)<=a&&((q>>8)&255)<=a&&((q>>16)&255)<=a);}
  assert!(A_SURFACE>0&&A_SURFACE<200&&A_CARD<220&&A_SELECTED<230&&A_STATUS<220);
 }#[test]fn layout_repaint_is_deferred_and_covers_children(){assert_eq!(LAYOUT_MOVE_FLAGS&0x11c,0x11c);assert_eq!(LAYOUT_INVALIDATE_FLAGS&0x481,0x481);assert_eq!(LAYOUT_INVALIDATE_FLAGS&(0x100|0x200),0);}#[test]fn packed_roundtrip_and_invalid_inputs(){for c in 0..COAT_COUNT as u8{for size in [55,78,116]{for o in [10,55,100]{let mut s=Settings::default();s.coat=c;s.size=size;s.opacity=o;s.pointer=PointerMode::SystemDot;s.rate=RateMode::Fps30;s.auto_quiet=false;s.english=true;s.tight_follow=true;s.tight_sit=false;s.tight_prone=false;s.tight_wake=false;s.tight_rest=true;s.tight_dizzy=true;s.tight_board=true;assert_eq!(decode_apply(encode_apply(&s)),Some(s));}}}assert_eq!(decode_apply(encode_apply(&Settings::default())&0x7fffff),Some(Settings::default()));assert!(decode_apply(-1).is_none());assert!(decode_apply(1isize<<31).is_none());assert!(decode_apply(1<<23).is_none());assert!(decode_apply(0).is_none());}}
+
+#[cfg(test)]mod live_settings_tests{
+ use super::*;
+ #[test]fn bounded_live_protocol(){
+  for (w,values) in [(1,(0..COAT_COUNT as isize).collect::<Vec<_>>()),(2,vec![55,78,116]),(3,vec![10,11,55,100]),(4,vec![0,1,2])]{for v in values{for n in [1,LIVE_SERIAL_MAX]{assert_eq!(decode_live(encode_live(w,v,n).unwrap()),Some((w,v,n)));}}}
+  for (w,v,n) in [(0,1,1),(5,1,1),(1,COAT_COUNT as isize,1),(2,56,1),(3,101,1),(4,3,1),(1,1,0),(1,1,LIVE_SERIAL_MAX+1)]{assert!(encode_live(w,v,n).is_none());}
+  assert!(decode_live(-1).is_none());assert!(decode_live(0).is_none());assert!(decode_live((1isize<<31)).is_none());
+ }
+ #[test]fn live_aba_stale_refresh_and_ack_never_rollback(){
+  let mut applied=Settings::default();let mut draft=applied;draft.baked=true;draft.rate=RateMode::Fps30;
+  let mut live=LiveDraft::default();live.record(&mut draft,2,55,1);live.record(&mut draft,2,78,2);live.record(&mut draft,2,55,3);
+  let stale=applied;refresh_draft(&mut draft,&applied,&stale,&live,false);assert_eq!(draft.size,55);assert!(draft.baked);
+  let mut old=applied;old.size=55;assert_eq!(live.ack(&mut applied,&mut draft,1,2,&old,true),None);assert!(live.waiting(2));assert_eq!(draft.size,55);
+  old.size=78;assert_eq!(live.ack(&mut applied,&mut draft,2,2,&old,true),None);assert_eq!(draft.size,55);
+  old.size=55;assert_eq!(live.ack(&mut applied,&mut draft,3,2,&old,true),Some(true));assert!(!live.waiting(2));assert_eq!(applied.size,55);assert!(draft.baked);assert_eq!(draft.rate,RateMode::Fps30);
+ }
+ #[test]fn unrelated_ack_failure_and_reopen(){
+  let mut applied=Settings::default();let mut draft=applied;let mut live=LiveDraft::default();
+  live.record(&mut draft,1,14,100);live.record(&mut draft,3,32,101);
+  let mut s=applied;s.coat=14;assert_eq!(live.ack(&mut applied,&mut draft,100,1,&s,true),Some(true));assert_eq!(draft.opacity,32);assert!(live.waiting(3));
+  assert_eq!(live.ack(&mut applied,&mut draft,101,3,&s,false),Some(false));assert_eq!(draft.opacity,100);assert!(!live.waiting(3));
+  let mut reopened=LiveDraft::default();let first=next_live_serial().unwrap();let second=next_live_serial().unwrap();assert_ne!(first,second);reopened.record(&mut draft,1,2,second);assert_eq!(reopened.ack(&mut applied,&mut draft,first,1,&s,true),None);assert_eq!(draft.coat,2);
+ }
+ #[test]fn preferences_apply_and_reset_do_not_copy_appearance(){
+  let mut applied=Settings::default();let mut draft=applied;let mut live=LiveDraft::default();
+  live.record(&mut draft,2,116,1);live.record(&mut draft,3,42,2);
+  assert!(preferences_equal(&draft,&applied));draft.sounds=false;draft.english=true;assert!(!preferences_equal(&draft,&applied));
+  // Apply is pending for these preferences, then user toggles sound back.
+  let sent=draft;draft.sounds=true;let mut incoming=applied;incoming.coat=7;refresh_draft(&mut draft,&applied,&incoming,&live,true);applied=incoming;
+  assert!(draft.sounds);assert!(draft.english);assert_eq!((draft.size,draft.opacity),(116,42));
+  copy_preferences(&mut incoming,&sent);assert_eq!(incoming.coat,7);assert!(incoming.english);assert!(!incoming.sounds);
+  refresh_draft(&mut draft,&applied,&incoming,&live,true);copy_preferences(&mut applied,&incoming);
+  assert!(draft.sounds);assert!(!preferences_equal(&draft,&applied));
+  copy_preferences(&mut draft,&Settings::default());assert_eq!((draft.size,draft.opacity),(116,42));
+  // Closing the dialog discards this local draft; committed state remains.
+  let reopened=applied;assert_eq!(reopened.coat,7);assert!(!reopened.sounds);
+ }
+}
