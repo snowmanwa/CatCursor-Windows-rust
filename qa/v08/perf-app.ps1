@@ -49,6 +49,7 @@ public static class CatCursorV18QaNative {
   [DllImport("user32",CharSet=CharSet.Unicode)] private static extern int GetClassNameW(IntPtr h,StringBuilder s,int n);
   [DllImport("user32", EntryPoint="GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr64(IntPtr h,int i);
   [DllImport("user32",ExactSpelling=true)] private static extern bool PostMessageW(IntPtr h,uint msg,IntPtr w,IntPtr l);
+  [DllImport("user32",ExactSpelling=true,SetLastError=true)] private static extern IntPtr SendMessageTimeoutW(IntPtr h,uint msg,IntPtr w,IntPtr l,uint flags,uint timeout,out UIntPtr result);
   [DllImport("user32")] public static extern uint GetGuiResources(IntPtr h,uint flag);
   [StructLayout(LayoutKind.Sequential)] private struct RECT { public int left,top,right,bottom; }
   [DllImport("user32")] private static extern bool GetWindowRect(IntPtr h,out RECT r);
@@ -64,6 +65,21 @@ public static class CatCursorV18QaNative {
       return true;
     },IntPtr.Zero);
     states.Sort(StringComparer.Ordinal);return String.Join(";",states.ToArray());
+  }
+  // WM_NULL is read-only and inspects responsiveness only for this QA
+  // child's unique control window. -1=no window (startup), -2=timeout/error.
+  public static double PingControl(uint pid){
+    IntPtr found=IntPtr.Zero;int count=0;
+    EnumWindows(delegate(IntPtr h,IntPtr l){
+      uint p;GetWindowThreadProcessId(h,out p);if(p!=pid)return true;
+      var s=new StringBuilder(128);
+      if(GetClassNameW(h,s,s.Capacity)==0||s.ToString()!="CatCursorRust.Native.v1")return true;
+      if((GetWindowLongPtr64(h,-20).ToInt64()&0x80000L)!=0)return true;
+      found=h;count++;return true;
+    },IntPtr.Zero);
+    if(count!=1)return -1;
+    UIntPtr value;var watch=System.Diagnostics.Stopwatch.StartNew();
+    return SendMessageTimeoutW(found,0,IntPtr.Zero,IntPtr.Zero,3,500,out value)==IntPtr.Zero?-2:watch.Elapsed.TotalMilliseconds;
   }
   // Only post WM_CLOSE to the verified unique, non-layered control hwnd owned
   // by the specific QA child. Never touch another instance or the user's shell.
@@ -135,7 +151,7 @@ function Sample($p,[double]$elapsed,[string]$phase,[bool]$checkGuards){
   $guard=0;if($checkGuards){$guard=Guard-Count $p;if($guard -ne 0){throw 'Unexpected cursor recovery process despite system pointer prefs; aborting'}}
   $gdi=[CatCursorV18QaNative]::GetGuiResources($p.Handle,0)
   $user=[CatCursorV18QaNative]::GetGuiResources($p.Handle,1)
-  [pscustomobject]@{phase=$phase;seconds=[Math]::Round($elapsed,4);private_mib=$p.PrivateMemorySize64/1MB;working_mib=$p.WorkingSet64/1MB;cpu_s=$p.TotalProcessorTime.TotalSeconds;threads=$p.Threads.Count;handles=$p.HandleCount;gdi=$gdi;user=$user;guard_count=$guard;layer_bounds=[CatCursorV18QaNative]::DescribeVisibleLayers([uint32]$p.Id)}
+  [pscustomobject]@{phase=$phase;seconds=[Math]::Round($elapsed,4);private_mib=$p.PrivateMemorySize64/1MB;working_mib=$p.WorkingSet64/1MB;cpu_s=$p.TotalProcessorTime.TotalSeconds;threads=$p.Threads.Count;handles=$p.HandleCount;gdi=$gdi;user=$user;guard_count=$guard;control_ping_ms=[CatCursorV18QaNative]::PingControl([uint32]$p.Id);layer_bounds=[CatCursorV18QaNative]::DescribeVisibleLayers([uint32]$p.Id)}
 }
 function Stats([object[]]$r,[string]$field){
   if(!$r.Count){return $null}
@@ -154,7 +170,10 @@ function Summarize([object[]]$rows,[string]$phase,[string]$dir,$extra){
   foreach($r in $rows){$all.Add($r)}
   $wall=[double]$rows[-1].seconds-[double]$rows[0].seconds
   $cpu=[double]$rows[-1].cpu_s-[double]$rows[0].cpu_s
-  $s=[ordered]@{phase=$phase;exe_sha256=$actual;samples=$rows.Count;sampled_wall_seconds=$wall;cpu_one_core_pct=if($wall -gt 0 -and $cpu -ge 0){100*$cpu/$wall}else{$null};private_mib=(Stats $rows 'private_mib');working_mib=(Stats $rows 'working_mib');gdi=(Stats $rows 'gdi');user=(Stats $rows 'user');handles=(Stats $rows 'handles');threads=(Stats $rows 'threads');metadata=$extra}
+  $ping=@($rows|Where-Object {$_.control_ping_ms -ge 0}|ForEach-Object {[double]$_.control_ping_ms}|Sort-Object)
+  $timeouts=@($rows|Where-Object {$_.control_ping_ms -eq -2}).Count
+  $pingStats=[ordered]@{successful=$ping.Count;timeouts=$timeouts;not_open=@($rows|Where-Object {$_.control_ping_ms -eq -1}).Count;p95_ms=if($ping.Count){$ping[[Math]::Min($ping.Count-1,[int][Math]::Ceiling(.95*$ping.Count)-1)]}else{$null};max_ms=if($ping.Count){$ping[-1]}else{$null};notes='Owned unique non-layered control HWND, WM_NULL 500ms timeout, no input injection. Message-loop responsiveness only.'}
+  $s=[ordered]@{phase=$phase;control_ping=$pingStats;exe_sha256=$actual;samples=$rows.Count;sampled_wall_seconds=$wall;cpu_one_core_pct=if($wall -gt 0 -and $cpu -ge 0){100*$cpu/$wall}else{$null};private_mib=(Stats $rows 'private_mib');working_mib=(Stats $rows 'working_mib');gdi=(Stats $rows 'gdi');user=(Stats $rows 'user');handles=(Stats $rows 'handles');threads=(Stats $rows 'threads');metadata=$extra}
   $summaries.Add([pscustomobject]$s)
   # Serialize explicit scalar properties. Avoid piping deserialized process
   # objects/Tee-Object expansion, which bloated historical PS5 QA summaries.

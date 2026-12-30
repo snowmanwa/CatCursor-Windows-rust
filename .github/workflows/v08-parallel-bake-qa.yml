@@ -186,7 +186,7 @@ jobs:
             baseline_cold_s=$o.metadata.cold_wall_seconds;candidate_cold_s=$n.metadata.cold_wall_seconds
             comparable_scale=($o.metadata.pack_scale -eq $n.metadata.pack_scale);speedup=if($o.metadata.pack_scale -eq $n.metadata.pack_scale){$o.metadata.cold_wall_seconds/$n.metadata.cold_wall_seconds}else{$null}
             time_goal=$goal;time_goal_met=($n.metadata.cold_wall_seconds -le $goal)
-            old_cold_peak_mib=$o.private_mib.max;new_cold_peak_mib=$n.private_mib.max;old_cold_cpu_one_core_pct=$o.cpu_one_core_pct;new_cold_cpu_one_core_pct=$n.cpu_one_core_pct
+            old_cold_control_ping=$o.control_ping;new_cold_control_ping=$n.control_ping;old_cold_peak_mib=$o.private_mib.max;new_cold_peak_mib=$n.private_mib.max;old_cold_cpu_one_core_pct=$o.cpu_one_core_pct;new_cold_cpu_one_core_pct=$n.cpu_one_core_pct
             old_steady_private_mib=$os.private_mib.time_weighted_mean;new_steady_private_mib=$ns.private_mib.time_weighted_mean;steady_25mib_target_met=($ns.private_mib.time_weighted_mean -le 25)
             old_warm_fps=(Fps $ow);new_warm_fps=(Fps $nw);old_warm_cpu_one_core_pct=$ow.cpu_one_core_pct;new_warm_cpu_one_core_pct=$nw.cpu_one_core_pct
             old_realtime_fps=(Fps $oa);new_realtime_fps=(Fps $na);old_realtime_cpu_one_core_pct=$oa.cpu_one_core_pct;new_realtime_cpu_one_core_pct=$na.cpu_one_core_pct
