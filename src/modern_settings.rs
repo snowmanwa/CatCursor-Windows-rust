@@ -47,6 +47,8 @@ impl Rect{fn new(x:i32,y:i32,w:i32,h:i32)->Self{Self{l:x,t:y,r:x+w.max(0),b:y+h.
 #[repr(C)]struct BitmapInfo{header:BitmapHeader,color:u32}
 #[repr(C)]#[derive(Clone,Copy)]struct Blend{op:u8,flags:u8,alpha:u8,format:u8}
 #[repr(C)]struct Icc{size:u32,classes:u32}
+#[repr(C)]struct Margins{left:i32,right:i32,top:i32,bottom:i32}
+#[repr(C)]struct HighContrast{size:u32,flags:u32,scheme:*mut u16}
 #[link(name="user32")]extern "system"{
  fn RegisterClassW(c:*const WndClass)->u16;fn CreateWindowExW(ex:u32,c:*const u16,title:*const u16,style:u32,x:i32,y:i32,w:i32,h:i32,parent:H,menu:H,i:H,p:H)->H;
  fn DefWindowProcW(w:H,m:u32,a:usize,b:isize)->isize;fn DestroyWindow(w:H)->i32;fn IsWindow(w:H)->i32;fn GetWindowLongPtrW(w:H,index:i32)->isize;fn SetWindowLongPtrW(w:H,index:i32,value:isize)->isize;
@@ -54,25 +56,78 @@ impl Rect{fn new(x:i32,y:i32,w:i32,h:i32)->Self{Self{l:x,t:y,r:x+w.max(0),b:y+h.
  fn ShowWindow(w:H,cmd:i32)->i32;fn SetForegroundWindow(w:H)->i32;fn EnableWindow(w:H,on:i32)->i32;fn SetWindowTextW(w:H,t:*const u16)->i32;fn SendMessageW(w:H,m:u32,a:usize,b:isize)->isize;fn PostMessageW(w:H,m:u32,a:usize,b:isize)->i32;
  fn InvalidateRect(w:H,r:*const Rect,erase:i32)->i32;fn RedrawWindow(w:H,r:*const Rect,region:H,flags:u32)->i32;fn BeginPaint(w:H,p:*mut PaintStruct)->H;fn EndPaint(w:H,p:*const PaintStruct)->i32;fn FillRect(dc:H,r:*const Rect,b:H)->i32;fn DrawTextW(dc:H,s:*const u16,n:i32,r:*mut Rect,flags:u32)->i32;
  fn LoadCursorW(i:H,name:*const u16)->H;fn IsDialogMessageW(w:H,m:*mut MSG)->i32;fn SetScrollInfo(w:H,bar:i32,s:*const ScrollInfo,redraw:i32)->i32;fn GetScrollInfo(w:H,bar:i32,s:*mut ScrollInfo)->i32;
- fn SetTimer(w:H,id:usize,ms:u32,cb:H)->usize;fn KillTimer(w:H,id:usize)->i32;fn MonitorFromWindow(w:H,flags:u32)->H;fn GetMonitorInfoW(m:H,i:*mut MonitorInfo)->i32;fn GetSystemMetrics(i:i32)->i32;
+ fn SetTimer(w:H,id:usize,ms:u32,cb:H)->usize;fn KillTimer(w:H,id:usize)->i32;fn MonitorFromWindow(w:H,flags:u32)->H;fn GetMonitorInfoW(m:H,i:*mut MonitorInfo)->i32;fn GetSystemMetrics(i:i32)->i32;fn SystemParametersInfoW(action:u32,param:u32,value:H,flags:u32)->i32;
 }
 #[link(name="gdi32")]extern "system"{
  fn CreateSolidBrush(c:u32)->H;fn CreatePen(style:i32,width:i32,color:u32)->H;fn SelectObject(dc:H,o:H)->H;fn DeleteObject(o:H)->i32;fn RoundRect(dc:H,l:i32,t:i32,r:i32,b:i32,w:i32,h:i32)->i32;
  fn Ellipse(dc:H,l:i32,t:i32,r:i32,b:i32)->i32;fn SetBkMode(dc:H,m:i32)->i32;fn SetBkColor(dc:H,color:u32)->u32;fn SetTextColor(dc:H,color:u32)->u32;fn CreateFontW(height:i32,width:i32,esc:i32,orient:i32,weight:i32,italic:u32,underline:u32,strike:u32,charset:u32,out:u32,clip:u32,quality:u32,pitch:u32,face:*const u16)->H;
- fn CreateCompatibleDC(dc:H)->H;fn DeleteDC(dc:H)->i32;fn CreateDIBSection(dc:H,bi:*const BitmapInfo,usage:u32,bits:*mut H,section:H,offset:u32)->H;
+ fn CreateCompatibleDC(dc:H)->H;fn DeleteDC(dc:H)->i32;fn SetViewportOrgEx(dc:H,x:i32,y:i32,old:*mut Point)->i32;fn GdiFlush()->i32;fn BitBlt(dst:H,x:i32,y:i32,w:i32,h:i32,src:H,sx:i32,sy:i32,rop:u32)->i32;fn CreateDIBSection(dc:H,bi:*const BitmapInfo,usage:u32,bits:*mut H,section:H,offset:u32)->H;
 }
 #[link(name="msimg32")]extern "system"{fn AlphaBlend(dst:H,x:i32,y:i32,w:i32,h:i32,src:H,sx:i32,sy:i32,sw:i32,sh:i32,b:Blend)->i32;}
 #[link(name="comctl32")]extern "system"{fn InitCommonControlsEx(c:*const Icc)->i32;}
 #[link(name="advapi32")]extern "system"{fn RegGetValueW(key:H,sub:*const u16,name:*const u16,flags:u32,typ:*mut u32,data:H,bytes:*mut u32)->i32;}
 // Public UxTheme API, with normal OS theme fallback if a dark class is unavailable.
 #[link(name="uxtheme")]extern "system"{fn SetWindowTheme(w:H,subapp:*const u16,subids:*const u16)->i32;}
-#[link(name="dwmapi")]extern "system"{fn DwmSetWindowAttribute(w:H,a:u32,b:*const c_void,n:u32)->i32;}
+#[link(name="dwmapi")]extern "system"{fn DwmSetWindowAttribute(w:H,a:u32,b:*const c_void,n:u32)->i32;fn DwmExtendFrameIntoClientArea(w:H,m:*const Margins)->i32;fn DwmIsCompositionEnabled(on:*mut i32)->i32;}
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(Some(0)).collect()}
 unsafe fn control_theme(w:H,dark:bool,class:&str){
  if w.is_null(){return}if dark{if SetWindowTheme(w,wide(class).as_ptr(),null())<0{let _=SetWindowTheme(w,null(),null());}}else{let _=SetWindowTheme(w,null(),null());}
 }
 fn rgb(r:u8,g:u8,b:u8)->u32{u32::from(r)|(u32::from(g)<<8)|(u32::from(b)<<16)}
 fn light_system()->bool{unsafe{let mut v=1u32;let mut n=4u32;let key=0x80000001u32 as i32 as isize as H;let r=RegGetValueW(key,wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize").as_ptr(),wide("AppsUseLightTheme").as_ptr(),0x10,null_mut(),(&mut v as *mut u32).cast(),&mut n);r!=0||v!=0}}
+// Windows 11 Desktop Acrylic is a compositor-owned backdrop, not a screenshot
+// or a process-maintained blur texture. Respect user transparency/high contrast.
+fn allow_system_glass()->bool{unsafe{
+ let mut comp=0i32;if DwmIsCompositionEnabled(&mut comp)<0||comp==0{return false}
+ let mut hc=HighContrast{size:std::mem::size_of::<HighContrast>()as u32,flags:0,scheme:null_mut()};
+ if SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)!=0&&hc.flags&1!=0{return false}
+ let mut v=1u32;let mut n=4u32;let key=0x80000001u32 as i32 as isize as H;
+ let rc=RegGetValueW(key,wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize").as_ptr(),wide("EnableTransparency").as_ptr(),0x10,null_mut(),(&mut v as *mut u32).cast(),&mut n);
+ rc!=0||v!=0
+}}
+unsafe fn system_backdrop(w:H,requested:bool)->bool{
+ // DWMWA_SYSTEMBACKDROP_TYPE=38; Desktop Acrylic = DWMSBT_TRANSIENTWINDOW=3.
+ // Feature detection via HRESULT; Windows 10 and disabled DWM remain opaque.
+ let acrylic=3i32;let none=1i32;
+ if requested&&DwmSetWindowAttribute(w,38,(&acrylic as *const i32).cast(),4)>=0{
+  let all=Margins{left:-1,right:-1,top:-1,bottom:-1};if DwmExtendFrameIntoClientArea(w,&all)>=0{return true}
+ }
+ let _=DwmSetWindowAttribute(w,38,(&none as *const i32).cast(),4);
+ let zero=Margins{left:0,right:0,top:0,bottom:0};let _=DwmExtendFrameIntoClientArea(w,&zero);false
+}
+// Temporary dirty-rectangle DIB only while painting; never capture the desktop.
+// Opaque foreground text and native controls remain readable. Actual zero-alpha
+// gaps allow DWM to sample the desktop; subtle tinted acrylic card fill only on
+// the background surface. GDI does not generate valid alpha, so explicitly
+// convert its BGR colors into premultiplied BGRA before blitting.
+fn glass_pixel(px:u32,surface_bgr:u32)->u32{
+ let c=px&0x00ff_ffff;if c==0{return 0}
+ if c==surface_bgr{let a=248u32;let prem=|n:u32|(((c>>n)&255)*a+127)/255;return (a<<24)|(prem(16)<<16)|(prem(8)<<8)|prem(0)}
+ c|0xff00_0000
+}
+fn dib_bgr(c:u32)->u32{((c&255)<<16)|(c&0x00ff00)|((c>>16)&255)}
+unsafe fn paint_glass(st:&State,dst:H,client:Rect,dirty:Rect,main:bool)->bool{
+ let q=Rect{l:dirty.l.max(client.l),t:dirty.t.max(client.t),r:dirty.r.min(client.r),b:dirty.b.min(client.b)};
+ if q.w()<=0||q.h()<=0{return true}
+ let Some(n)=(q.w()as usize).checked_mul(q.h()as usize)else{return false};
+ // At most 8 MiB of transient pixels; oversized/failed allocations draw opaque.
+ if n>2*1024*1024{return false}
+ let mem=CreateCompatibleDC(dst);if mem.is_null(){return false}
+ let bi=BitmapInfo{header:BitmapHeader{size:std::mem::size_of::<BitmapHeader>()as u32,width:q.w(),height:-q.h(),planes:1,bpp:32,compression:0,image_size:0,xppm:0,yppm:0,used:0,important:0},color:0};
+ let mut bits:H=null_mut();let bm=CreateDIBSection(mem,&bi,0,&mut bits,null_mut(),0);
+ if bm.is_null()||bits.is_null(){if !bm.is_null(){DeleteObject(bm);}DeleteDC(mem);return false}
+ let old=SelectObject(mem,bm);if old.is_null()||old as isize==-1{DeleteObject(bm);DeleteDC(mem);return false}
+ std::ptr::write_bytes(bits.cast::<u32>(),0,n);
+ let moved=SetViewportOrgEx(mem,-q.l,-q.t,null_mut())!=0;
+ let mut ok=false;
+ if moved{
+  if main{st.main_paint(mem,client,true)}else{st.panel_paint(mem,client,true)}
+  GdiFlush();let pixels=std::slice::from_raw_parts_mut(bits.cast::<u32>(),n);
+  let surface=dib_bgr(st.pal.surface);for px in pixels{*px=glass_pixel(*px,surface)}
+  if SetViewportOrgEx(mem,0,0,null_mut())!=0{ok=BitBlt(dst,q.l,q.t,q.w(),q.h(),mem,0,0,0x00cc0020)!=0;}
+ }
+ SelectObject(mem,old);DeleteObject(bm);DeleteDC(mem);ok
+}
 #[derive(Clone,Copy)]struct Palette{base:u32,base2:u32,surface:u32,card:u32,border:u32,text:u32,muted:u32,accent:u32,selected:u32,pill:u32,pill_text:u32,disabled:u32}
 impl Palette{fn get(dark:bool)->Self{if dark{Self{base:rgb(28,31,38),base2:rgb(35,42,52),surface:rgb(39,45,56),card:rgb(47,54,67),border:rgb(67,76,91),text:rgb(240,243,248),muted:rgb(170,180,197),accent:rgb(241,129,103),selected:rgb(74,53,52),pill:rgb(46,69,63),pill_text:rgb(133,220,175),disabled:rgb(100,111,130)}}else{Self{base:rgb(240,243,247),base2:rgb(231,237,244),surface:rgb(251,252,254),card:rgb(247,249,252),border:rgb(216,222,231),text:rgb(35,42,52),muted:rgb(91,105,122),accent:rgb(235,121,93),selected:rgb(255,240,234),pill:rgb(221,244,231),pill_text:rgb(31,121,78),disabled:rgb(157,168,181)}}}}
 unsafe fn solid(dc:H,r:Rect,c:u32){if r.w()<=0||r.h()<=0{return}let b=CreateSolidBrush(c);if !b.is_null(){FillRect(dc,&r,b);DeleteObject(b);}}
@@ -83,11 +138,11 @@ const CENTER:u32=1|4|0x20|0x8000;const LEFT:u32=4|0x20|0x8000;const WRAP:u32=0x1
 unsafe fn gradient(dc:H,r:Rect,a:u32,b:u32){let strips=32;for i in 0..strips{let c=|sh:u32|{let x=((a>>sh)&255)as i32;let y=((b>>sh)&255)as i32;(x+(y-x)*i/(strips-1))as u32};let t=r.t+r.h()*i/strips;let bot=r.t+r.h()*(i+1)/strips;solid(dc,Rect{l:r.l,t,r:r.r,b:bot},c(0)|(c(8)<<8)|(c(16)<<16));}}
 struct State{
  main:H,panel:H,owner:H,instance:H,controls:Vec<(i32,H)>,applied:Settings,draft:Settings,startup:bool,startup_draft:bool,paused:bool,quiet:bool,hint:String,fps:Option<f64>,elapsed:f64,
- dpi:u32,dark:bool,theme_override:Option<bool>,pal:Palette,font:H,small:H,bold:H,large:H,panel_brush:H,images:Vec<H>,image_dc:H,
+ dpi:u32,dark:bool,theme_override:Option<bool>,glass:bool,glass_wanted:bool,pal:Palette,font:H,small:H,bold:H,large:H,panel_brush:H,images:Vec<H>,image_dc:H,
  left:i32,preview:i32,scroll:i32,scroll_max:i32,total:i32,sections:[Rect;3],panel_w:i32,view_h:i32,cols:i32,card_y:i32,row_display:i32,row_pref:i32
 }
 impl State{
- fn new(owner:H,instance:H,s:&Settings,paused:bool,startup:bool,hint:&str)->Self{let dark=!light_system();Self{main:null_mut(),panel:null_mut(),owner,instance,controls:vec![],applied:*s,draft:*s,startup,startup_draft:startup,paused,quiet:false,hint:hint.into(),fps:None,elapsed:0.,dpi:96,dark,theme_override:None,pal:Palette::get(dark),font:null_mut(),small:null_mut(),bold:null_mut(),large:null_mut(),panel_brush:null_mut(),images:vec![],image_dc:null_mut(),left:240,preview:200,scroll:0,scroll_max:0,total:0,sections:[Rect::default();3],panel_w:772,view_h:600,cols:4,card_y:42,row_display:0,row_pref:0}}
+ fn new(owner:H,instance:H,s:&Settings,paused:bool,startup:bool,hint:&str)->Self{let dark=!light_system();Self{main:null_mut(),panel:null_mut(),owner,instance,controls:vec![],applied:*s,draft:*s,startup,startup_draft:startup,paused,quiet:false,hint:hint.into(),fps:None,elapsed:0.,dpi:96,dark,theme_override:None,glass:false,glass_wanted:false,pal:Palette::get(dark),font:null_mut(),small:null_mut(),bold:null_mut(),large:null_mut(),panel_brush:null_mut(),images:vec![],image_dc:null_mut(),left:240,preview:200,scroll:0,scroll_max:0,total:0,sections:[Rect::default();3],panel_w:772,view_h:600,cols:4,card_y:42,row_display:0,row_pref:0}}
  fn tr<'a>(&self,z:&'a str,e:&'a str)->&'a str{if self.draft.english{e}else{z}}
  fn coat_name(&self,i:usize)->&'static str{if self.draft.english{COAT_EN[i.min(11)]}else{COAT_ZH[i.min(11)]}}
  fn px(&self,v:i32)->i32{((v as i64*self.dpi as i64+if v>=0{48}else{-48})/96)as i32}
@@ -143,9 +198,9 @@ impl State{
   SetWindowTextW(self.main,wide(&format!("{} · v{}",self.tr("CatCursor 设置","CatCursor Settings"),env!("CARGO_PKG_VERSION"))).as_ptr());self.repaint();
  }
  unsafe fn repaint(&self){if !self.main.is_null(){InvalidateRect(self.main,null(),0);}if !self.panel.is_null(){InvalidateRect(self.panel,null(),0);}for (_,h)in &self.controls{InvalidateRect(*h,null(),0);}}
- unsafe fn theme(&mut self,force:bool){let dark=self.theme_override.unwrap_or_else(||!light_system());if !force&&dark==self.dark{return}
+ unsafe fn theme(&mut self,force:bool){let dark=self.theme_override.unwrap_or_else(||!light_system());let wanted=allow_system_glass();if !force&&dark==self.dark&&wanted==self.glass_wanted{return}self.glass_wanted=wanted;
   self.dark=dark;self.pal=Palette::get(dark);let b=CreateSolidBrush(self.pal.surface);if !b.is_null(){let old=self.panel_brush;self.panel_brush=b;if !old.is_null(){DeleteObject(old);}}
-  let d=dark as i32;let p=(&d as *const i32).cast();if DwmSetWindowAttribute(self.main,20,p,4)<0{DwmSetWindowAttribute(self.main,19,p,4);}let backdrop=2i32;let _=DwmSetWindowAttribute(self.main,38,(&backdrop as *const i32).cast(),4);
+  let d=dark as i32;let p=(&d as *const i32).cast();if DwmSetWindowAttribute(self.main,20,p,4)<0{DwmSetWindowAttribute(self.main,19,p,4);}self.glass=system_backdrop(self.main,wanted);
   control_theme(self.panel,dark,"DarkMode_Explorer");
   control_theme(self.child(OPACITY_ID),dark,"DarkMode_Explorer");
   let lang=self.child(LANGUAGE_ID);control_theme(lang,dark,"DarkMode_CFD");
@@ -188,7 +243,7 @@ impl State{
 }
 impl Drop for State{fn drop(&mut self){unsafe{for h in self.images.drain(..){DeleteObject(h);}if !self.image_dc.is_null(){DeleteDC(self.image_dc);}for h in [self.font,self.small,self.bold,self.large,self.panel_brush]{if !h.is_null(){DeleteObject(h);}}}}}
 impl State{
- unsafe fn main_paint(&self,dc:H,r:Rect){gradient(dc,r,self.pal.base,self.pal.base2);let h=self.dip(r.h());let p=self.pal;let footer=(h-58).max(0);
+ unsafe fn main_paint(&self,dc:H,r:Rect,glass:bool){if !glass{gradient(dc,r,self.pal.base,self.pal.base2);}let h=self.dip(r.h());let p=self.pal;let footer=(h-58).max(0);
   solid(dc,self.pr(Rect::new(self.left,0,1,footer)),p.border);
   let card=self.pr(Rect::new(18,20,(self.left-36).max(60),self.preview));rounded(dc,card,p.surface,p.border,self.px(14),self.px(1));let q=card.inset(self.px(10));let n=self.px(16).max(4);let dc_dot=if self.dark{rgb(58,66,81)}else{rgb(230,234,240)};let mut y=q.t+n/2;while y<q.b{let mut x=q.l+n/2;while x<q.r{dot(dc,Rect::new(x,y,2,2),dc_dot);x+=n;}y+=n;}
   self.paint_pet(dc,self.draft.coat as usize,card.inset(self.px(10)));
@@ -200,7 +255,7 @@ impl State{
   if !self.hint.is_empty()&&rty+120<footer{write(dc,&self.hint,self.pr(Rect::new(18,rty+74,self.left-36,42)),self.small,p.muted,WRAP);}
   let fw=self.dip(r.w());solid(dc,self.pr(Rect::new(0,footer,fw,58)),p.surface);solid(dc,self.pr(Rect::new(0,footer,fw,1)),p.border);if self.dirty()&&fw-self.left>520{write(dc,self.tr("有未应用更改","Unapplied changes"),self.pr(Rect::new(self.left+174,footer+9,188,37)),self.small,p.accent,LEFT);}
  }
- unsafe fn panel_paint(&self,dc:H,r:Rect){solid(dc,r,self.pal.base);let p=self.pal;for q in self.sections{rounded(dc,self.panel_rect(q),p.surface,p.border,self.px(13),1)}
+ unsafe fn panel_paint(&self,dc:H,r:Rect,glass:bool){if !glass{solid(dc,r,self.pal.base);}let p=self.pal;for q in self.sections{rounded(dc,self.panel_rect(q),p.surface,p.border,self.px(13),1)}
   let w=self.panel_w;let a=self.sections[0].t;let b=self.row_display;let c=self.row_pref;
   for (yy,t) in [(a+6,self.tr("动物外观","Animal appearance")),(b+6,self.tr("指针与显示","Pointer and display")),(c+6,self.tr("偏好设置","Preferences"))]{dot(dc,self.panel_rect(Rect::new(14,yy+12,8,8)),p.accent);write(dc,t,self.panel_rect(Rect::new(29,yy,w-46,29)),self.bold,p.text,LEFT);}
   for(yy,t)in[(b+43,self.tr("指针模式","Pointer mode")),(b+86,self.tr("尺寸","Size")),(b+128,self.tr("透明度","Opacity")),(c+39,self.tr("帧率上限","Frame rate"))]{write(dc,t,self.panel_rect(Rect::new(14,yy,104,33)),self.font,p.text,LEFT);}
@@ -240,7 +295,7 @@ impl State{
 }
 unsafe fn state_of(w:H)->Option<&'static RefCell<State>>{let p=GetWindowLongPtrW(w,GWLP_USERDATA)as *const RefCell<State>;p.as_ref()}
 unsafe fn set_on_create(w:H,lp:isize)->isize{if lp==0{return 0}let p=*(lp as *const H);if p.is_null(){return 0}SetWindowLongPtrW(w,GWLP_USERDATA,p as isize);1}
-unsafe fn paint_proc(w:H,main:bool){let mut retry=false;let mut ps:PaintStruct=std::mem::zeroed();let dc=BeginPaint(w,&mut ps);if !dc.is_null(){let mut r=Rect::default();GetClientRect(w,&mut r);if let Some(cell)=state_of(w){if let Ok(st)=cell.try_borrow(){if main{st.main_paint(dc,r)}else{st.panel_paint(dc,r)}}else{retry=true;}}EndPaint(w,&ps);}if retry{InvalidateRect(w,null(),0);}}
+unsafe fn paint_proc(w:H,main:bool){let mut retry=false;let mut ps:PaintStruct=std::mem::zeroed();let dc=BeginPaint(w,&mut ps);if !dc.is_null(){let mut r=Rect::default();GetClientRect(w,&mut r);if let Some(cell)=state_of(w){if let Ok(st)=cell.try_borrow(){if !st.glass||!paint_glass(&st,dc,r,ps.rect,main){if main{st.main_paint(dc,r,false)}else{st.panel_paint(dc,r,false)}}}else{retry=true;}}EndPaint(w,&ps);}if retry{InvalidateRect(w,null(),0);}}
 unsafe fn common(w:H,m:u32,a:usize,b:isize,main:bool)->Option<isize>{
  if m==WM_NCCREATE{return Some(set_on_create(w,b))}
  if m==WM_NCDESTROY{SetWindowLongPtrW(w,GWLP_USERDATA,0);return None}
@@ -248,7 +303,7 @@ unsafe fn common(w:H,m:u32,a:usize,b:isize,main:bool)->Option<isize>{
  if m==WM_PAINT{paint_proc(w,main);return Some(0)}
  let cell=state_of(w)?;
  // PrintWindow/WM_PRINT uses the very same real native client-paint handlers.
- if m==0x318&&a!=0{if let Ok(st)=cell.try_borrow(){let mut r=Rect::default();GetClientRect(w,&mut r);if main{st.main_paint(a as H,r)}else{st.panel_paint(a as H,r)}}return Some(0)}
+ if m==0x318&&a!=0{if let Ok(st)=cell.try_borrow(){let mut r=Rect::default();GetClientRect(w,&mut r);if main{st.main_paint(a as H,r,false)}else{st.panel_paint(a as H,r,false)}}return Some(0)}
  if m==WM_DRAWITEM&&b!=0{let d=&*(b as *const DrawItem);if let Ok(st)=cell.try_borrow(){st.button_paint(d);}else if !d.hwnd.is_null()&&IsChild(w,d.hwnd)!=0{InvalidateRect(d.hwnd,null(),0);}return Some(1)}
  if m==0x4e&&b!=0{let hdr=&*(b as *const NmHeader);if hdr.code==(-12i32)as u32{if let Ok(st)=cell.try_borrow(){if hdr.from==st.child(OPACITY_ID)&&st.dark_trackbar(&*(b as *const NmCustomDraw)){return Some(4)}}else if !hdr.from.is_null()&&IsChild(w,hdr.from)!=0{InvalidateRect(hdr.from,null(),0);}}}
  if matches!(m,0x132|0x133|0x134|0x135|0x136|0x137|0x138){if let Ok(st)=cell.try_borrow(){SetBkMode(a as H,1);SetTextColor(a as H,st.pal.text);SetBkColor(a as H,st.pal.surface);if !st.panel_brush.is_null(){return Some(st.panel_brush as isize)}}}
@@ -260,7 +315,7 @@ unsafe fn common(w:H,m:u32,a:usize,b:isize,main:bool)->Option<isize>{
  if m==WM_MOUSEWHEEL{if let Ok(mut st)=cell.try_borrow_mut(){let d=((a>>16)&0xffff)as u16 as i16 as i32;let n=st.scroll-d*48/120;st.scroll_to(n);}return Some(0)}
  if m==WM_SIZE&&main{if let Ok(mut st)=cell.try_borrow_mut(){if !st.panel.is_null(){st.layout();}}return Some(0)}
  if m==0x02e0&&main&&b!=0{if let Ok(mut st)=cell.try_borrow_mut(){let proposed=&*(b as *const Rect);st.dpi=((a&0xffff)as u32).clamp(72,768);SetWindowPos(w,null_mut(),proposed.l,proposed.t,proposed.w(),proposed.h(),LAYOUT_MOVE_FLAGS);st.fonts();st.layout();}return Some(0)}
- if main&&(m==0x1a||m==0x31a||m==0x15||m==0x113&&a==2){if let Ok(mut st)=cell.try_borrow_mut(){st.theme(false);}return Some(0)}
+ if main&&(m==0x1a||m==0x31a||m==0x15||m==0x31e||m==0x113&&a==2){if let Ok(mut st)=cell.try_borrow_mut(){st.theme(m==0x31e);}return Some(0)}
  None
 }
 unsafe extern "system" fn wnd_proc(w:H,m:u32,a:usize,b:isize)->isize{match std::panic::catch_unwind(||common(w,m,a,b,true)){Ok(Some(r))=>r,_=>DefWindowProcW(w,m,a,b)}}
@@ -300,8 +355,9 @@ impl SettingsWindow{
  pub fn set_status(&mut self,fps:Option<f64>,elapsed:f64,quiet:bool){if let Inner::Modern(w)=&mut self.inner{w.status(fps,elapsed,quiet)}}
  /// Isolated screenshot QA only; changes no global OS theme preference.
  #[doc(hidden)]pub fn set_theme_for_test(&mut self,dark:bool){if let Inner::Modern(w)=&mut self.inner{w.theme_override(dark)}}
+ #[doc(hidden)]pub fn backdrop_active_for_test(&self)->bool{match &self.inner{Inner::Modern(w)=>w.state.borrow().glass,_=>false}}
  /// The actual native child HWND, exposed for isolated UI QA (not a fake control model).
  #[doc(hidden)]pub fn control_for_test(&self,id:i32)->HWND{match &self.inner{Inner::Modern(w)=>HWND(w.state.borrow().child(id)),_=>HWND(null_mut())}}
 
 }
-#[cfg(test)]mod tests{use super::*;#[test]fn layout_repaint_is_deferred_and_covers_children(){assert_eq!(LAYOUT_MOVE_FLAGS&0x11c,0x11c);assert_eq!(LAYOUT_INVALIDATE_FLAGS&0x481,0x481);assert_eq!(LAYOUT_INVALIDATE_FLAGS&(0x100|0x200),0);}#[test]fn packed_roundtrip_and_invalid_inputs(){for c in 0..12{for size in [55,78,116]{for o in [10,55,100]{let mut s=Settings::default();s.coat=c;s.size=size;s.opacity=o;s.pointer=PointerMode::SystemDot;s.rate=RateMode::Fps30;s.auto_quiet=false;s.english=true;assert_eq!(decode_apply(encode_apply(&s)),Some(s));}}}assert!(decode_apply(-1).is_none());assert!(decode_apply(1<<23).is_none());assert!(decode_apply(0).is_none());}}
+#[cfg(test)]mod tests{use super::*;#[test]fn premultiplied_glass_pixels_are_bounded(){assert_eq!(glass_pixel(0,0x00abcdef),0);assert_eq!(glass_pixel(0x00334455,0x00abcdef),0xff334455);let q=glass_pixel(0x00abcdef,0x00abcdef);assert_eq!(q>>24,248);assert!((q&255)<=248&&((q>>8)&255)<=248&&((q>>16)&255)<=248);}#[test]fn layout_repaint_is_deferred_and_covers_children(){assert_eq!(LAYOUT_MOVE_FLAGS&0x11c,0x11c);assert_eq!(LAYOUT_INVALIDATE_FLAGS&0x481,0x481);assert_eq!(LAYOUT_INVALIDATE_FLAGS&(0x100|0x200),0);}#[test]fn packed_roundtrip_and_invalid_inputs(){for c in 0..12{for size in [55,78,116]{for o in [10,55,100]{let mut s=Settings::default();s.coat=c;s.size=size;s.opacity=o;s.pointer=PointerMode::SystemDot;s.rate=RateMode::Fps30;s.auto_quiet=false;s.english=true;assert_eq!(decode_apply(encode_apply(&s)),Some(s));}}}assert!(decode_apply(-1).is_none());assert!(decode_apply(1<<23).is_none());assert!(decode_apply(0).is_none());}}
