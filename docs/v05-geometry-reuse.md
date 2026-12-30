@@ -1,0 +1,2 @@
+# G1 candidate (E + geometry reuse only)
+No across-frame or across-path geometry caching. Cache current immutable path only for exact winding, invalidate on all path mutations. Real D2D unit compares forced rebuild and reuse in same output, expected 5 builds/2 reuse vs 7 builds/0 reuse. Independently compare F64 native 1516 cases, cache 1698 and E vs G1 repeated CPU. No UI or disk changes. Not a release.
