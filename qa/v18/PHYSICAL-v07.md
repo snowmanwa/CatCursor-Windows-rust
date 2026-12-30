@@ -13,13 +13,13 @@
 
 ```powershell
 $exe = (Resolve-Path .\CatCursor-v0.7.0-QA.exe).Path
-$sha = (Get-FileHash $exe -Algorithm SHA256).Hash
-# Compare $sha with SHA256.txt before running.
+$sha = '082b8cec803bf63db190dd40e0d2a317b76252e053424dd0d2404ca0dbdbeea6'
+if ((Get-FileHash $exe -Algorithm SHA256).Hash -ine $sha) { throw 'Candidate SHA-256 mismatch' }
 .\perf-app.ps1 -Exe $exe -ExpectedSha256 $sha -OutDir .\QA07-Perf-Longhair -Coat 14 -Size 55 -MonitorSeconds 1200 -MotionProbeSeconds 20
 .\settings-memory-v07.ps1 -Exe $exe -ExpectedSha256 $sha -OutDir .\QA07-Settings-Longhair -Coat 14 -Size 55 -Cycles 10
 ```
 
-- 第一份脚本单独记录活动 benchmark、冷/热烘焙、持续 20 分钟监控，与 15 种缓存隔离；正常模式 20 分钟主进程私有内存均值 ≤25 MiB 作为验收目标。单核等效 CPU、FPS 和 P95/P99 记录，不用某次峰值冒充长期平均。注意新版五猫实际有休息动画，不能拿 v0.6 的冻结睡眠 CPU 直接作为同画面性能比较。
-- 第二份需要用户在每轮提示时手动从**该测试应用**托盘打开设置。其余脚本自动采样、用真实滚动消息验证底/顶、关闭设置并继续采样。全部 10 轮后从测试托盘退出。设置内存、GDI、USER、句柄与线程无持续增长。
+- 第一份脚本单独记录活动 benchmark、冷/热烘焙、持续 20 分钟监控，选定皮肤缓存独立隔离（默认蓝灰英长）；正常模式 20 分钟主进程私有内存均值 ≤25 MiB 作为验收目标。单核等效 CPU、FPS 和 P95/P99 记录，不用某次峰值冒充长期平均。注意新版五猫实际有休息动画，不能拿 v0.6 的冻结睡眠 CPU 直接作为同画面性能比较。
+- 第二份需要用户在每轮提示时手动从**该测试应用**托盘打开设置。其余脚本自动采样、用真实滚动消息验证底/顶、关闭设置并继续采样。全部 10 轮后从测试托盘退出。记录设置内存、GDI、USER、句柄与线程趋势，不能预先认定无持续增长。自动滚动只证明位置，残影与拖动仍需人工目视。
 - 所有脚本使用隔离 LOCALAPPDATA，不网络查更新、不自动设置系统启动项、不修改真实鼠标指针、不读个人数据或自动上传。
 - 上传 compact JSON、采样 CSV、benchmark.txt、截图或录屏和填写的验收表即可；未执行项标 NOT RUN，不需要上传程序缓存或大体积文件。

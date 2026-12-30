@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop';$Exe=(Resolve-Path -LiteralPath $Exe).Path;
 if((Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash -ine $ExpectedSha256){throw 'Executable SHA256 mismatch'}
 $leaf=[IO.Path]::GetFileNameWithoutExtension($Exe)
 if(@(Get-Process | Where-Object{$_.ProcessName -like 'CatCursor*' -or $_.ProcessName -eq $leaf}).Count -gt 0){throw 'Please close any other CatCursor instance first'}
-$keys=@($keys[$Coat],'orange','calico','golden','panda','maodie','dog','pug','dachshund','retriever','hamster','rabbit','silver','devon','longhair')
+$keys=@('black','orange','calico','golden','panda','maodie','dog','pug','dachshund','retriever','hamster','rabbit','silver','devon','longhair')
 $counts=@(5192,5192,1698,1698,1698,1698,1698,1698,1698,1698,1698,1698,5554,5531,5520)
 $OutDir=[IO.Path]::GetFullPath($OutDir);if(Test-Path $OutDir){throw 'Output exists'};if($Cycles -lt 3){throw 'At least 3 cycles; physical acceptance requires 10'};if($Size -notin @(55,78,116)){throw 'Invalid size'};New-Item -ItemType Directory $OutDir|Out-Null
 $main='CatCursorRust.ModernSettings.v4';$panelClass='CatCursorRust.ModernSettings.Panel.v4'
@@ -32,18 +32,29 @@ public static class CCQA {
  public static int[] Scroll(IntPtr h){var s=new SI();s.cb=(uint)Marshal.SizeOf(s);s.mask=7;if(!GetScrollInfo(h,1,ref s))throw new Exception("scroll info unavailable");return new int[]{s.pos,Math.Max(s.min,s.max-(int)s.page+1)};}
 }
 '@
-$old=$env:LOCALAPPDATA;$env:LOCALAPPDATA=Join-Path $OutDir 'isolated-appdata';$prefs=Join-Path $env:LOCALAPPDATA 'CatCursorPure';New-Item -ItemType Directory $prefs|Out-Null
-@($keys[$Coat],"$Size",'1','fps=60','sounds=0','opacity=100','pointer=1','baked=1','updates=0','updates_schema=1','language=en','rate=60','autoquiet=0')|Set-Content -Encoding ascii (Join-Path $prefs 'preferences.txt')
-[ordered]@{timestamp=(Get-Date -Format o);exe_sha256=(Get-FileHash $Exe -Algorithm SHA256).Hash;os=(Get-CimInstance Win32_OperatingSystem|Select-Object Caption,Version,BuildNumber);cpu=(Get-CimInstance Win32_Processor|Select-Object Name,NumberOfCores,NumberOfLogicalProcessors);gpu=(Get-CimInstance Win32_VideoController|Select-Object Name,DriverVersion,CurrentHorizontalResolution,CurrentVerticalResolution,CurrentRefreshRate);environment=$EnvironmentLabel;size=$Size;cycles=$Cycles;coat=$Coat;auto_open=$false}|ConvertTo-Json -Depth 6|Set-Content (Join-Path $OutDir 'machine.json')
-$rows=[Collections.Generic.List[object]]::new();$scrolls=[Collections.Generic.List[object]]::new();$p=$null
-function CheckProc{$p.Refresh();if($p.HasExited){throw "Owned test process exited: $($p.ExitCode)"}}
-function Sample([string]$phase,[int]$cycle,[int]$seconds){$sw=[Diagnostics.Stopwatch]::StartNew();while($sw.Elapsed.TotalSeconds -lt $seconds){CheckProc;$h=[CCQA]::Find([uint32]$p.Id,$main,[IntPtr]::Zero);$g=[CCQA]::GetGuiResources($p.Handle,0);$u=[CCQA]::GetGuiResources($p.Handle,1);if($g -eq 0 -or $u -eq 0){throw 'GDI/USER measurement unavailable'};$rows.Add([pscustomobject]@{utc=(Get-Date).ToUniversalTime().ToString('o');cycle=$cycle;phase=$phase;phase_s=$sw.Elapsed.TotalSeconds;pid=$p.Id;dialog=($h -ne [IntPtr]::Zero);private_mib=$p.PrivateMemorySize64/1MB;working_mib=$p.WorkingSet64/1MB;cpu_s=$p.TotalProcessorTime.TotalSeconds;gdi=$g;user=$u;handles=$p.HandleCount;threads=$p.Threads.Count});Start-Sleep -Milliseconds 250}}
-function WaitWindow([bool]$open){$sw=[Diagnostics.Stopwatch]::StartNew();do{CheckProc;$h=[CCQA]::Find([uint32]$p.Id,$main,[IntPtr]::Zero);if(($h -ne [IntPtr]::Zero) -eq $open){return $h};Start-Sleep -Milliseconds 150}while($sw.Elapsed.TotalSeconds -lt 60);throw 'Expected actual modern settings HWND not reached'}
+$old=$env:LOCALAPPDATA;$rows=[Collections.Generic.List[object]]::new();$scrolls=[Collections.Generic.List[object]]::new();$p=$null
 try{
+$env:LOCALAPPDATA=Join-Path $OutDir 'isolated-appdata';$prefs=Join-Path $env:LOCALAPPDATA 'CatCursorPure';New-Item -ItemType Directory $prefs|Out-Null
+@($keys[$Coat],"$Size",'0','fps=60','sounds=0','opacity=100','pointer=1','baked=1','updates=0','updates_schema=1','language=en','rate=60','autoquiet=0')|Set-Content -Encoding ascii (Join-Path $prefs 'preferences.txt')
+[ordered]@{timestamp=(Get-Date -Format o);exe_sha256=(Get-FileHash $Exe -Algorithm SHA256).Hash;os=(Get-CimInstance Win32_OperatingSystem|Select-Object Caption,Version,BuildNumber);cpu=(Get-CimInstance Win32_Processor|Select-Object Name,NumberOfCores,NumberOfLogicalProcessors);gpu=(Get-CimInstance Win32_VideoController|Select-Object Name,DriverVersion,CurrentHorizontalResolution,CurrentVerticalResolution,CurrentRefreshRate);system_theme_request=(Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction SilentlyContinue|Select-Object AppsUseLightTheme,EnableTransparency);environment=$EnvironmentLabel;size=$Size;cycles=$Cycles;coat=$Coat;auto_open=$false}|ConvertTo-Json -Depth 6|Set-Content (Join-Path $OutDir 'machine.json')
+function CheckProc{$p.Refresh();if($p.HasExited){throw "Owned test process exited: $($p.ExitCode)"}}
+function Sample([string]$phase,[int]$cycle,[int]$seconds){$sw=[Diagnostics.Stopwatch]::StartNew();while($sw.Elapsed.TotalSeconds -lt $seconds){CheckProc;$h=[CCQA]::Find([uint32]$p.Id,$main,[IntPtr]::Zero);$g=[CCQA]::GetGuiResources($p.Handle,0);$u=[CCQA]::GetGuiResources($p.Handle,1);$rows.Add([pscustomobject]@{utc=(Get-Date).ToUniversalTime().ToString('o');cycle=$cycle;phase=$phase;phase_s=$sw.Elapsed.TotalSeconds;pid=$p.Id;dialog=($h -ne [IntPtr]::Zero);private_mib=$p.PrivateMemorySize64/1MB;working_mib=$p.WorkingSet64/1MB;cpu_s=$p.TotalProcessorTime.TotalSeconds;gdi=$g;user=$u;handles=$p.HandleCount;threads=$p.Threads.Count});Start-Sleep -Milliseconds 250}}
+function WaitWindow([bool]$open){$sw=[Diagnostics.Stopwatch]::StartNew();do{CheckProc;$h=[CCQA]::Find([uint32]$p.Id,$main,[IntPtr]::Zero);if(($h -ne [IntPtr]::Zero) -eq $open){return $h};Start-Sleep -Milliseconds 150}while($sw.Elapsed.TotalSeconds -lt 60);throw 'Expected actual modern settings HWND not reached'}
  $p=Start-Process -FilePath $Exe -WorkingDirectory $OutDir -PassThru
  Write-Host 'Keep cursor on primary monitor; close other CatCursor instances beforehand. Waiting for isolated true bake.'
- $sw=[Diagnostics.Stopwatch]::StartNew();$file=$null;while($sw.Elapsed.TotalSeconds -lt $WarmTimeout){CheckProc;$d=Join-Path $prefs 'frame-cache-v7';if(Test-Path $d){$file=Get-ChildItem $d -File -Filter ('cat-'+$Coat+'-*.ccrp')|Select-Object -First 1;if($file){break}};Start-Sleep -Seconds 1};if(!$file){throw 'Warm bake did not complete'}
- $fh=[IO.File]::OpenRead($file.FullName);try{$b=New-Object byte[] 24;$n=$fh.Read($b,0,24)}finally{$fh.Dispose()};if($n -ne 24 -or [Text.Encoding]::ASCII.GetString($b,0,8) -ne 'CCRP0007' -or [BitConverter]::ToUInt32($b,8) -ne $Coat -or [BitConverter]::ToUInt32($b,20) -ne $counts[$Coat]){throw 'Unexpected pack header'}
+ $sw=[Diagnostics.Stopwatch]::StartNew();$file=$null
+ while($sw.Elapsed.TotalSeconds -lt $WarmTimeout){
+  CheckProc;$d=Join-Path $prefs 'frame-cache-v7'
+  if(Test-Path $d){foreach($candidate in @(Get-ChildItem $d -File -Filter ('cat-'+$Coat+'-*.ccrp'))){
+   try{$fh=[IO.File]::OpenRead($candidate.FullName);try{$b=New-Object byte[] 24;$n=$fh.Read($b,0,24)}finally{$fh.Dispose()}}catch{continue}
+   if($n -ne 24 -or [Text.Encoding]::ASCII.GetString($b,0,8) -ne 'CCRP0007' -or [BitConverter]::ToUInt32($b,8) -ne $Coat -or [BitConverter]::ToUInt32($b,20) -ne $counts[$Coat]){continue}
+   $scale=[BitConverter]::ToDouble($b,12);$bits=[BitConverter]::ToUInt64($b,12)
+   if([double]::IsNaN($scale) -or [double]::IsInfinity($scale) -or $scale -le 0 -or $candidate.Name -ne ('cat-{0}-{1:x16}.ccrp' -f $Coat,$bits)){continue}
+   $file=$candidate;break
+  }}
+  if($file){break};Start-Sleep -Seconds 1
+ }
+ if(!$file){throw 'No valid completed bake pack before timeout; cache readiness not verified'}
  [ordered]@{file=$file.Name;size=$file.Length;sha256=(Get-FileHash $file.FullName -Algorithm SHA256).Hash;scale=[BitConverter]::ToDouble($b,12)}|ConvertTo-Json|Set-Content (Join-Path $OutDir 'baked-pack.json');Start-Sleep -Seconds 3
  for($i=1;$i -le $Cycles;$i++){
   $null=WaitWindow $false;Sample 'before_closed' $i 5

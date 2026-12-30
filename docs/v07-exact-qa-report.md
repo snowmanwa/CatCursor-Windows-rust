@@ -50,3 +50,11 @@ Physical Win11 100/125/150/175/200% DPI, theme, actual mouse/keyboard, transpare
 ## 15-card native backdrop integration (independent validation)
 
 Source `5f16b4d25f4d8c4be192bdec799db0fae0219f19`, [Windows CI run 52692876822 / job 163073600049](https://github.com/snowmanwa/CatCursor-Windows-rust/actions/runs/52692876822/job/163073600049). Default and QA-forced paths: all 15 cards, six follow controls, apply/reset; 336 live-vs-clean redraw comparisons across 24 configurations × seven transitions × two modes, zero changed pixels, zero child hits or mismatches. Artifact 18216039550 (SHA-256 `8e49087c4b468007d990f504af8798c156c531583f36bbad466f6bd4564a36ac`). Native screenshots [light](v07-settings-light.png) and [dark](v07-settings-dark.png) are actual 974×669 Windows Server fallback captures. Acrylic is requested via system DWM on supported Win11; forced Server fixture showed zero color delta. Actual composited Win11 transparency has **not** been demonstrated. Physical workstation glass, all actual DPI scales and 20-minute baked/performance and settings memory remain not run for v0.7.0. Do not infer physical results from earlier releases.
+
+## Final executable candidate at 118811aa0ba78f0e44ea1937fe3b0bab2691213e
+
+- [Final strict comparison](https://github.com/snowmanwa/CatCursor-Windows-rust/actions/runs/52694208183): all eight shards pass; locally parsed all 3,630 report rows and found exact row-wise equality with the prior table (including three SHA matches per sample).
+- [Final native CI](https://github.com/snowmanwa/CatCursor-Windows-rust/actions/runs/52694208113/job/163077975609): 97 tests passed; 168 live redraw comparisons, zero changed/unstable pixels, child hits, or click failures; production benchmark 599 frames / 10.0004 s (59.8976 FPS), rest observation true (488 frames / 20.0001 s). Windows Server, not workstation data.
+- Artifact 18217805642, archive SHA-256 `9e21cc7a5c3e3fd48b898791de45615357bf0d4c5a1c16a6c36ec4d37e25a02c`.
+- Actual standalone x86-64 binary: 7,883,264 bytes, version 0.7.0, SHA-256 `082b8cec803bf63db190dd40e0d2a317b76252e053424dd0d2404ca0dbdbeea6`.
+- Physical user test not executed. Physical script subsequently reviewed and corrected to select the requested skin, recognize legitimate zero GDI counts, and restore isolation on exception. No executable source changes.

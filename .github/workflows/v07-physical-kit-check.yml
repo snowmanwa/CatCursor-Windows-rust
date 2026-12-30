@@ -1,0 +1,31 @@
+name: v0.7 physical test kit PowerShell syntax
+on:
+  push:
+    branches: ['qa/v07-physical-kit']
+permissions:
+  contents: read
+jobs:
+  syntax:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Windows PowerShell 5.1 parser
+        shell: powershell
+        run: |
+          foreach($script in @('qa/v18/perf-app.ps1','qa/v18/settings-memory-v07.ps1')){
+            $tokens=$null;$errors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script),[ref]$tokens,[ref]$errors)
+            if($errors.Count){$errors|Format-List *;throw "PS5.1 parse failed: $script"}
+            Write-Host "$script PS5.1 parser OK; no executable launched"
+          }
+      - name: PowerShell 7 parser
+        shell: pwsh
+        run: |
+          foreach($script in @('qa/v18/perf-app.ps1','qa/v18/settings-memory-v07.ps1')){
+            $tokens=$null;$errors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script),[ref]$tokens,[ref]$errors)
+            if($errors.Count){$errors|Format-List *;throw "PS7 parse failed: $script"}
+            Write-Host "$script PS7 parser OK; no executable launched"
+          }
