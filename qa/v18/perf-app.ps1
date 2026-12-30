@@ -7,6 +7,7 @@ param(
   [ValidateSet('55','78','116')][int]$Size=55,
   [ValidateRange(10,7200)][int]$MonitorSeconds=1200,
   [ValidateRange(1,10)][int]$SampleSeconds=5,
+  [ValidateRange(0,120)][int]$MotionProbeSeconds=0,
   [ValidateRange(60,1800)][int]$BakeTimeoutSeconds=900,
   [switch]$LegacyV06
 )
@@ -42,6 +43,7 @@ if(-not ('CatCursorV18QaNative' -as [type])){
 Add-Type -TypeDefinition @'
 using System;
 using System.Text;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 public static class CatCursorV18QaNative {
   private delegate bool E(IntPtr h, IntPtr l);
@@ -51,6 +53,21 @@ public static class CatCursorV18QaNative {
   [DllImport("user32", EntryPoint="GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr64(IntPtr h,int i);
   [DllImport("user32",ExactSpelling=true)] private static extern bool PostMessageW(IntPtr h,uint msg,IntPtr w,IntPtr l);
   [DllImport("user32")] public static extern uint GetGuiResources(IntPtr h,uint flag);
+  [StructLayout(LayoutKind.Sequential)] private struct RECT { public int left,top,right,bottom; }
+  [DllImport("user32")] private static extern bool GetWindowRect(IntPtr h,out RECT r);
+  [DllImport("user32")] private static extern bool IsWindowVisible(IntPtr h);
+  public static string DescribeVisibleLayers(uint pid){
+    var states=new List<string>();
+    EnumWindows(delegate(IntPtr h,IntPtr l){
+      uint p;GetWindowThreadProcessId(h,out p);
+      if(p!=pid||!IsWindowVisible(h)||(GetWindowLongPtr64(h,-20).ToInt64()&0x80000L)==0)return true;
+      var s=new StringBuilder(128);
+      if(GetClassNameW(h,s,s.Capacity)==0||s.ToString()!="CatCursorRust.Native.v1")return true;
+      RECT r;if(GetWindowRect(h,out r))states.Add(String.Format("{0}x{1}@{2},{3}",r.right-r.left,r.bottom-r.top,r.left,r.top));
+      return true;
+    },IntPtr.Zero);
+    states.Sort(StringComparer.Ordinal);return String.Join(";",states.ToArray());
+  }
   // Only post WM_CLOSE to the verified unique, non-layered control hwnd owned
   // by the specific QA child. Never touch another instance or the user's shell.
   public static bool TryClose(uint pid){
@@ -121,7 +138,7 @@ function Sample($p,[double]$elapsed,[string]$phase,[bool]$checkGuards){
   $guard=0;if($checkGuards){$guard=Guard-Count $p;if($guard -ne 0){throw 'Unexpected cursor recovery process despite system pointer prefs; aborting'}}
   $gdi=[CatCursorV18QaNative]::GetGuiResources($p.Handle,0)
   $user=[CatCursorV18QaNative]::GetGuiResources($p.Handle,1)
-  [pscustomobject]@{phase=$phase;seconds=[Math]::Round($elapsed,4);private_mib=$p.PrivateMemorySize64/1MB;working_mib=$p.WorkingSet64/1MB;cpu_s=$p.TotalProcessorTime.TotalSeconds;threads=$p.Threads.Count;handles=$p.HandleCount;gdi=$gdi;user=$user;guard_count=$guard}
+  [pscustomobject]@{phase=$phase;seconds=[Math]::Round($elapsed,4);private_mib=$p.PrivateMemorySize64/1MB;working_mib=$p.WorkingSet64/1MB;cpu_s=$p.TotalProcessorTime.TotalSeconds;threads=$p.Threads.Count;handles=$p.HandleCount;gdi=$gdi;user=$user;guard_count=$guard;layer_bounds=[CatCursorV18QaNative]::DescribeVisibleLayers([uint32]$p.Id)}
 }
 function Stats([object[]]$r,[string]$field){
   if(!$r.Count){return $null}
@@ -197,7 +214,13 @@ function Benchmark([string]$phase,[string]$arg,[string]$dataRoot,[double]$wait,[
     $state=[int]$Matches[1]
     if($phase -eq 'baked-cold' -and $state -notin @(1,2)){throw 'Cold bake not active or ready; no valid bake result'}
     if($requireWarm -and $state -ne 2){throw 'Warm benchmark did not actually open a ready exact pack'}
-    if($phase -eq 'idle' -and $text -notmatch '(?m)^sleep_frames 0\s*$'){throw 'Idle benchmark sleep invariant failed'}
+    if($phase -eq 'idle'){
+      # v1.8 black rest-cycle sitting/waking differs intentionally from legacy
+      # deep-sleep timing. Require the pinned new invariant, not the old count.
+      if($LegacyV06){
+        if($text -notmatch '(?m)^sleep_frames 0\s*$'){throw 'Legacy idle benchmark sleep invariant failed'}
+      }elseif($text -notmatch '(?m)^rest_observed true\s*$'){throw 'v1.8 idle benchmark did not observe actual rest behavior'}
+    }
     $after=@($rows.ToArray()|Where-Object {$_.seconds -ge 2})
     Summarize $after $phase $dir ([ordered]@{benchmark_text=$text;actual_baked_state=$state;benchmark_scope='production fixed black/default-size motion; preferences ignored by benchmark';controlled=$true})
   }finally{
@@ -214,6 +237,20 @@ function Normal-Monitor{
     $p=Launch $dir ''
     $pack=Wait-Pack $p $dataRoot $Coat
     ConvertTo-Json -InputObject $pack -Depth 3 -Compress | Set-Content -LiteralPath (Join-Path $dir 'baked-pack.json') -Encoding utf8
+    if($MotionProbeSeconds -gt 0){
+      Write-Host "Optional motion observation ($MotionProbeSeconds s): move the cursor normally, then leave it still. No input is injected."
+      $motionDir=Join-Path $out 'selected-coat-motion';New-Item -ItemType Directory $motionDir|Out-Null
+      $motion=[Collections.Generic.List[object]]::new();$probeClock=[Diagnostics.Stopwatch]::StartNew()
+      if((Guard-Count $p) -ne 0){throw 'Unexpected cursor recovery process before motion probe'}
+      do{
+        $motion.Add((Sample $p $probeClock.Elapsed.TotalSeconds 'selected-coat-motion' $false))
+        Start-Sleep -Milliseconds 250
+      }until($probeClock.Elapsed.TotalSeconds -ge $MotionProbeSeconds)
+      $motion.Add((Sample $p $probeClock.Elapsed.TotalSeconds 'selected-coat-motion' $false))
+      if((Guard-Count $p) -ne 0){throw 'Unexpected cursor recovery process after motion probe'}
+      $distinct=@($motion|Where-Object {$_.layer_bounds}|Select-Object -ExpandProperty layer_bounds -Unique)
+      Summarize ($motion.ToArray()) 'selected-coat-motion' $motionDir ([ordered]@{coat=$Coat;skin=$keys[$Coat];size=$Size;pack_count=$pack.count;visible_layer_states=$distinct.Count;placement_changed=($distinct.Count -gt 1);notes='Bounds of owned visible native layered HWNDs only. Not frame FPS or pixel/pose proof. No input injection; actual movement depends on operator.'})
+    }
     # Keep the same production process through the baked-ready measured window.
     # User can leave cursor idle, or use desktop normally; note this in QA.
     $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -228,7 +265,7 @@ function Normal-Monitor{
     if(!$same -or $same.sha256 -ne $pack.sha256){throw 'Measured pack missing/changed during monitor'}
     $complete=($r[-1].seconds-$r[0].seconds -ge $MonitorSeconds)
     if(!$complete){throw 'Requested monitor interval incomplete'}
-    Summarize $r $phase $dir ([ordered]@{coat=$Coat;skin=$keys[$Coat];size=$Size;pack_sha256=$pack.sha256;pack_count=$pack.count;pack_scale=$pack.scale;requested_seconds=$MonitorSeconds;real_20min_sample_complete=($MonitorSeconds -ge 1200 -and $complete);private_mean_meets_25mib=($stable.time_weighted_mean -le 25);controlled=$false;notes='Actual normal app process, setting window closed, no input injection; movement/background load uncontrolled. Explicit physical visual tests still required.'})
+    Summarize $r $phase $dir ([ordered]@{coat=$Coat;skin=$keys[$Coat];size=$Size;pack_sha256=$pack.sha256;pack_count=$pack.count;pack_scale=$pack.scale;requested_seconds=$MonitorSeconds;visible_layer_samples=@($r|Where-Object {$_.layer_bounds}).Count;distinct_layer_states=@($r|Where-Object {$_.layer_bounds}|Select-Object -ExpandProperty layer_bounds -Unique).Count;real_20min_sample_complete=($MonitorSeconds -ge 1200 -and $complete);private_mean_meets_25mib=($stable.time_weighted_mean -le 25);controlled=$false;notes='Actual normal app process, setting window closed, no input injection; movement/background load uncontrolled. Explicit physical visual tests still required.'})
   }finally{
     if($rows.Count -gt 0){$rows.ToArray()|Export-Csv -LiteralPath (Join-Path $dir 'all-measured-samples.csv') -NoTypeInformation -Encoding utf8}
     Stop-Owned $p $phase
@@ -238,7 +275,7 @@ try{
   $os=Get-CimInstance -ClassName Win32_OperatingSystem
   $cpu=@(Get-CimInstance -ClassName Win32_Processor|ForEach-Object {$_.Name})
   $gpu=@(Get-CimInstance -ClassName Win32_VideoController|ForEach-Object{[pscustomobject]@{name=$_.Name;width=$_.CurrentHorizontalResolution;height=$_.CurrentVerticalResolution;hz=$_.CurrentRefreshRate}})
-  ConvertTo-Json -InputObject ([ordered]@{exe_sha256=$actual;os=$os.Caption;build=$os.BuildNumber;cpu=$cpu;logical_processors=[Environment]::ProcessorCount;gpu=$gpu;coat=$Coat;size=$Size;cache_revision=$rev;sample_seconds=$SampleSeconds;monitor_seconds=$MonitorSeconds}) -Depth 4 -Compress | Set-Content -LiteralPath (Join-Path $out 'machine.json') -Encoding utf8
+  ConvertTo-Json -InputObject ([ordered]@{exe_sha256=$actual;os=$os.Caption;build=$os.BuildNumber;cpu=$cpu;logical_processors=[Environment]::ProcessorCount;gpu=$gpu;coat=$Coat;size=$Size;cache_revision=$rev;sample_seconds=$SampleSeconds;monitor_seconds=$MonitorSeconds;motion_probe_seconds=$MotionProbeSeconds}) -Depth 4 -Compress | Set-Content -LiteralPath (Join-Path $out 'machine.json') -Encoding utf8
   Benchmark 'active60' '--benchmark' (Join-Path $out 'active-appdata') 13 $false
   Benchmark 'idle' '--benchmark-idle' (Join-Path $out 'idle-appdata') 23 $false
   Benchmark 'baked-cold' '--benchmark-baked' (Join-Path $out 'cold-appdata') 13 $false
