@@ -28,3 +28,7 @@ Tested production commit `4f3e27c0fa5c7a77fa07abddde4ee867e9e2ca04`.
 
 - Tested executable: 5,208,064 bytes; SHA-256 `20b3df542eb8b5e600d00c99cee4220c1f993eb4cf06b961045672970f1be456`.
 - Exact CI ZIP artifact 18165446715: 3,030,778 bytes; SHA-256 `515f6814722f55aa9fe80036496c9177ceffccdf5c5251ccc90a68c5bcb5f9ec`. Release workflow verifies this digest before uploading the same bytes. Public preview, not physical Win11 certification.
+
+## Physical PC resource observation (2026-12-30)
+
+[Maintainer-provided 20m49s observation](v04-real-pc-performance.md) on a real Windows PC: 123 timestamp groups and 246 process records, with the [CSV](v04-real-pc-samples.csv) rechecked. Main process consumed 23.94 CPU seconds (1.92% equivalent single-core utilization), private memory 162.3–179.5 MB (mean 174.6 MB), and both processes remained present in every sample. No sustained memory-growth trend was observed. Audio, display, GPU, frame pacing and longer stress tests were not measured; this is not a physical-device certification of those features.

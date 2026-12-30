@@ -42,6 +42,25 @@ Windows 原生桌面动物伙伴。基于 [libook/CatCursor-Windows](https://git
 - [v0.4 测试记录](docs/v04-final-qa.md)
 - [v0.3 历史严格验证](docs/v03-strict-windows-qa.md)
 
+### 20 分钟实机性能测试（2026-12-30）
+
+维护者在真实 Windows 电脑上采集 v0.4.0 的资源占用：20 分 49 秒、123 组采样（246 条进程记录）。原始 CSV 已复算。
+
+| 主进程指标 | 实测 |
+|---|---:|
+| 单核等效 CPU 平均（23.94 CPU 秒 / 1249 秒） | **1.92%** |
+| CPU 采样峰值（短暂活跃段） | 32.3% |
+| 工作集内存均值 / 最大 | 159.0 / 207.1 MB |
+| 私有内存均值 / 最大 | 174.6 / 179.5 MB |
+| 私有内存首 → 末 | 177.1 → 172.7 MB |
+| 线程 / 句柄 | 16–20 / 647–656 |
+
+两进程在全部采样点均存活；本次窗口未发现持续内存增长或重启迹象。辅助进程工作集均值 9.7 MB、私有 1.5 MB。不是长期无泄漏保证；音频、GPU 与 FPS 不在本次测试范围。
+
+![20 分钟实机资源曲线](docs/v04-real-pc-performance.svg)
+
+[完整实机报告](docs/v04-real-pc-performance.md) · [采样数据 CSV](docs/v04-real-pc-samples.csv)
+
 ### 已知边界
 
 Windows Server CI 不是实体 Win11 混合 DPI、多屏和真实声卡测试。灰兔原始折耳依赖前驱状态，任意历史中的烘焙帧与实时帧不一定相同，建议灰兔使用实时模式。普通音量事件测试通过，但 CI 没有活动输出端点，实际 XAudio2 输出探测未通过；试听、音量联动与切换声卡需实体设备确认。若系统不支持现代窗口样式和 DWM 效果，仍可使用原生窗口功能。
@@ -62,7 +81,7 @@ cd CatCursor-Windows-rust
 
 ## English
 
-Native Rust port of the MIT-licensed CatCursor desktop pet. v0.4 follows upstream Windows 1.6 behavior, restores volume-directed animal sounds, checks the fork's own official releases, and provides a native system-theme-aware settings window. The runner uses actual independent original MSVC/Rust command and pixel comparisons; see the linked QA report for measured coverage and physical-device limitations.
+Native Rust port of the MIT-licensed CatCursor desktop pet. v0.4 follows upstream Windows 1.6 behavior, restores volume-directed animal sounds, checks the fork's own official releases, and provides a native system-theme-aware settings window. The runner uses actual independent original MSVC/Rust command and pixel comparisons; see the linked QA report for measured coverage and physical-device limitations. A separate [20-minute physical Windows PC resource monitor](docs/v04-real-pc-performance.md) covers 123 samples: 1.92% equivalent single-core CPU utilization, 174.6 MB mean private memory (main process), with no sustained memory growth observed during that window.
 
 ## License
 
