@@ -17,6 +17,7 @@ const MAX_ENTRIES:usize=512;
 const SLEEP_MEM:usize=8*1024*1024;
 const SLEEP_ENTRIES:usize=128;
 const MAX_BAKE_WORKERS:usize=6;
+const COLD_SIZE_GRACE:Duration=Duration::from_millis(200);
 static STAGING_SEQ:AtomicU64=AtomicU64::new(0);
 #[derive(Clone,Copy,Debug,Default)] pub struct BakeStatus {pub state:i32,pub total:i32,pub done:i32,pub coat:i32,pub scale:f64}
 #[derive(Clone,Copy,Debug,Hash,PartialEq,Eq)] struct Target{coat:u8,scale:u64}
@@ -182,13 +183,22 @@ fn worker(s:Arc<Shared>,dir:Option<PathBuf>){
   match d{Ok(d)=>{g.status.state=2;g.status.done=g.status.total;g.ready=Some((j.generation,d))},Err(_)=>{g.status.state=3;g.ready=None}}
  }
 }
-pub struct FrameCache{mem:Memory,baked:bool,target:Option<Target>,disk:Option<Disk>,shared:Arc<Shared>,worker_started:bool,worker_handle:Option<thread::JoinHandle<()>>,session:Option<render::RenderSession>,transient_session:Option<render::RenderSession>,canvas_history:(f64,i32),qa_workers:Option<usize>}
+pub struct FrameCache{mem:Memory,baked:bool,target:Option<Target>,disk:Option<Disk>,shared:Arc<Shared>,worker_started:bool,worker_handle:Option<thread::JoinHandle<()>>,session:Option<render::RenderSession>,transient_session:Option<render::RenderSession>,canvas_history:(f64,i32),qa_workers:Option<usize>,defer_until:Option<Instant>,delayed:Option<(Target,Option<PathBuf>)>}
 impl Default for FrameCache{fn default()->Self{Self::new()}}
 impl FrameCache{
- pub fn new()->Self{Self{mem:Memory::new(),baked:false,target:None,disk:None,shared:Arc::new(Shared{generation:AtomicU64::new(0),signal:Mutex::new(Signal{pending:None,stop:false,status:BakeStatus::default(),ready:None}),wake:Condvar::new(),chosen:AtomicUsize::new(0),live:AtomicUsize::new(0),elapsed_ms:AtomicU64::new(0),running:AtomicBool::new(false)}),worker_started:false,worker_handle:None,session:None,transient_session:None,canvas_history:(0.,0),qa_workers:None}}
+ pub fn new()->Self{Self{mem:Memory::new(),baked:false,target:None,disk:None,shared:Arc::new(Shared{generation:AtomicU64::new(0),signal:Mutex::new(Signal{pending:None,stop:false,status:BakeStatus::default(),ready:None}),wake:Condvar::new(),chosen:AtomicUsize::new(0),live:AtomicUsize::new(0),elapsed_ms:AtomicU64::new(0),running:AtomicBool::new(false)}),worker_started:false,worker_handle:None,session:None,transient_session:None,canvas_history:(0.,0),qa_workers:None,defer_until:None,delayed:None}}
  /// Both toggles cancel stale work. Re-enable lazily at the next set_target
  /// from an active render, not from the old size/DPI before a settings edit.
  pub fn set_baked(&mut self,on:bool){if self.baked==on{return}self.baked=on;self.mem.set_baked(on);self.cancel();}
+ /// Size selection starts a trailing grace period for cold work only.
+ /// A valid committed exact-key pack bypasses this delay.
+ pub fn defer_cold_bake(&mut self){self.defer_cold_bake_at(Instant::now());}
+ fn defer_cold_bake_at(&mut self,now:Instant){self.defer_until=Some(now+COLD_SIZE_GRACE);}
+ /// Remaining debounce time while an active target is waiting for cold work.
+ pub fn bake_delay_remaining(&self)->Option<Duration>{
+  if self.delayed.is_none(){return None}
+  self.defer_until.map(|until|until.saturating_duration_since(Instant::now()))
+ }
  fn start_at(&mut self,t:Target,dir:Option<PathBuf>){
   if !self.baked{return}
   let generation={let _g=lock(&self.shared);self.shared.chosen.store(0,Ordering::Release);self.shared.elapsed_ms.store(0,Ordering::Release);self.shared.generation.fetch_add(1,Ordering::AcqRel)+1};
@@ -200,7 +210,7 @@ impl FrameCache{
   // contract (state 2 means all prior workers joined) via a warm handoff.
   let mut warm=false;
   if let Some(d)=dir.as_deref().and_then(|p|inspect(&p.join(t.file()),t).ok()){
-   self.disk=Some(d);self.drop_session();warm=true;
+   self.disk=Some(d);self.drop_session();warm=true;self.defer_until=None;self.delayed=None;
    let mut g=lock(&self.shared);
    if !self.shared.running.load(Ordering::Acquire){
     g.pending=None;g.ready=None;
@@ -209,6 +219,14 @@ impl FrameCache{
    // A single queued coordinator job revalidates the already-installed key
    // after the cancelled generation joins. No baking occurs for a valid pack.
   }
+  // A cold size miss remains in immediate realtime mode until the trailing
+  // deadline, with no coordinator/worker job queued. A hot pack skips it.
+  if !warm&&self.defer_until.is_some_and(|until|Instant::now()<until){
+   self.delayed=Some((t,dir));
+   let mut g=lock(&self.shared);g.pending=None;g.ready=None;
+   g.status=BakeStatus{state:1,total,done:0,coat:t.coat as i32,scale:t.value()};return
+  }
+  self.defer_until=None;self.delayed=None;
   if !self.worker_started{
    let s=self.shared.clone();match thread::Builder::new().name("catcursor-bake".into()).spawn(move||worker(s,dir)){
     Ok(h)=>{self.worker_handle=Some(h);self.worker_started=true;},
@@ -220,10 +238,18 @@ impl FrameCache{
  pub fn set_target(&mut self,coat:u8,scale:f64){let Some(t)=Target::new(coat,scale)else{return};if !self.baked||self.target==Some(t){return}self.set_target_at(t,root_dir());}
  fn set_target_at(&mut self,t:Target,dir:Option<PathBuf>){
   if !self.baked||self.target==Some(t){return}
-  self.cancel();self.target=Some(t);self.start_at(t,dir);
+  let grace=self.defer_until;self.cancel();self.defer_until=grace;self.target=Some(t);self.start_at(t,dir);
  }
  fn drop_session(&mut self){if let Some(s)=self.session.take(){self.canvas_history=s.canvas_history();drop(s);}}
+ fn start_deferred_at(&mut self,now:Instant){
+  if !self.defer_until.is_some_and(|until|now>=until){return}
+  if let Some((t,dir))=self.delayed.take(){
+   self.defer_until=None;
+   if self.baked&&self.target==Some(t){self.start_at(t,dir)}
+  }
+ }
  pub fn poll(&mut self)->BakeStatus{
+  self.start_deferred_at(Instant::now());
   let (ready,status)={let mut g=lock(&self.shared);(g.ready.take(),g.status)};
   if let Some((generation,d))=ready{if generation==self.shared.generation.load(Ordering::Acquire){self.disk=Some(d);self.drop_session();}}
   status
@@ -232,7 +258,7 @@ impl FrameCache{
  #[allow(dead_code)] pub fn diagnostic_resources(&self)->(bool,bool,bool){(self.session.is_some()||self.transient_session.is_some(),self.worker_started,self.disk.is_some())}
  /// LRU accounting diagnostic: retained bytes and entries (native memory is separate).
  #[allow(dead_code)] pub fn diagnostic_cache(&self)->(usize,usize){(self.mem.bytes,self.mem.entries.len())}
- pub fn cancel(&mut self){self.end_gait_transition();self.target=None;self.disk=None;let mut g=lock(&self.shared);self.shared.generation.fetch_add(1,Ordering::AcqRel);self.shared.chosen.store(0,Ordering::Release);self.shared.elapsed_ms.store(0,Ordering::Release);g.pending=None;g.ready=None;g.status=BakeStatus::default();}
+ pub fn cancel(&mut self){self.end_gait_transition();self.target=None;self.disk=None;self.defer_until=None;self.delayed=None;let mut g=lock(&self.shared);self.shared.generation.fetch_add(1,Ordering::AcqRel);self.shared.chosen.store(0,Ordering::Release);self.shared.elapsed_ms.store(0,Ordering::Release);g.pending=None;g.ready=None;g.status=BakeStatus::default();}
  pub fn clear(&mut self){self.mem.clear();}
  /// Deep rest uses a smaller budget; clear only on entry, restore lazily on wake.
  pub fn set_sleep_cache(&mut self,on:bool){self.mem.set_sleep(on);}
@@ -345,6 +371,25 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
   c.set_baked(true);assert!(lock(&c.shared).pending.is_none());assert!(c.target.is_none());
   c.set_target_at(b,None);assert_eq!(lock(&c.shared).pending.unwrap().target,b);
  }
+ #[test]fn live_size_debounce_is_trailing_and_cold_only(){
+  let mut c=FrameCache::new();c.worker_started=true;c.set_baked(true);
+  let a=Target::new(2,0.275).unwrap();let b=Target::new(2,0.39).unwrap();
+  // Future logical clock avoids wall-time test flakiness; expiry is driven
+  // through the same deterministic helper used by poll().
+  let now=Instant::now()+Duration::from_secs(60);
+  c.defer_cold_bake_at(now);c.set_target_at(a,None);
+  assert_eq!(c.delayed.as_ref().map(|x|x.0),Some(a));assert!(c.bake_delay_remaining().is_some());assert!(lock(&c.shared).pending.is_none());
+  c.start_deferred_at(now+Duration::from_millis(199));assert!(lock(&c.shared).pending.is_none());
+  let second_click=now+Duration::from_millis(150);
+  c.defer_cold_bake_at(second_click);c.set_target_at(b,None);
+  assert_eq!(c.delayed.as_ref().map(|x|x.0),Some(b));
+  c.start_deferred_at(now+COLD_SIZE_GRACE);assert!(lock(&c.shared).pending.is_none());
+  c.start_deferred_at(second_click+COLD_SIZE_GRACE);assert_eq!(lock(&c.shared).pending.unwrap().target,b);
+  assert!(c.delayed.is_none());assert!(c.bake_delay_remaining().is_none());
+  c.set_baked(false);assert!(lock(&c.shared).pending.is_none());
+  c.set_baked(true);c.defer_cold_bake_at(now);c.set_target_at(a,None);c.cancel();
+  c.start_deferred_at(now+COLD_SIZE_GRACE);assert!(lock(&c.shared).pending.is_none());assert!(c.delayed.is_none());
+ }
  #[test]fn live_hot_targets_reused_without_worker(){
   // Synthetic valid pack records test scheduling/metadata and preservation,
   // not renderer equivalence. Native full pack SHA regression is separate.
@@ -361,7 +406,7 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
   let original=fs::read(root.join(a.file())).unwrap();let stamp=fs::metadata(root.join(a.file())).unwrap().modified().unwrap();
   let mut c=FrameCache::new();c.set_baked(true);
   for t in [a,b,a]{
-   c.set_target_at(t,Some(root.clone()));assert_eq!(c.poll().state,2);assert_eq!(c.poll().coat,t.coat as i32);
+   c.defer_cold_bake();c.set_target_at(t,Some(root.clone()));assert!(c.bake_delay_remaining().is_none());assert_eq!(c.poll().state,2);assert_eq!(c.poll().coat,t.coat as i32);
    assert_eq!(c.diagnostic_resources(),(false,false,true));assert!(!c.worker_started);
    let generation=c.shared.generation.load(Ordering::Acquire);c.set_target_at(t,Some(root.clone()));assert_eq!(c.shared.generation.load(Ordering::Acquire),generation);
    assert_eq!(c.frame(frame_ids(t.coat)[0],t.value()).unwrap().pixels,vec![0;4]);
