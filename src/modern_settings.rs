@@ -25,6 +25,10 @@ pub const OPACITY_ID:i32=2150;pub const SHAPES_ID:i32=2160;pub const SOUNDS_ID:i
 pub const LANGUAGE_ID:i32=2170;pub const RESET_ID:i32=2171;pub const APPLY_ID:i32=2172;pub const PREVIEW_ID:i32=2173;pub const PAUSE_ID:i32=2174;
 const TOGGLES:[i32;6]=[SHAPES_ID,SOUNDS_ID,BAKED_ID,QUIET_ID,STARTUP_ID,UPDATES_ID];
 const WS_CHILD:u32=0x40000000;const WS_VISIBLE:u32=0x10000000;const WS_TABSTOP:u32=0x10000;const WS_CLIPCHILDREN:u32=0x02000000;const WS_VSCROLL:u32=0x00200000;const GWLP_USERDATA:i32=-21;
+// Move all controls without synchronous drawing or copying stale client bits.
+const LAYOUT_MOVE_FLAGS:u32=0x4|0x10|0x8|0x100; // NOZORDER | NOACTIVATE | NOREDRAW | NOCOPYBITS
+const LAYOUT_INVALIDATE_FLAGS:u32=0x1|0x80|0x400; // INVALIDATE | ALLCHILDREN | FRAME, deliberately no UPDATENOW/ERASENOW
+unsafe fn queue_layout_repaint(w:H){if !w.is_null(){RedrawWindow(w,null(),null_mut(),LAYOUT_INVALIDATE_FLAGS);}}
 const WM_PAINT:u32=0xf;const WM_ERASEBKGND:u32=0x14;const WM_NCCREATE:u32=0x81;const WM_NCDESTROY:u32=0x82;const WM_COMMAND:u32=0x111;const WM_DRAWITEM:u32=0x2b;const WM_HSCROLL:u32=0x114;const WM_VSCROLL:u32=0x115;const WM_MOUSEWHEEL:u32=0x20a;const WM_SIZE:u32=5;
 const PETS:[&[u8;102400];12]=[
  include_bytes!("../assets/ui-pets/black.bgra"),include_bytes!("../assets/ui-pets/orange.bgra"),include_bytes!("../assets/ui-pets/calico.bgra"),include_bytes!("../assets/ui-pets/golden.bgra"),include_bytes!("../assets/ui-pets/panda.bgra"),include_bytes!("../assets/ui-pets/maodie.bgra"),include_bytes!("../assets/ui-pets/dog.bgra"),include_bytes!("../assets/ui-pets/pug.bgra"),include_bytes!("../assets/ui-pets/dachshund.bgra"),include_bytes!("../assets/ui-pets/retriever.bgra"),include_bytes!("../assets/ui-pets/hamster.bgra"),include_bytes!("../assets/ui-pets/rabbit.bgra")];
@@ -46,9 +50,9 @@ impl Rect{fn new(x:i32,y:i32,w:i32,h:i32)->Self{Self{l:x,t:y,r:x+w.max(0),b:y+h.
 #[link(name="user32")]extern "system"{
  fn RegisterClassW(c:*const WndClass)->u16;fn CreateWindowExW(ex:u32,c:*const u16,title:*const u16,style:u32,x:i32,y:i32,w:i32,h:i32,parent:H,menu:H,i:H,p:H)->H;
  fn DefWindowProcW(w:H,m:u32,a:usize,b:isize)->isize;fn DestroyWindow(w:H)->i32;fn IsWindow(w:H)->i32;fn GetWindowLongPtrW(w:H,index:i32)->isize;fn SetWindowLongPtrW(w:H,index:i32,value:isize)->isize;
- fn GetFocus()->H;fn GetComboBoxInfo(w:H,info:*mut ComboInfo)->i32;fn GetClientRect(w:H,r:*mut Rect)->i32;fn GetDpiForWindow(w:H)->u32;fn MoveWindow(w:H,x:i32,y:i32,cx:i32,cy:i32,repaint:i32)->i32;fn SetWindowPos(w:H,after:H,x:i32,y:i32,cx:i32,cy:i32,flags:u32)->i32;
+ fn GetFocus()->H;fn IsChild(parent:H,child:H)->i32;fn GetComboBoxInfo(w:H,info:*mut ComboInfo)->i32;fn GetClientRect(w:H,r:*mut Rect)->i32;fn GetDpiForWindow(w:H)->u32;fn SetWindowPos(w:H,after:H,x:i32,y:i32,cx:i32,cy:i32,flags:u32)->i32;
  fn ShowWindow(w:H,cmd:i32)->i32;fn SetForegroundWindow(w:H)->i32;fn EnableWindow(w:H,on:i32)->i32;fn SetWindowTextW(w:H,t:*const u16)->i32;fn SendMessageW(w:H,m:u32,a:usize,b:isize)->isize;fn PostMessageW(w:H,m:u32,a:usize,b:isize)->i32;
- fn InvalidateRect(w:H,r:*const Rect,erase:i32)->i32;fn BeginPaint(w:H,p:*mut PaintStruct)->H;fn EndPaint(w:H,p:*const PaintStruct)->i32;fn FillRect(dc:H,r:*const Rect,b:H)->i32;fn DrawTextW(dc:H,s:*const u16,n:i32,r:*mut Rect,flags:u32)->i32;
+ fn InvalidateRect(w:H,r:*const Rect,erase:i32)->i32;fn RedrawWindow(w:H,r:*const Rect,region:H,flags:u32)->i32;fn BeginPaint(w:H,p:*mut PaintStruct)->H;fn EndPaint(w:H,p:*const PaintStruct)->i32;fn FillRect(dc:H,r:*const Rect,b:H)->i32;fn DrawTextW(dc:H,s:*const u16,n:i32,r:*mut Rect,flags:u32)->i32;
  fn LoadCursorW(i:H,name:*const u16)->H;fn IsDialogMessageW(w:H,m:*mut MSG)->i32;fn SetScrollInfo(w:H,bar:i32,s:*const ScrollInfo,redraw:i32)->i32;fn GetScrollInfo(w:H,bar:i32,s:*mut ScrollInfo)->i32;
  fn SetTimer(w:H,id:usize,ms:u32,cb:H)->usize;fn KillTimer(w:H,id:usize)->i32;fn MonitorFromWindow(w:H,flags:u32)->H;fn GetMonitorInfoW(m:H,i:*mut MonitorInfo)->i32;fn GetSystemMetrics(i:i32)->i32;
 }
@@ -101,7 +105,7 @@ impl State{
  }
  unsafe fn fonts(&mut self){let newfont=|height:i32,weight:i32|CreateFontW(-self.px(height),0,0,0,weight,0,0,0,1,0,0,5,0,wide("Microsoft YaHei UI").as_ptr());
   let new=[newfont(13,400),newfont(11,400),newfont(13,600),newfont(18,600)];let old=[self.font,self.small,self.bold,self.large];self.font=new[0];self.small=new[1];self.bold=new[2];self.large=new[3];
-  for (_,h)in &self.controls{SendMessageW(*h,0x30,self.font as usize,1);}
+  for (_,h)in &self.controls{SendMessageW(*h,0x30,self.font as usize,0);}
   let lang=self.child(LANGUAGE_ID);if !lang.is_null(){SendMessageW(lang,0x153,0,self.px(23)as isize);SendMessageW(lang,0x153,usize::MAX,self.px(23)as isize);}
   for f in old{if !f.is_null(){DeleteObject(f);}}
  }
@@ -149,24 +153,25 @@ impl State{
   if !lang.is_null()&&GetComboBoxInfo(lang,&mut ci)!=0{control_theme(ci.item,dark,"DarkMode_CFD");control_theme(ci.list,dark,"DarkMode_Explorer");}
   self.repaint();
  }
- unsafe fn move_child(&self,id:i32,r:Rect,panel:bool){let q=if panel{self.panel_rect(r)}else{self.pr(r)};let h=self.child(id);if !h.is_null(){MoveWindow(h,q.l,q.t,q.w(),q.h(),1);}}
+ unsafe fn move_child(&self,id:i32,r:Rect,panel:bool){let q=if panel{self.panel_rect(r)}else{self.pr(r)};let h=self.child(id);if !h.is_null(){SetWindowPos(h,null_mut(),q.l,q.t,q.w(),q.h(),LAYOUT_MOVE_FLAGS);}}
  unsafe fn layout(&mut self){let mut r=Rect::default();if GetClientRect(self.main,&mut r)==0{return}let w=self.dip(r.w());let h=self.dip(r.h());if w<1||h<1{return}
   self.left=(w*26/100).clamp(170,252).min((w-180).max(80));self.preview=(self.left-38).min((h-230).max(85)).max(70).min(224);
-  let vw=(w-self.left-22).max(80);let vh=(h-76).max(60);MoveWindow(self.panel,self.px(self.left+10),self.px(12),self.px(vw),self.px(vh),1);
+  let vw=(w-self.left-22).max(80);let vh=(h-76).max(60);SetWindowPos(self.panel,null_mut(),self.px(self.left+10),self.px(12),self.px(vw),self.px(vh),LAYOUT_MOVE_FLAGS);
   let y=20+self.preview+64;let bw=(self.left-48)/2;self.move_child(PREVIEW_ID,Rect::new(18,y,bw,32),false);self.move_child(PAUSE_ID,Rect::new(26+bw,y,bw,32),false);
   let fy=(h-46).max(0);self.move_child(LANGUAGE_ID,Rect::new(self.left+16,fy,142.min((w-self.left-120).max(45)),132),false);self.move_child(RESET_ID,Rect::new((w-180).max(self.left),fy,92,32),false);self.move_child(APPLY_ID,Rect::new((w-78).max(self.left),fy,64,32),false);
-  self.layout_panel();self.repaint();
+  self.layout_panel();queue_layout_repaint(self.main);
  }
  unsafe fn layout_panel(&mut self){let mut r=Rect::default();if GetClientRect(self.panel,&mut r)==0{return}let w=self.dip(r.w()).max(80);self.view_h=self.dip(r.h()).max(1);self.panel_w=w;self.cols=if w>=420{4}else{2};
   let rows=(12+self.cols-1)/self.cols;let sy=8;let first_h=42+rows*76+10;let display_y=sy+first_h+12;let display_h=179;let pref_y=display_y+display_h+12;let pref_h=44+36+TOGGLES.len()as i32*40+8;
   self.sections=[Rect::new(0,sy,w-2,first_h),Rect::new(0,display_y,w-2,display_h),Rect::new(0,pref_y,w-2,pref_h)];self.card_y=sy+40;self.row_display=display_y;self.row_pref=pref_y;self.total=pref_y+pref_h+12;self.scroll_max=(self.total-self.view_h).max(0);self.scroll=self.scroll.clamp(0,self.scroll_max);
-  let sc=ScrollInfo{size:std::mem::size_of::<ScrollInfo>()as u32,mask:0x7,min:0,max:self.total-1,page:self.view_h as u32,pos:self.scroll,track:0};SetScrollInfo(self.panel,1,&sc,1);
+  let sc=ScrollInfo{size:std::mem::size_of::<ScrollInfo>()as u32,mask:0x7,min:0,max:self.total-1,page:self.view_h as u32,pos:self.scroll,track:0};SetScrollInfo(self.panel,1,&sc,0);
   let gap=8;let card_w=((w-22-(self.cols-1)*gap)/self.cols).max(38);for i in 0..12{self.move_child(CARD_FIRST+i,Rect::new(10+(i%self.cols)*(card_w+gap),self.card_y+(i/self.cols)*76,card_w,68),true);}
   let start=(w*34/100).max(100).min((w-100).max(45));let sw=((w-start-18-2*5)/3).max(25);
   for i in 0..3{self.move_child(POINTER_FIRST+i,Rect::new(start+i*(sw+5),display_y+43,sw,30),true);self.move_child(SIZE_FIRST+i,Rect::new(start+i*(sw+5),display_y+86,sw,30),true);self.move_child(RATE_FIRST+i,Rect::new(start+i*(sw+5),pref_y+39,sw,31),true);}
   self.move_child(OPACITY_ID,Rect::new(start,display_y+128,(w-start-64).max(30),33),true);
   for(i,id)in TOGGLES.iter().enumerate(){self.move_child(*id,Rect::new(10,pref_y+84+i as i32*40,w-22,35),true);}
-  InvalidateRect(self.panel,null(),0);
+  // Repaint the complete subtree including owner-drawn children excluded by WS_CLIPCHILDREN and scrollbar frame.
+  queue_layout_repaint(self.panel);
  }
  unsafe fn scroll_to(&mut self,y:i32){let v=y.clamp(0,self.scroll_max);if v!=self.scroll{self.scroll=v;self.layout_panel();}}
  unsafe fn scroll_msg(&mut self,code:usize){let old=self.scroll;let mut s=ScrollInfo{size:std::mem::size_of::<ScrollInfo>()as u32,mask:0x10,min:0,max:0,page:0,pos:0,track:0};GetScrollInfo(self.panel,1,&mut s);let n=match code&0xffff{0=>old-28,1=>old+28,2=>old-self.view_h+32,3=>old+self.view_h-32,4|5=>s.track,6=>0,7=>self.scroll_max,_=>old};self.scroll_to(n);}
@@ -235,7 +240,7 @@ impl State{
 }
 unsafe fn state_of(w:H)->Option<&'static RefCell<State>>{let p=GetWindowLongPtrW(w,GWLP_USERDATA)as *const RefCell<State>;p.as_ref()}
 unsafe fn set_on_create(w:H,lp:isize)->isize{if lp==0{return 0}let p=*(lp as *const H);if p.is_null(){return 0}SetWindowLongPtrW(w,GWLP_USERDATA,p as isize);1}
-unsafe fn paint_proc(w:H,main:bool){let mut ps:PaintStruct=std::mem::zeroed();let dc=BeginPaint(w,&mut ps);if !dc.is_null(){let mut r=Rect::default();GetClientRect(w,&mut r);if let Some(cell)=state_of(w){if let Ok(st)=cell.try_borrow(){if main{st.main_paint(dc,r)}else{st.panel_paint(dc,r)}}}EndPaint(w,&ps);}}
+unsafe fn paint_proc(w:H,main:bool){let mut retry=false;let mut ps:PaintStruct=std::mem::zeroed();let dc=BeginPaint(w,&mut ps);if !dc.is_null(){let mut r=Rect::default();GetClientRect(w,&mut r);if let Some(cell)=state_of(w){if let Ok(st)=cell.try_borrow(){if main{st.main_paint(dc,r)}else{st.panel_paint(dc,r)}}else{retry=true;}}EndPaint(w,&ps);}if retry{InvalidateRect(w,null(),0);}}
 unsafe fn common(w:H,m:u32,a:usize,b:isize,main:bool)->Option<isize>{
  if m==WM_NCCREATE{return Some(set_on_create(w,b))}
  if m==WM_NCDESTROY{SetWindowLongPtrW(w,GWLP_USERDATA,0);return None}
@@ -244,8 +249,8 @@ unsafe fn common(w:H,m:u32,a:usize,b:isize,main:bool)->Option<isize>{
  let cell=state_of(w)?;
  // PrintWindow/WM_PRINT uses the very same real native client-paint handlers.
  if m==0x318&&a!=0{if let Ok(st)=cell.try_borrow(){let mut r=Rect::default();GetClientRect(w,&mut r);if main{st.main_paint(a as H,r)}else{st.panel_paint(a as H,r)}}return Some(0)}
- if m==WM_DRAWITEM&&b!=0{if let Ok(st)=cell.try_borrow(){st.button_paint(&*(b as *const DrawItem));}return Some(1)}
- if m==0x4e&&b!=0{let hdr=&*(b as *const NmHeader);if hdr.code==(-12i32)as u32{if let Ok(st)=cell.try_borrow(){if hdr.from==st.child(OPACITY_ID)&&st.dark_trackbar(&*(b as *const NmCustomDraw)){return Some(4)}}}}
+ if m==WM_DRAWITEM&&b!=0{let d=&*(b as *const DrawItem);if let Ok(st)=cell.try_borrow(){st.button_paint(d);}else if !d.hwnd.is_null()&&IsChild(w,d.hwnd)!=0{InvalidateRect(d.hwnd,null(),0);}return Some(1)}
+ if m==0x4e&&b!=0{let hdr=&*(b as *const NmHeader);if hdr.code==(-12i32)as u32{if let Ok(st)=cell.try_borrow(){if hdr.from==st.child(OPACITY_ID)&&st.dark_trackbar(&*(b as *const NmCustomDraw)){return Some(4)}}else if !hdr.from.is_null()&&IsChild(w,hdr.from)!=0{InvalidateRect(hdr.from,null(),0);}}}
  if matches!(m,0x132|0x133|0x134|0x135|0x136|0x137|0x138){if let Ok(st)=cell.try_borrow(){SetBkMode(a as H,1);SetTextColor(a as H,st.pal.text);SetBkColor(a as H,st.pal.surface);if !st.panel_brush.is_null(){return Some(st.panel_brush as isize)}}}
  if m==0x10&&main{DestroyWindow(w);return Some(0)}
  if m==2&&main{KillTimer(w,2);if let Ok(st)=cell.try_borrow(){let _=st.post(12,w as isize);}return Some(0)}
@@ -254,7 +259,7 @@ unsafe fn common(w:H,m:u32,a:usize,b:isize,main:bool)->Option<isize>{
  if m==WM_VSCROLL&&!main{if let Ok(mut st)=cell.try_borrow_mut(){st.scroll_msg(a);}return Some(0)}
  if m==WM_MOUSEWHEEL{if let Ok(mut st)=cell.try_borrow_mut(){let d=((a>>16)&0xffff)as u16 as i16 as i32;let n=st.scroll-d*48/120;st.scroll_to(n);}return Some(0)}
  if m==WM_SIZE&&main{if let Ok(mut st)=cell.try_borrow_mut(){if !st.panel.is_null(){st.layout();}}return Some(0)}
- if m==0x02e0&&main&&b!=0{if let Ok(mut st)=cell.try_borrow_mut(){let proposed=&*(b as *const Rect);st.dpi=((a&0xffff)as u32).clamp(72,768);SetWindowPos(w,null_mut(),proposed.l,proposed.t,proposed.w(),proposed.h(),0x10|0x4);st.fonts();st.layout();}return Some(0)}
+ if m==0x02e0&&main&&b!=0{if let Ok(mut st)=cell.try_borrow_mut(){let proposed=&*(b as *const Rect);st.dpi=((a&0xffff)as u32).clamp(72,768);SetWindowPos(w,null_mut(),proposed.l,proposed.t,proposed.w(),proposed.h(),LAYOUT_MOVE_FLAGS);st.fonts();st.layout();}return Some(0)}
  if main&&(m==0x1a||m==0x31a||m==0x15||m==0x113&&a==2){if let Ok(mut st)=cell.try_borrow_mut(){st.theme(false);}return Some(0)}
  None
 }
@@ -299,4 +304,4 @@ impl SettingsWindow{
  #[doc(hidden)]pub fn control_for_test(&self,id:i32)->HWND{match &self.inner{Inner::Modern(w)=>HWND(w.state.borrow().child(id)),_=>HWND(null_mut())}}
 
 }
-#[cfg(test)]mod tests{use super::*;#[test]fn packed_roundtrip_and_invalid_inputs(){for c in 0..12{for size in [55,78,116]{for o in [10,55,100]{let mut s=Settings::default();s.coat=c;s.size=size;s.opacity=o;s.pointer=PointerMode::SystemDot;s.rate=RateMode::Fps30;s.auto_quiet=false;s.english=true;assert_eq!(decode_apply(encode_apply(&s)),Some(s));}}}assert!(decode_apply(-1).is_none());assert!(decode_apply(1<<23).is_none());assert!(decode_apply(0).is_none());}}
+#[cfg(test)]mod tests{use super::*;#[test]fn layout_repaint_is_deferred_and_covers_children(){assert_eq!(LAYOUT_MOVE_FLAGS&0x11c,0x11c);assert_eq!(LAYOUT_INVALIDATE_FLAGS&0x481,0x481);assert_eq!(LAYOUT_INVALIDATE_FLAGS&(0x100|0x200),0);}#[test]fn packed_roundtrip_and_invalid_inputs(){for c in 0..12{for size in [55,78,116]{for o in [10,55,100]{let mut s=Settings::default();s.coat=c;s.size=size;s.opacity=o;s.pointer=PointerMode::SystemDot;s.rate=RateMode::Fps30;s.auto_quiet=false;s.english=true;assert_eq!(decode_apply(encode_apply(&s)),Some(s));}}}assert!(decode_apply(-1).is_none());assert!(decode_apply(1<<23).is_none());assert!(decode_apply(0).is_none());}}
