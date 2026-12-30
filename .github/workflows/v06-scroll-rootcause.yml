@@ -1,4 +1,4 @@
-name: v0.6 baseline scroll root cause evidence (QA only)
+name: v0.6 diagnostic forced Win32 repaint reentry (QA only)
 on:
   push:
     branches: ['qa/v0.6-scroll-rootcause-baseline']
@@ -16,6 +16,7 @@ jobs:
         shell: pwsh
         env:
           RUSTFLAGS: "-C target-feature=+crt-static"
+          CATCURSOR_QA_FORCE_REENTRY: '1'
         run: |
           $ErrorActionPreference='Stop'
           $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
