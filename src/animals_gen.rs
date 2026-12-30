@@ -1,11 +1,11 @@
 //! AUTO-GENERATED from upstream rig_engine.h and animals_gen.h; do not edit.
-//! animals_gen.h sha256 77a5e2739acf279da732fa713076f88ad86a1d520cd8280639949b6ab3ce8729
-//! rig_engine.h sha256 06f14c1b0672b275500f24997357f39ecc21775296dc6a57bfa16fc9d851e1eb
+//! Upstream animals_gen.h Git blob 326cb7b94f73c968dfe08442693039ce4ef44de8 (bd5ee05).
+//! Upstream rig_engine.h Git blob c6ef84e7c2422e0cea6afa35a66057d40744bd31 (bd5ee05).
 #![allow(non_snake_case,dead_code)]
 use std::sync::OnceLock;
 use crate::rig_engine::{AnimalSpec,v3};
 #[derive(Clone,Copy)] pub struct SkinDef {pub key:&'static str,pub title:&'static str,pub rig:&'static str,pub animal:&'static str,pub coat:&'static str,pub owner:&'static str,pub family:&'static str,pub animalScale:f64,pub jsHooks:u32,pub spec:AnimalSpec}
-pub const SKIN_COUNT:usize=12;
+pub const SKIN_COUNT:usize=15;
 fn exact_defaults()->AnimalSpec { let mut s=AnimalSpec::default();
  s.skull=v3(26.0,20.0,21.5);
  s.thigh=11.5;
@@ -769,6 +769,190 @@ fn make_spec_11()->AnimalSpec {let mut s=exact_defaults();
  s.colors.spin0=0xFFFFFF;
  s.colors.spin1=0x5C6570;
 s }
+fn make_spec_12()->AnimalSpec{let mut s=exact_defaults();
+ s.skull=v3(28.0, 21.6, 21.2);
+ s.thigh=11.0;
+ s.shin=10.0;
+ s.upper=10.0;
+ s.fore=10.0;
+ s.tailN=12.0;
+ s.tailLen=53.0;
+ s.tailR0=6.5;
+ s.tailR1=4.1;
+ s.outline=2.0;
+ s.eyeAz=0.485;
+ s.eyeEl=0.12;
+ s.eyeR=5.1;
+ s.eyeW=1.45;
+ s.spinEl=0.99;
+ s.spinR=7.4;
+ s.spokeL=5.4;
+ s.spokeW=3.5;
+ s.pelvisR[0]=18.2;
+ s.pelvisR[1]=23.0;
+ s.midR[0]=16.7;
+ s.midR[1]=23.5;
+ s.chestR[0]=17.6;
+ s.chestR[1]=21.6;
+ s.neckR[0]=13.0;
+ s.neckR[1]=14.8;
+ s.frontR[0]=7.0;
+ s.frontR[1]=5.6;
+ s.backR[0][0]=9.5;
+ s.backR[0][1]=12.5;
+ s.backR[1][0]=6.4;
+ s.backR[1][1]=9.2;
+ s.pawR=4.9;
+ s.footR[0]=4.0;
+ s.footR[1]=6.3;
+ s.footR[2]=4.65;
+ s.scale=1.0;
+ s.limbDefinition=0.9;
+ s.floorBridges=false;
+ s.pupilCloseAt=0.14;
+ s.headScale=0.83;
+ s.headPull=0.85;
+ s.earMelt=2.0;
+ s.earLoose=false;
+ s.bubble=0.0;
+ s.eyes=true;
+ s.mouth=true;
+ s.word="MEOW";
+ s.kind="";
+ s.colors.fur=0xD2D4D3;
+ s.colors.rim=0x676A70;
+ s.colors.eye=0xA9B980;
+ s.colors.lid=0x53594A;
+ s.colors.mouth=0x7A4D50;
+ s.colors.nose=0x8E6565;
+ s.colors.hasPupil=true;
+ s.colors.pupil=0x253125;
+ s.colors.spin0=0xFFFFFF;
+ s.colors.spin1=0x5C636C;
+s
+}
+fn make_spec_13()->AnimalSpec{let mut s=exact_defaults();
+ s.skull=v3(23.6, 18.3, 20.0);
+ s.thigh=13.7;
+ s.shin=13.6;
+ s.upper=13.2;
+ s.fore=13.4;
+ s.tailN=12.0;
+ s.tailLen=68.0;
+ s.tailR0=3.45;
+ s.tailR1=1.25;
+ s.outline=2.2;
+ s.eyeAz=0.485;
+ s.eyeEl=0.12;
+ s.eyeR=5.2;
+ s.eyeW=1.55;
+ s.spinEl=0.99;
+ s.spinR=7.4;
+ s.spokeL=5.4;
+ s.spokeW=3.5;
+ s.pelvisR[0]=12.8;
+ s.pelvisR[1]=15.4;
+ s.midR[0]=12.0;
+ s.midR[1]=15.7;
+ s.chestR[0]=13.0;
+ s.chestR[1]=15.0;
+ s.neckR[0]=9.5;
+ s.neckR[1]=11.2;
+ s.frontR[0]=4.8;
+ s.frontR[1]=3.65;
+ s.backR[0][0]=6.1;
+ s.backR[0][1]=8.8;
+ s.backR[1][0]=3.9;
+ s.backR[1][1]=6.1;
+ s.pawR=3.45;
+ s.footR[0]=3.15;
+ s.footR[1]=4.7;
+ s.footR[2]=3.55;
+ s.scale=1.0;
+ s.limbDefinition=0.53;
+ s.legSegments=12.0;
+ s.floorBridges=false;
+ s.headScale=0.76;
+ s.headPull=0.85;
+ s.earMelt=2.6;
+ s.earLoose=false;
+ s.bubble=0.0;
+ s.eyes=true;
+ s.mouth=true;
+ s.word="MEOW";
+ s.kind="";
+ s.colors.fur=0xF4EAD5;
+ s.colors.rim=0x966A50;
+ s.colors.eye=0x8FBBD3;
+ s.colors.lid=0x624939;
+ s.colors.mouth=0x8B4C49;
+ s.colors.nose=0xBD7E7E;
+ s.colors.hasPupil=true;
+ s.colors.pupil=0x293443;
+ s.colors.spin0=0xFFFFFF;
+ s.colors.spin1=0x8A5337;
+s
+}
+fn make_spec_14()->AnimalSpec{let mut s=exact_defaults();
+ s.skull=v3(27.0, 20.3, 19.8);
+ s.thigh=10.0;
+ s.shin=8.5;
+ s.upper=8.5;
+ s.fore=8.5;
+ s.tailN=12.0;
+ s.tailLen=54.0;
+ s.tailR0=6.7;
+ s.tailR1=4.9;
+ s.outline=2.0;
+ s.eyeAz=0.485;
+ s.eyeEl=0.12;
+ s.eyeR=4.9;
+ s.eyeW=1.55;
+ s.spinEl=0.99;
+ s.spinR=7.4;
+ s.spokeL=5.4;
+ s.spokeW=3.5;
+ s.pelvisR[0]=16.1;
+ s.pelvisR[1]=22.3;
+ s.midR[0]=14.9;
+ s.midR[1]=22.4;
+ s.chestR[0]=16.8;
+ s.chestR[1]=21.3;
+ s.neckR[0]=15.0;
+ s.neckR[1]=16.0;
+ s.frontR[0]=6.8;
+ s.frontR[1]=5.4;
+ s.backR[0][0]=9.4;
+ s.backR[0][1]=12.5;
+ s.backR[1][0]=6.4;
+ s.backR[1][1]=9.1;
+ s.pawR=4.7;
+ s.footR[0]=4.0;
+ s.footR[1]=6.1;
+ s.footR[2]=4.6;
+ s.scale=1.0;
+ s.limbDefinition=0.94;
+ s.headScale=0.83;
+ s.headPull=0.85;
+ s.earMelt=2.0;
+ s.earLoose=false;
+ s.bubble=0.0;
+ s.eyes=true;
+ s.mouth=true;
+ s.word="MEOW";
+ s.kind="";
+ s.colors.fur=0x717782;
+ s.colors.rim=0x404651;
+ s.colors.eye=0xDBA352;
+ s.colors.lid=0x4B3B32;
+ s.colors.mouth=0x754A58;
+ s.colors.nose=0x464552;
+ s.colors.hasPupil=true;
+ s.colors.pupil=0x30252A;
+ s.colors.spin0=0xFFFFFF;
+ s.colors.spin1=0x5D6370;
+s
+}
 pub fn all_skins()->&'static [SkinDef;SKIN_COUNT] {static SKINS:OnceLock<[SkinDef;SKIN_COUNT]>=OnceLock::new();SKINS.get_or_init(||[
  SkinDef{key:"black",title:"黑猫",rig:"local",animal:"cat",coat:"black",owner:"cat",family:"standard",animalScale:1.0,jsHooks:0,spec:make_spec_0()},
  SkinDef{key:"orange",title:"橘猫",rig:"local",animal:"cat",coat:"orange",owner:"cat",family:"standard",animalScale:1.0,jsHooks:0,spec:make_spec_1()},
@@ -782,7 +966,11 @@ pub fn all_skins()->&'static [SkinDef;SKIN_COUNT] {static SKINS:OnceLock<[SkinDe
  SkinDef{key:"retriever",title:"金毛",rig:"upstream",animal:"golden",coat:"golden",owner:"golden",family:"canine_upstream",animalScale:1.04,jsHooks:124,spec:make_spec_9()},
  SkinDef{key:"hamster",title:"金丝熊",rig:"local",animal:"hamster",coat:"hamster",owner:"hamster",family:"hamster",animalScale:0.94,jsHooks:61,spec:make_spec_10()},
  SkinDef{key:"rabbit",title:"灰兔",rig:"local",animal:"rabbit",coat:"rabbit",owner:"rabbit",family:"rabbit",animalScale:1.0,jsHooks:125,spec:make_spec_11()},
+
+ SkinDef{key:"silver",title:"银渐层",rig:"local",animal:"silver",coat:"silver",owner:"silver",family:"silver",animalScale:1.0,jsHooks:181,spec:make_spec_12()},
+ SkinDef{key:"devon",title:"三花德文",rig:"local",animal:"devon",coat:"devon",owner:"devon",family:"devon",animalScale:1.0,jsHooks:309,spec:make_spec_13()},
+ SkinDef{key:"longhair",title:"蓝灰英长",rig:"local",animal:"longhair",coat:"longhair",owner:"longhair",family:"longhair",animalScale:1.0,jsHooks:629,spec:make_spec_14()},
 ])}
 pub fn find_skin(key:&str)->Option<&'static SkinDef>{all_skins().iter().find(|s|s.key==key)}
 pub fn skin_at(index:usize)->Option<&'static SkinDef>{all_skins().get(index)}
-#[cfg(test)]mod tests{use super::*;#[test]fn exact_registry(){let s=all_skins();assert_eq!(s.len(),12);assert_eq!(s.iter().map(|x|x.jsHooks).collect::<Vec<_>>(),vec![0,0,16,16,29,21,60,60,60,124,61,125]);assert_eq!(s[0].spec.colors.fur,0x050505);assert_eq!(s[1].spec.colors.fur,0xEE8E35);assert_eq!(s[11].spec.word,"THUMP");assert_eq!(s[9].animal,"golden");assert!(find_skin("missing").is_none());}}
+#[cfg(test)]mod tests{use super::*;#[test]fn exact_registry(){let s=all_skins();assert_eq!(s.len(),15);assert_eq!(s.iter().map(|x|x.jsHooks).collect::<Vec<_>>(),vec![0,0,16,16,29,21,60,60,60,124,61,125,181,309,629]);assert_eq!(s[0].spec.colors.fur,0x050505);assert_eq!(s[1].spec.colors.fur,0xEE8E35);assert_eq!(s[11].spec.word,"THUMP");assert_eq!(s[9].animal,"golden");assert!(find_skin("missing").is_none());}}

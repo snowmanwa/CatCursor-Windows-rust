@@ -43,7 +43,7 @@ impl Default for Shadow{fn default()->Self{Self{alpha:1.0, scale:1.0}}}
 pub struct Fx { pub zzz: f64, pub hearts: f64, pub stars: f64, pub impactL: f64, pub impactR: f64, pub purr: f64, pub meow: f64, pub loud: f64, pub boil: f64, pub phase: f64 }
 impl Default for Fx{fn default()->Self{Self{zzz:0.0, hearts:0.0, stars:0.0, impactL:0.0, impactR:0.0, purr:0.0, meow:0.0, loud:1.0, boil:0.0, phase:0.0}}}
 #[derive(Debug,Clone,Copy,Default,PartialEq)]
-pub struct Pose { pub root: Root, pub pelvis: Body, pub chest: Body, pub head: Head, pub earL: Ear, pub earR: Ear, pub legFL: Leg, pub legFR: Leg, pub legBL: Leg, pub legBR: Leg, pub tail: Tail, pub eyes: Eyes, pub mouth: Mouth, pub spinner: Spinner, pub shadow: Shadow, pub fx: Fx, pub reaction: f64, pub hamCheek: f64, pub hamNose: f64, pub rabTip: f64, pub rabNose: f64 }
+pub struct Pose { pub root: Root, pub pelvis: Body, pub chest: Body, pub head: Head, pub earL: Ear, pub earR: Ear, pub legFL: Leg, pub legFR: Leg, pub legBL: Leg, pub legBR: Leg, pub tail: Tail, pub eyes: Eyes, pub mouth: Mouth, pub spinner: Spinner, pub shadow: Shadow, pub fx: Fx, pub reaction: f64, pub hamCheek: f64, pub hamNose: f64, pub rabTip: f64, pub rabNose: f64, pub devonTailRelaxed:f64 }
 #[derive(Debug,Clone,Copy)] struct FootCycle { z:f64, y:f64, curl:f64, swing:f64 }
 #[derive(Debug,Clone,Copy)] struct RabbitFoot { z:f64, y:f64, curl:f64 }
 struct LegRef<'a>{leg:&'a mut Leg,off:f64,front:bool,left:bool} struct LD{off:f64,duty:f64,front:bool,left:bool,idx:i32} #[derive(Clone,Copy)] struct PugTail{k:&'static str,f:f64,a:f64,w0:f64,w1:f64,hasW:i32}

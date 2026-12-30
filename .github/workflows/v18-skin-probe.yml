@@ -1,0 +1,59 @@
+name: v1.8 new coat component compile and live commands
+on:
+  push:
+    branches: ['qa/v18-skins']
+permissions:
+  contents: read
+jobs:
+  component:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: libook/CatCursor-Windows
+          ref: bd5ee05331306d9ee756cff795179d7a9453f1e2
+          path: upstream
+      - name: Build live Rust skin port
+        run: |
+          cargo test --locked --release --bin CatCursorRust -- --test-threads=1
+          cargo build --locked --release --example v18_skin_probe
+      - name: Reproducible generated spec data and direct live command oracle
+        run: |
+          set -eu
+          git show 8789710dbbe96c5ad016dc2a887f2c1e4978b9cd:src/animals_gen.rs >/tmp/base-coats.rs || git fetch --no-tags --depth=1 origin 8789710dbbe96c5ad016dc2a887f2c1e4978b9cd
+          git show 8789710dbbe96c5ad016dc2a887f2c1e4978b9cd:src/animals_gen.rs >/tmp/base-coats.rs
+          python qa/v18/convert_coats.py upstream/src/rig/animals_gen.h /tmp/base-coats.rs /tmp/generated-coats.rs
+          cmp src/animals_gen.rs /tmp/generated-coats.rs
+          sed 's/c>=12/c>=15/' qa/v16/linux_truth.cpp >/tmp/v18_skin_truth.cpp
+          g++ -std=c++17 -O2 -ffp-contract=off -I upstream/src/rig /tmp/v18_skin_truth.cpp -o /tmp/cpp-skins
+          mkdir -p skin-probe
+          python - <<'PY'
+          import hashlib,subprocess,struct,json
+          rows=[]
+          for coat in (12,13,14):
+            for case in ((0,0,2,.39),(0,3,4,.39),(1,7,9,.39),(2,10,12,.78),(3,0,5,.39),(4,0,8,.39),(14,0,16,.78),(13,7,3,.39)):
+              args=[str(coat),*map(str,case)]
+              a=subprocess.check_output(['/tmp/cpp-skins',*args])
+              b=subprocess.check_output(['target/release/examples/v18_skin_probe',*args])
+              h=lambda x:hashlib.sha256(x).hexdigest()
+              row={'args':args,'cpp':h(a),'rust':h(b),'match':a==b}
+              if a!=b:
+                i=next((i for i,(x,y) in enumerate(zip(a,b)) if x!=y),min(len(a),len(b)))
+                row.update(first_byte=i,cpp_length=len(a),rust_length=len(b))
+                if i>=12 and i<min(12+8*struct.unpack_from('<I',a,8)[0],12+8*struct.unpack_from('<I',b,8)[0]):
+                  j=(i-12)//8;av=struct.unpack_from('<d',a,12+j*8)[0];bv=struct.unpack_from('<d',b,12+j*8)[0]
+                  row.update(first_scalar=j,cpp_value=av,rust_value=bv,delta=bv-av)
+                open('skin-probe/'+('-'.join(args))+'-cpp.bin','wb').write(a)
+                open('skin-probe/'+('-'.join(args))+'-rust.bin','wb').write(b)
+              rows.append(row)
+          print(json.dumps(rows,indent=2))
+          open('skin-probe/result.json','w').write(json.dumps(rows,indent=2))
+          assert all(r['match'] for r in rows)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v18-skin-component-results
+          path: skin-probe
+          retention-days: 14
