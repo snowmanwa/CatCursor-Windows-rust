@@ -1,7 +1,7 @@
 name: v1.8 pinned cache and native lifecycle QA
 on:
   push:
-    branches: ['qa/upstream-v1.8-bd5ee05']
+    branches: ['qa/upstream-v1.8-bd5ee05','qa/v07-bake-speed']
     paths:
       - '.github/workflows/v18-cache-qa.yml'
       - 'src/cache.rs'
