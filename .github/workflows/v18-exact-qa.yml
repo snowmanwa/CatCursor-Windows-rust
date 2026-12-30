@@ -1,0 +1,64 @@
+name: v1.8 pinned independent MSVC and Rust QA
+on:
+  push:
+    branches: ['qa/v18-exact-qa', 'qa/upstream-v1.8-bd5ee05']
+permissions:
+  contents: read
+jobs:
+  native-reference-smoke:
+    if: github.ref_name == 'qa/v18-exact-qa'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prove pinned original production source and manifest
+        shell: pwsh
+        run: |
+          & .\qa\v18\run-ci.ps1 -RustProject $PWD -OutDir .\native-v18-smoke -NativeOnly -Smoke -Jobs 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v18-native-reference-smoke
+          path: |
+            native-v18-smoke/golden-v18.csv
+            native-v18-smoke/native-build/native-build.json
+            native-v18-smoke/native-build/reference-adapter.json
+            native-v18-smoke/native-build/clip-metadata.csv
+            native-v18-smoke/native-build/*.log
+            native-v18-smoke/comparison/
+          retention-days: 14
+  exact-double-gate:
+    if: github.ref_name == 'qa/upstream-v1.8-bd5ee05'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0,1,2,3,4,5,6,7]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Original MSVC and separately generated Rust commands and BGRA
+        shell: pwsh
+        run: |
+          & .\qa\v18\run-ci.ps1 -RustProject $PWD -OutDir .\native-v18 -Shard ${{ matrix.shard }} -ShardCount 8 -Jobs 2
+      - name: Full SHA comparison table (also on failure)
+        shell: pwsh
+        if: always()
+        run: if(Test-Path native-v18/comparison/report.csv){Get-Content native-v18/comparison/report.csv}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v18-double-gate-${{ matrix.shard }}
+          path: |
+            native-v18/golden-v18.csv
+            native-v18/native-build/native-build.json
+            native-v18/native-build/reference-adapter.json
+            native-v18/native-build/clip-metadata.csv
+            native-v18/native-build/*.log
+            native-v18/rust-build-info.txt
+            native-v18/comparison/
+          retention-days: 14
