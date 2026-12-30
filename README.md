@@ -2,20 +2,19 @@
 
 Windows 原生桌面动物伙伴。基于 [libook/CatCursor-Windows](https://github.com/libook/CatCursor-Windows) 的 MIT 项目，采用 **Rust + Win32 + Direct2D**，实时计算原版动物的骨架、动作、轮廓和毛色，无需 WebView2、Electron、Node.js 或 Python。
 
-> 本分支正在将上游基线跟进到 [bd5ee05](https://github.com/libook/CatCursor-Windows/commit/bd5ee05331306d9ee756cff795179d7a9453f1e2)（v1.8.0 后续修复），未完成严格验收，不代表已发布版本。见 [移植和验收计划](docs/v18-upstream-plan.md)。
+> Rust v0.7.0 开发候选，正在将上游基线跟进到 [bd5ee05](https://github.com/libook/CatCursor-Windows/commit/bd5ee05331306d9ee756cff795179d7a9453f1e2)（v1.8.0 后续修复），未完成严格验收，不代表已发布版本。见 [移植和验收计划](docs/v18-upstream-plan.md)。
 
-## 下载 / Download
+## v0.7.0 下载 / Download
 
-- [v0.6.0 Windows x64](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.6.0)
-- [单文件 EXE（Windows x64，无需解压）](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.6.0/CatCursor-Rust-v0.6.0-Windows-x64.exe)
-- [便携 ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.6.0/CatCursor-Rust-v0.6.0-Windows-x64.zip)
-- [历史 v0.5.0](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.5.0)
-- [历史 v0.4.0](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.4.0)
-- [历史 v0.3.0](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.3.0)
+本分支尚未发布。待严格验收与维护者确认后提供 Windows x64 独立 EXE 及便携 ZIP。旧版本下载直链不再列在此处。本轮实际 15 款原始 600×600 BGRA/PNG 与新版设置窗口截图待独立 CI 核验后补入，禁止以旧图或预览冒充。
 
-退出正在运行的其它 CatCursor，直接双击单文件 EXE，或将 ZIP 解压至独立目录后双击 `CatCursorRust.exe`。右键系统托盘图标进入设置或暂停、退出。
+## v0.7 · 同步上游 1.8（开发中）
 
-![12种动物实际Windows原生渲染](docs/actual-live-preview.png)
+- 上游基线 pin: [bd5ee05](https://github.com/libook/CatCursor-Windows/commit/bd5ee05331306d9ee756cff795179d7a9453f1e2)。Rust 版本号为 0.7.0，不是上游 1.8。
+- 三款新增皮肤（银渐层、三花德文、蓝灰英长）；五猫新休息、推球、紧密跟随及后续放置契约修复。
+- 保持 16 MiB 烘焙内存预算、滚动完整子树重绘及原生 UI。15 张卡片、旧设置兼容、安装目录自启动。Win11 原生 DWM Acrylic 毛玻璃正在独立测试，尚未合入本轮首次全量渲染验收。
+- 启动更新提醒仅查询本仓库正式 Release，点击前往 GitHub，不自动下载或替换程序。
+- 新增内容仍待逐样本独立 Windows MSVC/Rust 双门槛验证；参阅 [验收计划](docs/v18-upstream-plan.md)。
 
 ## v0.6 · 设置窗口滚动修复
 
@@ -57,12 +56,6 @@ Windows 原生桌面动物伙伴。基于 [libook/CatCursor-Windows](https://git
 
 - **全新 Win11 风格设置**：左侧真实动物预览、实际运行状态、试听与暂停；右侧12种动物卡、指针、尺寸、透明度及偏好。设置分批应用，支持中英文、恢复默认、滚动与 DPI 缩放，窗口无法建立时回退至原生旧设置。
 - **跟随系统主题**：Windows 亮色/暗色自动刷新；深灰蓝暗色背景和橙色强调。DWM 特效视系统支持情况启用，旧系统保留可读的原生回退。
-
-| 亮色 | 暗色 |
-|---|---|
-| ![亮色实际窗口](docs/v04-settings-light.png) | ![暗色实际窗口](docs/v04-settings-dark.png) |
-
-[亮色偏好设置](docs/v04-settings-light-preferences.png) · [暗色偏好设置](docs/v04-settings-dark-preferences.png)
 
 - **全屏/游戏自动静默**：进入全屏隐藏三层并恢复系统指针，暂停音效、监听和后台烘焙；离开自动恢复，与手动暂停独立。普通最大化窗口不被视作全屏。
 - **帧率上限**：自动刷新（最高120Hz）、60 FPS、30 FPS；休息动作仍按对应低帧率运行。不因切换帧率重烘焙。

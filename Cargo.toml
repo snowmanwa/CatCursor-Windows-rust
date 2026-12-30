@@ -1,6 +1,6 @@
 [package]
 name = "catcursor-rust"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 license = "MIT"
 description = "Native Rust and Win32 desktop pet preview"
@@ -15,7 +15,7 @@ tiny-skia = "=0.11.4"
 
 [target.'cfg(windows)'.dependencies]
 windows-core = "=0.58.0"
-windows = { version = "=0.58.0", features = ["implement", "Win32_Foundation", "Win32_Graphics_Gdi", "Foundation_Numerics", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Dxgi_Common", "Win32_Devices_HumanInterfaceDevice", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_System_Com", "Win32_Security", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Media_Audio_XAudio2", "Win32_UI_Shell_PropertiesSystem", "Win32_Media_Multimedia"] }
+windows = { version = "=0.58.0", features = ["implement", "Win32_Foundation", "Win32_Graphics_Gdi", "Foundation_Numerics", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_Dxgi_Common", "Win32_Devices_HumanInterfaceDevice", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_System_Com", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Media_Audio_XAudio2", "Win32_UI_Shell_PropertiesSystem", "Win32_Media_Multimedia"] }
 
 [profile.release]
 opt-level = 2

@@ -1,0 +1,73 @@
+name: Rust v0.7.0 integrated native application QA (no release)
+on:
+  push:
+    branches: ['qa/upstream-v1.8-bd5ee05']
+    paths: ['src/**', 'resources/**', 'Cargo.*', 'examples/**', '.github/workflows/v07-integrated-native.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Actual native app and all production unit tests
+        shell: pwsh
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          $ErrorActionPreference='Stop'
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs=(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+          $vcvars=Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          $batch=Join-Path $env:RUNNER_TEMP 'catcursor-v06-msvc.cmd'
+          @('@echo off', ('call "'+$vcvars+'" >nul'), 'if errorlevel 1 exit /b 1', 'set') | Set-Content -Encoding ascii $batch
+          $lines=& cmd.exe /d /c $batch
+          if($LASTEXITCODE -ne 0){throw 'MSVC environment initialization failed'}
+          foreach($line in $lines){if($line -match '^([^=]+)=(.*)$'){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')}}
+          rustc -vV
+          cargo test --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust -- --test-threads=1
+          if($LASTEXITCODE -ne 0){throw 'production unit/native tests failed'}
+          cargo build --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust --example modern_scroll_qa --example modern_ui_qa --example ui_contract_qa
+          if($LASTEXITCODE -ne 0){throw 'native build failed'}
+          $ex="$PWD/target/x86_64-pc-windows-msvc/release"
+          $exe="$ex/CatCursorRust.exe"
+          $version=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+          if($version.ProductVersion -ne '0.7.0' -or $version.FileVersion -ne '0.7.0'){throw 'not v0.7.0 metadata'}
+          $hash=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          New-Item -ItemType Directory candidate,ui-proof,app-proof|Out-Null
+          Copy-Item $exe candidate/
+          "$hash  CatCursorRust.exe"|Set-Content -Encoding ascii candidate/SHA256.txt
+          $env:LOCALAPPDATA="$PWD/app-proof/localappdata";New-Item -ItemType Directory $env:LOCALAPPDATA|Out-Null
+          Push-Location app-proof
+          try{
+            foreach($mode in @('--benchmark','--benchmark-idle')){
+              $p=Start-Process $exe -ArgumentList $mode -PassThru
+              if(!$p.WaitForExit(50000)){Stop-Process $p.Id -Force;throw 'benchmark timeout'}
+              if($p.ExitCode -ne 0){if(Test-Path benchmark-error.txt){Get-Content benchmark-error.txt};throw "native app $mode failed"}
+              Get-Content benchmark.txt;Move-Item benchmark.txt "$($mode.TrimStart('-')).txt"
+            }
+          }finally{Pop-Location}
+          Push-Location ui-proof
+          try{
+            & "$ex/examples/modern_ui_qa.exe"
+            if($LASTEXITCODE -ne 0){throw 'modern native UI controls failed'}
+            & "$ex/examples/ui_contract_qa.exe"
+            if($LASTEXITCODE -ne 0){throw 'native fallback controls failed'}
+            & "$ex/examples/modern_scroll_qa.exe" fixed "$PWD/scroll"
+            if($LASTEXITCODE -ne 0){throw 'native 15-card scroll matrix failed'}
+          }finally{Pop-Location}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v07-native-candidate-and-ui-evidence
+          path: |
+            candidate/
+            app-proof/*.txt
+            ui-proof/*.bmp
+            ui-proof/scroll/**/*.csv
+            ui-proof/scroll/**/*.txt
+            ui-proof/scroll/**/window*.bmp
+          retention-days: 14

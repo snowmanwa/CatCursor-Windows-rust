@@ -32,5 +32,7 @@ mod audio_native;
 #[cfg(windows)] mod app;
 #[cfg(windows)] mod settings_ui;
 #[cfg(windows)] mod modern_settings;
+#[cfg(windows)] mod settings_preview;
+#[cfg(windows)] mod installation;
 #[cfg(windows)] fn main(){std::process::exit(app::entry())}
 #[cfg(not(windows))] fn main(){eprintln!("CatCursorRust is a native Windows program. The Linux build is for pure logic tests only.");}

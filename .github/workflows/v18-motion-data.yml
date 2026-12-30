@@ -1,0 +1,40 @@
+name: v1.8 pose data conversion check
+on:
+  push:
+    branches: ['qa/v18-motion-data']
+permissions:
+  contents: read
+jobs:
+  source-data:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: libook/CatCursor-Windows
+          ref: bd5ee05331306d9ee756cff795179d7a9453f1e2
+          path: upstream-v18
+          persist-credentials: false
+      - name: Verify all generated rest pose channels and clip metadata from pinned C++ header
+        run: |
+          test "$(git -C upstream-v18 rev-parse HEAD)" = "bd5ee05331306d9ee756cff795179d7a9453f1e2"
+          python3 tools/port_rest_data.py upstream-v18/src/rig/rest_clips_gen.h --check
+          rustc --edition=2021 --test src/clip_index.rs -o /tmp/v18-clip-index-tests
+          /tmp/v18-clip-index-tests
+  upstream-generator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: libook/CatCursor-Windows
+          ref: bd5ee05331306d9ee756cff795179d7a9453f1e2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check upstream original JS exporter against frozen header
+        run: |
+          npm ci --prefix tools
+          node tools/rig/export_rest_clips.cjs --check

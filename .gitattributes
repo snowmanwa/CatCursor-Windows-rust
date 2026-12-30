@@ -1,0 +1,2 @@
+# Numeric upstream pose/tail data, not rendered bitmaps.
+src/rest_data/*.bin binary

@@ -31,7 +31,8 @@ impl DrawSink{
  pub fn clip(&mut self,evenodd:bool){self.op(DrawCommand::Clip,&[if evenodd{1.}else{0.}])}
  pub fn fillRect(&mut self,x:f64,y:f64,w:f64,h:f64){self.op(DrawCommand::Rect,&[self.st.fill as f64,self.st.alpha.clamp(0.,1.),x,y,w,h])}
  pub fn fillRectLinear(&mut self,x:f64,y:f64,w:f64,h:f64,x0:f64,y0:f64,x1:f64,y1:f64,stops:&[GradStop]){self.op(DrawCommand::RectLinear,&[self.st.fill as f64,self.st.alpha.clamp(0.,1.),x,y,w,h,x0,y0,x1,y1,stops.len()as f64]);for s in stops{self.buf.extend_from_slice(&[s.t,s.argb as f64])}}
- pub fn fillRectRadial(&mut self,x:f64,y:f64,w:f64,h:f64,cx:f64,cy:f64,r0:f64,r1:f64,stops:&[GradStop]){self.op(DrawCommand::RectRadial,&[self.st.fill as f64,self.st.alpha.clamp(0.,1.),x,y,w,h,cx,cy,r0,r1,stops.len()as f64]);for s in stops{self.buf.extend_from_slice(&[s.t,s.argb as f64])}}
+ pub fn fillRectRadial(&mut self,x:f64,y:f64,w:f64,h:f64,cx:f64,cy:f64,r0:f64,r1:f64,stops:&[GradStop]){self.fillRectRadialFocal(x,y,w,h,cx,cy,cx,cy,r0,r1,stops)}
+ pub fn fillRectRadialFocal(&mut self,x:f64,y:f64,w:f64,h:f64,ox:f64,oy:f64,ix:f64,iy:f64,r0:f64,r1:f64,stops:&[GradStop]){self.op(DrawCommand::RectRadial,&[self.st.fill as f64,self.st.alpha.clamp(0.,1.),x,y,w,h,ox,oy,ix,iy,r0,r1,stops.len()as f64]);for s in stops{self.buf.extend_from_slice(&[s.t,s.argb as f64])}}
  pub fn scaleX(&self)->f64{self.M[0].hypot(self.M[1])}
  pub fn rgba(r:f64,g:f64,b:f64,a:f64)->u32{fn c(v:f64)->u32{(v+0.5).floor().clamp(0.,255.)as u32}(c(a.clamp(0.,1.)*255.)<<24)|(c(r)<<16)|(c(g)<<8)|c(b)}
  pub fn setFill(&mut self,argb:u32){self.st.fill=argb}
