@@ -215,7 +215,7 @@ fn try_point(d:&SettingsWindow,panel:H,path:&str,phase:&str,case:&str,table:&mut
 }
 pub fn scroll_regression(){
  let args:Vec<_>=std::env::args().collect();assert_eq!(args.len(),3,"modern_scroll_qa baseline|fixed output-dir");let fixed=match args[1].as_str(){"baseline"=>false,"fixed"=>true,_=>panic!("baseline|fixed")};let out=&args[2];std::fs::create_dir(out).expect("exclusive output directory");
- let owner=Owner::new();let mut s=Settings::default();let mut d=SettingsWindow::open(owner.inst,owner.h,&s,false,false,"").unwrap();assert!(d.is_modern());no_event();
+ let owner=Owner::new();let mut s=Settings::default();let mut d=SettingsWindow::open(owner.inst,owner.h,&s,false,false,"").unwrap();assert!(d.is_modern());if std::env::var_os("CATCURSOR_QA_FORCE_GLASS").is_some(){d.set_glass_for_test(Some(true));println!("QA forced native backdrop configured={}",d.backdrop_active_for_test());}no_event();
  let root=d.hwnd().0;let panel=unsafe{GetParent(ctrl(&d,QUIET_ID))};assert!(!panel.is_null());
  let actual=unsafe{GetDpiForWindow(root)};assert!(actual>0);let mut mon=MonInfo{size:std::mem::size_of::<MonInfo>()as u32,..Default::default()};assert_ne!(unsafe{GetMonitorInfoW(MonitorFromWindow(root,2),&mut mon)},0);
  let mut table=std::fs::File::create(format!("{out}/scroll-results.csv")).unwrap();writeln!(table,"case,phase,actual_window_dpi,simulated_dpi,panel_w,panel_h,scroll_pos,scroll_max,visible_children,bad_hits,live_colors,clean_colors,different_pixels,max_channel_difference,repeat_clean_diff").unwrap();

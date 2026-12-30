@@ -92,7 +92,7 @@ fn actual_screenshot(d:&SettingsWindow,path:&str)->f64{unsafe{
  SelectObject(dc,old);DeleteObject(bm);DeleteDC(dc);println!("native window PrintWindow {w}x{h}, {} unique RGB colors, {accent} accent pixels; mean={brightness:.2}; {path}",colors.len());brightness
 }}
 pub fn run(){
- let owner=Owner::new();let mut s=Settings::default();let mut startup=false;let mut d=SettingsWindow::open(owner.inst,owner.h,&s,false,startup,"").unwrap();assert!(d.is_modern(),"modern UI initialization failed; fallback alone does not meet new UI gate");assert!(d.is_open());no_event();
+ let owner=Owner::new();let mut s=Settings::default();let mut startup=false;let mut d=SettingsWindow::open(owner.inst,owner.h,&s,false,startup,"").unwrap();assert!(d.is_modern(),"modern UI initialization failed; fallback alone does not meet new UI gate");assert!(d.is_open());if std::env::var_os("CATCURSOR_QA_FORCE_GLASS").is_some(){d.set_glass_for_test(Some(true));println!("QA forced native backdrop configured={}",d.backdrop_active_for_test());}no_event();
  println!("modern screenshot actual DPI={}",unsafe{GetDpiForWindow(d.hwnd().0)});
  let ranges=[(CARD_FIRST,15),(POINTER_FIRST,3),(SIZE_FIRST,3),(RATE_FIRST,3)];for (base,n) in ranges{for i in 0..n{let c=ctrl(&d,base+i);assert_eq!(class(c),"button");assert_ne!(unsafe{GetWindowLongPtrW(c,-16)}&0x10000,0,"missing TabStop");}}
  for id in [SHAPES_ID,SOUNDS_ID,BAKED_ID,QUIET_ID,STARTUP_ID,UPDATES_ID,PREVIEW_ID,PAUSE_ID,RESET_ID,APPLY_ID].into_iter().chain(TIGHT_FIRST..=TIGHT_LAST){let c=ctrl(&d,id);assert_eq!(class(c),"button");assert_ne!(unsafe{GetWindowLongPtrW(c,-16)}&0x10000,0);}
