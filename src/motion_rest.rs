@@ -84,6 +84,9 @@ impl GaitMix{
 }
 impl Motion{
  pub(crate) fn rest_observed(&self)->bool{self.state.seated||self.state.lying_down||self.state.rest_start>=0.||self.state.sleeping}
+ /// Settled animated rest is distinct from the legacy suspended scheduler.
+ /// Matches upstream pet.sleeping; breathing/turn frames continue to render.
+ pub(crate) fn deep_sleep(&self)->bool{supports(self.coat)&&self.state.sleeping}
  pub(super) fn display_position(&mut self,clip:Clip,frame:&Frame,interactive:bool,screen:Screen,p:(f64,f64),scale:f64)->(f64,f64){
   let a=(self.x,self.y);if interactive||gesture(clip)||push_or_prop(clip){return a;}
   let radius=12.*self.dpi+0.5;let min_top=screen.top as f64+44.*self.dpi;

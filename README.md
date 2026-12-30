@@ -2,6 +2,8 @@
 
 Windows 原生桌面动物伙伴，基于 [libook/CatCursor-Windows](https://github.com/libook/CatCursor-Windows) 的 MIT 项目，以 **Rust + Win32 + Direct2D** 实时计算原版动物的骨架、动作、轮廓与毛色。无需 WebView2、Electron、Node.js 或 Python。
 
+> **v0.8.0 开发候选**：同步上游 [1.8.1 与 1.8.2](https://github.com/libook/CatCursor-Windows/blob/c85768424807b92f77076855cda4f920c4a88ca2/docs/releases/v1.8.2.md)，固定源码 c857684。多线程烘焙、每帧确定性与软件 D2D 正在严格验证，尚未发布。以下下载仍为稳定 v0.7.0。
+
 ## 下载 · v0.7.0
 
 | Windows x64 | 下载 |
