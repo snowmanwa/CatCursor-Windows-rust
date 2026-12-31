@@ -129,10 +129,12 @@ fn record(f:&mut impl Read,expected:u32,off:u64,size:u64)->Result<Record,String>
  if id!=expected||!valid_dims(w,h)||x.unsigned_abs()>4096||y.unsigned_abs()>4096||len<24||len as usize>MAX_ENCODED||end>size{return Err("invalid cache record".into())}
  Ok(Record{x,y,w,h,off,len})
 }
-fn inspect(path:&Path,t:Target)->Result<Disk,String>{
+fn inspect(path:&Path,t:Target)->Result<Disk,String>{inspect_checked(path,t,None)}
+fn inspect_checked(path:&Path,t:Target,job:Option<(&Shared,Job)>)->Result<Disk,String>{
+ if job.is_some_and(|(s,j)|!active(s,j)){return Err("cancelled".into())}
  let mut f=File::open(path).map_err(ioerr)?;let size=f.metadata().map_err(ioerr)?.len();let ids=frame_ids(t.coat);header(&mut f,t,ids.len(),size)?;
  let mut records=HashMap::with_capacity(ids.len());let mut pos=HEADER_BYTES;
- for id in ids{let r=record(&mut f,id,pos+24,size)?;let mut h=[0;24];f.read_exact(&mut h).map_err(ioerr)?;
+ for (i,id) in ids.into_iter().enumerate(){if i%64==0&&job.is_some_and(|(s,j)|!active(s,j)){return Err("cancelled".into())}let r=record(&mut f,id,pos+24,size)?;let mut h=[0;24];f.read_exact(&mut h).map_err(ioerr)?;
   if !png_size(&h,r.w,r.h){return Err("invalid cache PNG header".into())}
   pos=r.off+u64::from(r.len);f.seek(SeekFrom::Start(pos)).map_err(ioerr)?;records.insert(id,r);
  }
@@ -176,9 +178,12 @@ fn save_index(d:&Disk,t:Target)->Result<(),String>{
  fs::rename(&tmp,index_path(&d.path)).map_err(ioerr)?;
  guard.0=None;Ok(())
 }
-fn inspect_and_index(path:&Path,t:Target)->Result<Disk,String>{
+#[cfg(test)]fn inspect_and_index(path:&Path,t:Target)->Result<Disk,String>{inspect_and_index_checked(path,t,None)}
+fn inspect_and_index_checked(path:&Path,t:Target,job:Option<(&Shared,Job)>)->Result<Disk,String>{
+ if job.is_some_and(|(s,j)|!active(s,j)){return Err("cancelled".into())}
  if let Ok(d)=inspect_index(path,t){return Ok(d)}
- let d=inspect(path,t)?;
+ let d=inspect_checked(path,t,job)?;
+ if job.is_some_and(|(s,j)|!active(s,j)){return Err("cancelled".into())}
  // Index failure must not invalidate a good legacy pack.
  let _=save_index(&d,t);Ok(d)
 }
@@ -193,7 +198,7 @@ impl Disk{
  }
 }
 fn prune_guarded(dir:&Path,keep:&Path,job:Option<(&Shared,Job)>){
- let Ok(entries)=fs::read_dir(dir)else{return};let mut items:Vec<_>=entries.flatten().filter_map(|e|{let p=e.path();let n=p.file_name()?.to_str()?;if !n.starts_with("cat-")||!n.ends_with(".ccrp"){return None}let m=e.metadata().ok()?;if !m.is_file(){return None}Some((m.modified().ok(),m.len(),p))}).collect();
+ let Ok(entries)=fs::read_dir(dir)else{return};let mut items:Vec<_>=entries.flatten().filter_map(|e|{let p=e.path();let n=p.file_name()?.to_str()?;if !n.starts_with("cat-")||!n.ends_with(".ccrp"){return None}let m=e.metadata().ok()?;if !m.is_file(){return None}let index_bytes=fs::metadata(index_path(&p)).ok().filter(|x|x.is_file()).map_or(0,|x|x.len());Some((m.modified().ok(),m.len().saturating_add(index_bytes),p))}).collect();
  items.sort_by_key(|e|e.0);let mut bytes=items.iter().map(|x|x.1).sum::<u64>();let mut n=items.len();
  for (_,size,path) in items{
   if bytes<=MAX_DISK&&n<=8{break}if path==keep{continue}
@@ -262,9 +267,10 @@ fn render_worker(s:&Shared,j:Job,stage:&OrderedStage,next:&AtomicUsize,ids:&[u32
  Ok(())
 }
 fn bake(s:&Shared,j:Job,dir:&Path)->Result<Disk,String>{
+ if !active(s,j){return Err("cancelled".into())}
  fs::create_dir_all(dir).map_err(ioerr)?;
  let path=dir.join(j.target.file());
- if !j.repair{if let Ok(d)=inspect_and_index(&path,j.target){return Ok(d)}}
+ if !j.repair{if let Ok(d)=inspect_and_index_checked(&path,j.target,Some((s,j))){return Ok(d)}}
  // A legacy candidate can be validated right away, but a failed validation
  // must not bypass the user's 200ms trailing grace for cold rendering.
  if let Some(until)=j.not_before{while active(s,j)&&Instant::now()<until{
@@ -313,10 +319,10 @@ fn bake(s:&Shared,j:Job,dir:&Path)->Result<Disk,String>{
  if let Some(e)=a.failure.take(){return Err(e)}
  if a.next!=ids.len(){return Err("incomplete staging cache".into())}
  a.file.flush().map_err(ioerr)?;a.file.get_ref().sync_all().map_err(ioerr)?;drop(a);
- let mut d=inspect(&temp,j.target)?;
+ let mut d=inspect_checked(&temp,j.target,Some((s,j)))?;
  // A marked-bad target must skip reusing a body with a valid header but
  // invalid IDAT. For an ordinary duplicate, validate outside the gate.
- if !j.repair{if let Ok(existing)=inspect_and_index(&path,j.target){return Ok(existing)}}
+ if !j.repair{if let Ok(existing)=inspect_and_index_checked(&path,j.target,Some((s,j))){return Ok(existing)}}
  // Only the generation check and atomic rename hold the UI signal lock.
  {let _a=lock(s);if !active(s,j){return Err("cancelled".into())}
   if let Err(e)=fs::rename(&temp,&path){
@@ -328,7 +334,7 @@ fn bake(s:&Shared,j:Job,dir:&Path)->Result<Disk,String>{
  }
  staging.0=None;
  d.path=path;
- if d.reader.is_none(){d=inspect(&d.path,j.target)?}
+ if d.reader.is_none(){d=inspect_checked(&d.path,j.target,Some((s,j)))?}
  let _=save_index(&d,j.target);
  prune_guarded(dir,&d.path,Some((s,j)));
  Ok(d)
@@ -705,6 +711,16 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
   }
   assert!(changed);assert!(png_size(&bytes,r.w,r.h));
   file.seek(SeekFrom::Start(r.off)).unwrap();file.write_all(&bytes).unwrap();file.sync_all().unwrap();
+ }
+ #[test]fn obsolete_generation_cannot_prune_or_scan_successor_target(){
+  let(root,t,_)=io_fixture("retention-cancel");let path=root.join(t.file());
+  for i in 0..8{fs::write(root.join(format!("cat-test-{i}.ccrp")),b"fixture").unwrap();}
+  let s=fake_shared();let stale=Job{generation:1,target:t,workers:1,repair:false,not_before:None};
+  s.generation.store(2,Ordering::Release);
+  assert_eq!(inspect_checked(&path,t,Some((&s,stale))).err().unwrap(),"cancelled");
+  prune_guarded(&root,&path,Some((&s,stale)));assert_eq!(pack_count(&root),9);
+  let current=Job{generation:2,..stale};prune_guarded(&root,&path,Some((&s,current)));assert_eq!(pack_count(&root),8);assert!(path.is_file());
+  fs::remove_dir_all(root).unwrap();
  }
  #[test]fn damaged_body_queues_one_repair_without_switch_or_restart(){
   let(root,t,ids)=io_fixture("repair-queue");let path=root.join(t.file());
