@@ -113,3 +113,21 @@ pub fn save_to(&self,path:&Path)->io::Result<()>{let parent=path.parent().filter
   fs::remove_dir_all(root).unwrap();
  }
 }
+
+#[cfg(test)]mod persistence_failure_tests{
+ use super::*;
+ #[test]fn actual_write_failure_preserves_obstruction_and_allows_same_value_retry(){
+  let root=env::temp_dir().join(format!("chasepaw-save-retry-{}-{}",std::process::id(),TEMP_SEQ.fetch_add(1,Ordering::Relaxed)));
+  fs::create_dir(&root).unwrap();
+  let blocked=root.join("settings");let path=blocked.join("preferences.txt");
+  fs::write(&blocked,b"existing file").unwrap();
+  let mut s=Settings::default();s.opacity=37;s.english=true;
+  assert!(s.save_to(&path).is_err());
+  assert_eq!(fs::read(&blocked).unwrap(),b"existing file");
+  fs::remove_file(&blocked).unwrap();
+  s.save_to(&path).unwrap();
+  assert_eq!(Settings::parse(&read_small(&path).unwrap()),s);
+  assert_eq!(fs::read_dir(&blocked).unwrap().count(),1);
+  fs::remove_dir_all(root).unwrap();
+ }
+}
