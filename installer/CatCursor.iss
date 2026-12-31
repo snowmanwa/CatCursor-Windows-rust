@@ -121,11 +121,6 @@ procedure DeinitializeSetup;
 begin
   ReleaseSetupGate;
 end;
-function InitializeUninstall: Boolean;
-begin
-  Result := AcquireSetupGate;
-  if not Result then MsgBox(CustomMessage('Updating'), mbError, MB_OK);
-end;
 procedure DeinitializeUninstall;
 begin
   ReleaseSetupGate;
@@ -244,6 +239,13 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var Shell, Link: Variant; P, Target, Args, Actual, Command, GroupName: String;
 begin
   if CurUninstallStep <> usUninstall then Exit;
+  // Inno calls InitializeUninstall BEFORE its built-in AppMutex check.
+  // Acquire only at usUninstall (after the built-in check, before writes),
+  // otherwise our own SetupGate would block the same uninstaller.
+  if not AcquireSetupGate then begin
+    MsgBox(CustomMessage('Updating'), mbError, MB_OK);
+    Abort;
+  end;
   Log('ChasePaw owned cleanup: enter usUninstall');
   Target := ExpandConstant('{app}\CatCursorRust.exe');
   // New labels are uninsneveruninstall so a subsequently replaced foreign
