@@ -183,14 +183,14 @@ begin
   end;
 end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var Shell, Link: Variant; P, Target, Args, Actual, Command, GroupName: String;
+var Shell, Link: Variant; P, Target, Args, Actual, Command, Command64, GroupName: String;
+    TargetMatch, ArgsMatch, RunMatch: Boolean;
 begin
   if CurUninstallStep <> usUninstall then Exit;
+  Log('ChasePaw owned cleanup: entered usUninstall');
   Target := ExpandConstant('{app}\CatCursorRust.exe');
   // New labels are uninsneveruninstall so a subsequently replaced foreign
   // display link is not blindly removed by the new installer's log.
-  // In uninstall code derive the installed group from its existing HKCU
-  // registration, rather than depending on the Setup wizard's group constant.
   if RegQueryStringValue(HKCU64, UninstallKey, 'Inno Setup: Icon Group', GroupName) then
     RemoveOwnedDisplayLink(GroupDisplayLink(GroupName, 'ChasePaw'), Target);
   RemoveOwnedDisplayLink(ExpandConstant('{userprograms}\ChasePaw\ChasePaw.lnk'), Target);
@@ -201,13 +201,28 @@ begin
       Shell := CreateOleObject('WScript.Shell');
       Link := Shell.CreateShortcut(P);
       Actual := Link.TargetPath; Args := Link.Arguments;
-      if SamePath(Actual, Target) and (Args = '--startup') then begin
-        if not DeleteFile(P) then Log('Could not remove this installation startup shortcut');
+      TargetMatch := SamePath(Actual, Target);
+      ArgsMatch := Args = '--startup';
+      Log(Format('ChasePaw startup link exists; exact target=%d args=%d', [Ord(TargetMatch), Ord(ArgsMatch)]));
+      if TargetMatch and ArgsMatch then begin
+        if DeleteFile(P) then Log('ChasePaw owned startup link delete=success')
+        else Log('Could not remove this installation startup shortcut');
       end;
     except Log('Could not establish startup link ownership; leaving it unchanged'); end;
-  end;
+  end else Log('ChasePaw startup link absent');
+  // Diagnostic only: verify the legacy HKCU64 read and existing HKCU view
+  // independently. Preserve the original exact command ownership predicate.
+  if RegQueryStringValue(HKCU64, RunKey, 'CatCursorPure', Command64) then
+    Log(Format('ChasePaw HKCU64 Run exists; exact=%d',
+      [Ord(CompareText(Command64, '"' + Target + '" --startup') = 0)]))
+  else Log('ChasePaw HKCU64 Run absent');
   if RegQueryStringValue(HKCU, RunKey, 'CatCursorPure', Command) then begin
-    if CompareText(Command, '"' + Target + '" --startup') = 0 then
-      RegDeleteValue(HKCU, RunKey, 'CatCursorPure');
-  end;
+    RunMatch := CompareText(Command, '"' + Target + '" --startup') = 0;
+    Log(Format('ChasePaw HKCU Run exists; exact=%d', [Ord(RunMatch)]));
+    if RunMatch then begin
+      if RegDeleteValue(HKCU, RunKey, 'CatCursorPure') then
+        Log('ChasePaw owned Run delete=success')
+      else Log('ChasePaw owned Run delete=failed');
+    end;
+  end else Log('ChasePaw HKCU Run absent');
 end;
