@@ -89,8 +89,8 @@ def main():
  results=[]
  with concurrent.futures.ThreadPoolExecutor(max_workers=a.jobs) as pool:
   for r in pool.map(invoke,selected):
-   results.append(r);print('SAMPLE '+json.dumps(r,ensure_ascii=False,allow_nan=False),flush=True)
-   if len(results)%20==0 or len(results)==len(selected):print(f'{len(results)}/{len(selected)} new→Rust strict {sum(x["new_to_rust_match"] for x in results)}',flush=True)
+   results.append(r);print('SAMPLE '+json.dumps(r,ensure_ascii=True,allow_nan=False),flush=True)
+   if len(results)%20==0 or len(results)==len(selected):print(f'{len(results)}/{len(selected)} new-to-Rust strict {sum(x["new_to_rust_match"] for x in results)}',flush=True)
  # Save original buffers for first divergent samples (all engines, all modes).
  divergent=[r for r in results if not r['new_to_rust_match'] or not r['old_to_new_match']]
  for i,r in enumerate(divergent[:a.keep_failures]):
