@@ -32,7 +32,7 @@ type H=*mut c_void;
 #[repr(C)]struct WndClass{style:u32,proc:Option<unsafe extern "system" fn(H,u32,usize,isize)->isize>,cls_extra:i32,wnd_extra:i32,instance:H,icon:H,cursor:H,background:H,menu:*const u16,class:*const u16}
 #[repr(C)]#[derive(Default)]struct Rect{l:i32,t:i32,r:i32,b:i32}
 #[repr(C)]#[derive(Default)]struct Size{x:i32,y:i32}
-#[link(name="kernel32")]extern "system"{fn GetModuleHandleW(name:*const u16)->H;}
+#[link(name="kernel32")]extern "system"{fn GetModuleHandleW(name:*const u16)->H;fn GetCurrentThreadId()->u32;}
 #[link(name="user32")]extern "system"{
  fn RegisterClassW(c:*const WndClass)->u16;
  fn UnregisterClassW(c:*const u16,i:H)->i32;
@@ -109,7 +109,7 @@ fn actual_screenshot(d:&SettingsWindow,path:&str)->f64{unsafe{
  fn SetWindowPos(w:H,after:H,x:i32,y:i32,cx:i32,cy:i32,flags:u32)->i32;
  fn MonitorFromWindow(w:H,flags:u32)->H;
  fn GetMonitorInfoW(m:H,info:*mut MonInfo)->i32;
- fn ShowWindow(w:H,cmd:i32)->i32;fn SetForegroundWindow(w:H)->i32;fn GetForegroundWindow()->H;fn BringWindowToTop(w:H)->i32;
+ fn ShowWindow(w:H,cmd:i32)->i32;fn SetForegroundWindow(w:H)->i32;fn GetForegroundWindow()->H;fn BringWindowToTop(w:H)->i32;fn GetWindowThreadProcessId(w:H,p:*mut u32)->u32;fn AttachThreadInput(a:u32,b:u32,on:i32)->i32;
  fn InvalidateRect(w:H,r:*const Rect,erase:i32)->i32;
 }
 #[link(name="gdi32")]extern "system"{fn BitBlt(dc:H,x:i32,y:i32,w:i32,h:i32,src:H,sx:i32,sy:i32,rop:u32)->i32;}
@@ -125,6 +125,18 @@ fn client_screen(w:H)->Rect{let mut r=Rect::default();assert_ne!(unsafe{GetClien
 fn clip(a:&Rect,b:&Rect)->Option<Rect>{let r=Rect{l:a.l.max(b.l),t:a.t.max(b.t),r:a.r.min(b.r),b:a.b.min(b.b)};(r.r>r.l&&r.b>r.t).then_some(r)}
 fn centre(r:&Rect)->Pt{Pt{x:r.l+(r.r-r.l)/2,y:r.t+(r.b-r.t)/2}}
 fn control_ids()->Vec<i32>{let mut r=Vec::new();for(base,n)in[(CARD_FIRST,15),(POINTER_FIRST,3),(SIZE_FIRST,3),(RATE_FIRST,3)]{for i in 0..n{r.push(base+i);}}r.extend([OPACITY_ID,SHAPES_ID,SOUNDS_ID,BAKED_ID,QUIET_ID,STARTUP_ID,UPDATES_ID]);r.extend(TIGHT_FIRST..=TIGHT_LAST);r}
+fn brand_title_and_controls(d:&SettingsWindow,english:bool,path:&str){
+ let title=text(d.hwnd().0);let lower=title.to_ascii_lowercase();
+ assert!(title.contains("ChasePaw")&&title.contains("1.0.0")&&!lower.contains("catcursor")&&!lower.contains("pawcursor"),"visible modern title mismatch: {title:?}");
+ assert!(if english{lower.contains("settings")}else{title.contains("设置")},"wrong language in native title: {title:?}");
+ assert!(d.title_icon_contract_for_test(),"actual title icon binding");
+ let mut f=std::fs::File::create(path).unwrap();writeln!(f,"TITLE={title}").unwrap();
+ for id in control_ids().into_iter().chain([LANGUAGE_ID,PREVIEW_ID,PAUSE_ID,RESET_ID,APPLY_ID]){
+  let label=text(ctrl(d,id));assert!(!label.to_ascii_lowercase().contains("catcursor")&&!label.to_ascii_lowercase().contains("pawcursor"),"old visible brand in native control {id}: {label}");
+  writeln!(f,"{id}={label}").unwrap();
+ }
+ println!("CHASEPAW_NATIVE_BRAND_PASS: language={} title={title:?}",if english{"en"}else{"zh-Hans"});
+}
 fn inspect_children(d:&SettingsWindow,panel:H,out:&mut std::fs::File,case:&str,phase:&str)->(usize,usize){
  let pr=client_screen(panel);let mut visible=0;let mut bad=0;let ids=control_ids();
  for id in ids{let h=ctrl(d,id);assert_eq!(unsafe{GetParent(h)},panel);let r=screen_rect(h);
@@ -139,8 +151,18 @@ struct Snap{w:i32,h:i32,pixels:Vec<u8>,colors:usize}
 // QA only: activate the isolated test window before each scenario, never
 // before live captures or between dirty-region checkpoints.
 fn establish_qa_foreground(root:H){
- unsafe{ShowWindow(root,9);assert_ne!(SetWindowPos(root,(-1isize)as H,0,0,0,0,0x1|0x2),0);let _=BringWindowToTop(root);let _=SetForegroundWindow(root);}
- settle();
+ // Hosted ARM runners can start with a shell CoreWindow holding foreground.
+ // Activate only our own isolated QA HWND, never dismiss external windows.
+ // No retries between dirty-region checkpoints; capture still fails closed.
+ for _ in 0..12{
+  unsafe{
+   let fg=GetForegroundWindow();let me=GetCurrentThreadId();let other=if fg.is_null(){0}else{GetWindowThreadProcessId(fg,null_mut())};
+   let attached=other!=0&&other!=me&&AttachThreadInput(me,other,1)!=0;
+   ShowWindow(root,9);let moved=SetWindowPos(root,(-1isize)as H,0,0,0,0,0x1|0x2);let _=BringWindowToTop(root);let _=SetForegroundWindow(root);
+   if attached{AttachThreadInput(me,other,0);}assert_ne!(moved,0);
+  }
+  settle();if unsafe{GetForegroundWindow()==root}{break}std::thread::sleep(std::time::Duration::from_millis(150));
+ }
  let mut m=MonInfo{size:std::mem::size_of::<MonInfo>()as u32,..Default::default()};
  unsafe{assert_ne!(GetMonitorInfoW(MonitorFromWindow(root,2),&mut m),0);}
  let r=client_screen(root);
@@ -233,9 +255,19 @@ fn try_point(d:&SettingsWindow,panel:H,path:&str,phase:&str,case:&str,table:&mut
  (n,unstable,bad)
 }
 pub fn scroll_regression(){
- let args:Vec<_>=std::env::args().collect();assert_eq!(args.len(),3,"modern_scroll_qa baseline|fixed output-dir");let fixed=match args[1].as_str(){"baseline"=>false,"fixed"=>true,_=>panic!("baseline|fixed")};let out=&args[2];std::fs::create_dir(out).expect("exclusive output directory");
+ let args:Vec<_>=std::env::args().collect();assert_eq!(args.len(),3,"modern_scroll_qa baseline|fixed output-dir");let brand_only=args[1]=="brand-only";let fixed=match args[1].as_str(){"baseline"|"brand-only"=>false,"fixed"=>true,_=>panic!("baseline|fixed|brand-only")};let out=&args[2];std::fs::create_dir(out).expect("exclusive output directory");
  let owner=Owner::new();let mut s=Settings::default();let mut d=SettingsWindow::open(owner.inst,owner.h,&s,false,false,"").unwrap();assert!(d.is_modern());if std::env::var_os("CATCURSOR_QA_FORCE_GLASS").is_some(){d.set_glass_for_test(Some(true));println!("QA forced native backdrop configured={}",d.backdrop_active_for_test());}no_event();
- let root=d.hwnd().0;let panel=unsafe{GetParent(ctrl(&d,QUIET_ID))};assert!(!panel.is_null());
+ let root=d.hwnd().0;let panel=unsafe{GetParent(ctrl(&d,QUIET_ID))};assert!(!panel.is_null());brand_title_and_controls(&d,false,&format!("{out}/brand-zh.txt"));
+ if brand_only{
+  // Real window-only capture independent of compositor occlusion. This does
+  // not substitute for the separate 168 actual desktop-pixel scroll gate.
+  d.set_theme_for_test(false);let light=actual_screenshot(&d,&format!("{out}/zh-light-native-window.bmp"));
+  d.set_theme_for_test(true);let dark=actual_screenshot(&d,&format!("{out}/zh-dark-native-window.bmp"));assert!(light-dark>20.);
+  set_language(&d,1);settle();brand_title_and_controls(&d,true,&format!("{out}/brand-en.txt"));
+  d.set_theme_for_test(false);let el=actual_screenshot(&d,&format!("{out}/en-light-native-window.bmp"));
+  d.set_theme_for_test(true);let ed=actual_screenshot(&d,&format!("{out}/en-dark-native-window.bmp"));assert!(el-ed>20.);
+  d.close();let _=raw();println!("CHASEPAW_BRAND_ONLY_PASS native actual HWND title, icon, bilingual controls and both themes; screen-scroll gate separate");return
+ }
  let actual=unsafe{GetDpiForWindow(root)};assert!(actual>0);let mut mon=MonInfo{size:std::mem::size_of::<MonInfo>()as u32,..Default::default()};assert_ne!(unsafe{GetMonitorInfoW(MonitorFromWindow(root,2),&mut mon)},0);
  let mut table=std::fs::File::create(format!("{out}/scroll-results.csv")).unwrap();writeln!(table,"case,phase,actual_window_dpi,simulated_dpi,panel_w,panel_h,scroll_pos,scroll_max,visible_children,bad_hits,live_colors,clean_colors,different_pixels,max_channel_difference,repeat_clean_diff").unwrap();
  let mut bounds=std::fs::File::create(format!("{out}/child-bounds.csv")).unwrap();writeln!(bounds,"case,phase,id,left,top,right,bottom,visible_w,visible_h,enabled,shown,centre_hit").unwrap();
@@ -290,6 +322,12 @@ pub fn scroll_regression(){
    println!("{case}: top round-trip {n}px; real clicks={clickok}");
   }}
  }
+ // Separate actual English label/title checks and composited window evidence.
+ // Native window-only PrintWindow is supplementary title-bar evidence; the
+ // prior 168 scroll checks use actual screen BitBlt before forced redraw.
+ msg(panel,0x115,6,0);d.set_theme_for_test(false);let _=actual_screenshot(&d,&format!("{out}/brand-zh-native-window.bmp"));
+ set_language(&d,1);settle();brand_title_and_controls(&d,true,&format!("{out}/brand-en.txt"));let _=actual_screenshot(&d,&format!("{out}/brand-en-native-window.bmp"));
+ establish_qa_foreground(root);for dark in [false,true]{d.set_theme_for_test(dark);msg(panel,0x115,6,0);settle();let top=capture_client(root,root);write_bmp(&top,&format!("{out}/brand-en-{}-top.bmp",if dark{"dark"}else{"light"}));msg(panel,0x115,7,0);settle();let bottom=capture_client(root,root);write_bmp(&bottom,&format!("{out}/brand-en-{}-bottom.bmp",if dark{"dark"}else{"light"}));}
  d.close();let _=raw();
  let summary=format!("mode={},cases={cases},checkpoints={points},live_diff_cases={visually_bad},unstable_clean_cases={unstable},bad_child_hits={hit_bad},bad_click_cases={click_bad},top_roundtrip_diff_cases={return_bad}",args[1]);println!("{summary}");std::fs::write(format!("{out}/summary.txt"),summary).unwrap();
  assert_eq!(cases,24);assert_eq!(points,168);
