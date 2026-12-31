@@ -531,6 +531,8 @@ mod tests {
         let a=win::qa_force_api_restriction("v0.9.4","0.9.3",403).expect("official 403 fallback failed");
         let b=win::qa_force_api_restriction("v0.9.4","0.9.3",429).expect("official 429 fallback failed");
         assert_eq!(a,b);assert_eq!(a.sha256,raw_sha256(want.0).unwrap());assert_eq!(a.size,want.1);
+        let actual=win::fetch_asset_for("v0.9.4","0.9.3",&||true).expect("production metadata entry failed");
+        assert_eq!((actual.tag,actual.size,actual.sha256),(a.tag.clone(),a.size,a.sha256));
         let scratch=std::env::temp_dir().join(format!("cc-fallback-test-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir(&scratch).unwrap();let path=scratch.join("official-v094.exe");
         let result=win::download_to_for(&a,"0.9.3",&path,&||true,&|_,_|{}).and_then(|_|verify_downloaded_file(&a,&path));
