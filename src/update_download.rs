@@ -1,0 +1,400 @@
+//! GitHub update asset discovery and fail-closed HTTPS download. This module
+//! does not launch, install, or replace anything. The GitHub-hosted repository
+//! and its HTTPS release API are the trust root; the API digest authenticates
+//! the bytes fetched from the separate release CDN, but is NOT Authenticode or
+//! an independent publisher signature. An unavailable/malformed digest fails
+//! closed and the caller can offer the official release page instead.
+use std::{fs::File, io::{Read, Seek, SeekFrom}, path::Path};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+const MAX_META: usize = 512 * 1024;
+const MAX_EXE: u64 = 32 * 1024 * 1024;
+const MIN_EXE: u64 = 512;
+const MAX_NOTES: usize = 8_000;
+const REPO: &str = "snowmanwa/CatCursor-Windows-rust";
+const API_HOST: &str = "api.github.com";
+const GITHUB_HOST: &str = "github.com";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asset {
+    pub tag: String,
+    pub size: u64,
+    pub sha256: [u8;32],
+    pub notes: String,
+}
+
+// Auto-install only canonical three-component stable semver. The existing
+// notification path can still open releases with other numeric versions.
+fn stable_version(tag: &str, require_prefix: bool) -> Option<[u32;3]> {
+    if tag.len() > 32 { return None; }
+    let s = if require_prefix { tag.strip_prefix('v')? }
+        else { tag.strip_prefix('v').unwrap_or(tag) };
+    let mut parts = s.split('.');
+    let mut out = [0;3];
+    for n in &mut out {
+        let p = parts.next()?;
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())
+            || (p.len() > 1 && p.starts_with('0')) { return None; }
+        *n = p.parse().ok()?;
+        if *n > 100_000 { return None; }
+    }
+    if parts.next().is_some() { None } else { Some(out) }
+}
+fn newer(tag: &str, installed: &str) -> bool {
+    match (stable_version(tag, true), stable_version(installed, false)) {
+        (Some(t),Some(i)) => t > i,
+        _ => false,
+    }
+}
+fn asset_name(tag: &str) -> String { format!("CatCursor-Rust-{tag}-Windows-x64.exe") }
+fn asset_path(tag: &str) -> String { format!("/{REPO}/releases/download/{tag}/{}",asset_name(tag)) }
+fn asset_url(tag: &str) -> String { format!("https://{GITHUB_HOST}{}",asset_path(tag)) }
+fn api_path(tag: &str) -> String { format!("/repos/{REPO}/releases/tags/{tag}") }
+fn digest(s: &str) -> Option<[u8;32]> {
+    let hex = s.strip_prefix("sha256:")?;
+    if hex.len()!=64 || !hex.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f')) { return None; }
+    let mut out=[0;32];
+    for (i,slot) in out.iter_mut().enumerate() { *slot=u8::from_str_radix(&hex[i*2..i*2+2],16).ok()?; }
+    Some(out)
+}
+fn plain_notes(s: &str) -> String {
+    // Never interpret markdown, links, HTML or directional/format controls.
+    // TaskDialog can enable hyperlinks; callers must leave that feature off.
+    let mut notes=String::new();
+    for c in s.chars().filter(|c| {
+        matches!(*c, '\n'|'\t') || (!c.is_control() && !matches!(*c, '\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}'))
+    }).take(MAX_NOTES) {
+        notes.push(c);
+    }
+    notes
+}
+pub fn parse_release_metadata(bytes: &[u8], expected_tag: &str, installed: &str) -> Result<Asset,String> {
+    if bytes.len() > MAX_META || !newer(expected_tag,installed) {
+        return Err("Invalid or non-newer release version".into());
+    }
+    let root: Value = serde_json::from_slice(bytes).map_err(|_| "Invalid GitHub release metadata")?;
+    if root.get("tag_name").and_then(Value::as_str)!=Some(expected_tag)
+        || root.get("draft").and_then(Value::as_bool)!=Some(false)
+        || root.get("prerelease").and_then(Value::as_bool)!=Some(false) {
+        return Err("Release is not the expected stable version".into());
+    }
+    let assets=root.get("assets").and_then(Value::as_array).ok_or("Missing release assets")?;
+    let name=asset_name(expected_tag);
+    let url=asset_url(expected_tag);
+    let mut matches=assets.iter().filter(|a| a.get("name").and_then(Value::as_str)==Some(name.as_str()));
+    let a=matches.next().ok_or("Official standalone x64 EXE is unavailable")?;
+    if matches.next().is_some() { return Err("Ambiguous release asset".into()); }
+    if a.get("state").and_then(Value::as_str)!=Some("uploaded")
+        || a.get("browser_download_url").and_then(Value::as_str)!=Some(url.as_str()) {
+        return Err("Unexpected release asset URL or state".into());
+    }
+    let size=a.get("size").and_then(Value::as_u64).filter(|n| (MIN_EXE..=MAX_EXE).contains(n))
+        .ok_or("Invalid release asset size")?;
+    let sha256=a.get("digest").and_then(Value::as_str).and_then(digest)
+        .ok_or("Official release SHA-256 is unavailable or malformed")?;
+    let notes=plain_notes(root.get("body").and_then(Value::as_str).unwrap_or_default());
+    Ok(Asset { tag: expected_tag.to_owned(), size, sha256, notes })
+}
+
+// Strict CDN redirect parser. No arbitrary authority, explicit ports,
+// credentials, fragments, slash escapes or path traversal. The signed query
+// is forwarded verbatim to the CDN only, never logged or shown in an error.
+#[derive(Debug,PartialEq,Eq)]
+struct Endpoint { host:String, path:String }
+fn cdn_redirect(location: &str) -> Option<Endpoint> {
+    if location.is_empty() || location.len() > 8192
+        || !location.bytes().all(|b| (0x21..=0x7e).contains(&b))
+        || location.contains(['#','\\']) { return None; }
+    let tail=location.strip_prefix("https://")?;
+    let slash=tail.find('/')?;
+    let host=&tail[..slash];
+    if !matches!(host, "release-assets.githubusercontent.com"|"objects.githubusercontent.com") { return None; }
+    let full=&tail[slash..];
+    let path=full.split_once('?').map_or(full,|(p,_)| p);
+    let mut segments=path.strip_prefix('/')?.split('/');
+    let kind=segments.next()?;
+    // GitHub currently emits both the unsuffixed and regional/bucket-suffixed
+    // release-asset routes. The unsuffixed route is verified on the existing
+    // official v0.9.1 EXE (2026-12-31, GET returned 302).
+    if kind!="github-production-release-asset" {
+        let suffix=kind.strip_prefix("github-production-release-asset-")?;
+        if suffix.is_empty() || suffix.len()>64 || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {return None;}
+    }
+    let repo=segments.next()?;
+    let blob=segments.next()?;
+    if repo.is_empty() || repo.len()>32 || !repo.bytes().all(|b| b.is_ascii_digit())
+        || blob.is_empty() || blob.len()>128 || !blob.bytes().all(|b| b.is_ascii_hexdigit() || b==b'-')
+        || segments.next().is_some() { return None; }
+    Some(Endpoint{host:host.to_owned(),path:full.to_owned()})
+}
+
+// Inspect the downloaded PE without loading it. Check a complete DOS header,
+// bounded e_lfanew, PE signature, executable AMD64 COFF and PE32+ optional
+// header; an arbitrary DLL/data file with an MZ prefix must never pass.
+fn verify_pe_x64<R:Read+Seek>(r:&mut R,len:u64)->bool {
+    fn word(b:&[u8],i:usize)->u16 { u16::from_le_bytes([b[i],b[i+1]]) }
+    fn dword(b:&[u8],i:usize)->u32 { u32::from_le_bytes([b[i],b[i+1],b[i+2],b[i+3]]) }
+    let mut dos=[0;64];
+    if len<MIN_EXE || r.seek(SeekFrom::Start(0)).is_err() || r.read_exact(&mut dos).is_err() || &dos[..2]!=b"MZ" {return false;}
+    let pos=u64::from(dword(&dos,0x3c));
+    if pos<64 || pos.checked_add(24).map_or(true,|end|end>len) {return false;}
+    let mut coff=[0;24];
+    if r.seek(SeekFrom::Start(pos)).is_err() || r.read_exact(&mut coff).is_err()
+        || &coff[..4]!=b"PE\0\0" || word(&coff,4)!=0x8664 { return false; }
+    let sections=u64::from(word(&coff,6));
+    let opt=u64::from(word(&coff,20));
+    let chars=word(&coff,22);
+    if sections==0 || sections>96 || opt<112 || chars&0x0002==0 || chars&0x2000!=0
+        || pos.checked_add(24+opt+sections*40).map_or(true,|end|end>len) { return false; }
+    let mut magic=[0;2];
+    r.read_exact(&mut magic).is_ok() && u16::from_le_bytes(magic)==0x20b
+}
+
+// Public for the installer to rehash a staged file independently, without
+// loading it or trusting its extension. Caller must still protect the file
+// against changes between verification and atomic replacement.
+pub fn verify_downloaded_file(asset:&Asset,path:&Path)->Result<(),String> {
+    if !(MIN_EXE..=MAX_EXE).contains(&asset.size) {return Err("Invalid release asset size".into());}
+    let path_meta=std::fs::symlink_metadata(path).map_err(|_|"Cannot inspect staged update path")?;
+    if !path_meta.is_file() || path_meta.file_type().is_symlink() {return Err("Invalid staged update file type".into());}
+    #[cfg(windows)] {
+        use std::os::windows::fs::MetadataExt;
+        if path_meta.file_attributes()&0x400!=0 {return Err("Staged update is a reparse point".into());}
+    }
+    let mut f=File::open(path).map_err(|_| "Cannot open staged update")?;
+    let meta=f.metadata().map_err(|_| "Cannot inspect staged update")?;
+    if !meta.is_file() || meta.len()!=asset.size {return Err("Staged update size mismatch".into());}
+    let mut count=0u64;
+    let mut hash=Sha256::new();
+    let mut buf=[0u8;65536];
+    loop {
+        let n=f.read(&mut buf).map_err(|_| "Cannot read staged update")?;
+        if n==0 {break;}
+        count=count.checked_add(n as u64).ok_or("Staged update size overflow")?;
+        if count>asset.size {return Err("Staged update size mismatch".into());}
+        hash.update(&buf[..n]);
+    }
+    let actual:[u8;32]=hash.finalize().into();
+    if count!=asset.size || actual!=asset.sha256 {return Err("Staged update SHA-256 mismatch".into());}
+    if !verify_pe_x64(&mut f,count) {return Err("Staged update is not a Windows x64 executable".into());}
+    Ok(())
+}
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use std::{ffi::c_void,fs::{self,OpenOptions},io::Write,ptr::{null,null_mut},time::{Duration,Instant}};
+    type H=*mut c_void;
+    const ACCESS_AUTOMATIC_PROXY:u32=4;
+    const FLAG_SECURE:u32=0x0080_0000;
+    const OPTION_DISABLE_FEATURE:u32=63;
+    const OPTION_REDIRECT_POLICY:u32=88;
+    const DISABLE_COOKIES:u32=1;
+    const DISABLE_REDIRECTS:u32=2;
+    const DISABLE_AUTHENTICATION:u32=4;
+    const QUERY_STATUS_CODE:u32=19;
+    const QUERY_LOCATION:u32=33;
+    const QUERY_FLAG_NUMBER:u32=0x2000_0000;
+    const LOAD_LIBRARY_SEARCH_SYSTEM32:u32=0x0000_0800;
+    #[link(name="kernel32")]
+    extern "system" {
+        fn GetSystemDirectoryW(path:*mut u16,size:u32)->u32;
+        fn LoadLibraryExW(name:*const u16,file:H,flags:u32)->H;
+        fn GetProcAddress(module:H,name:*const u8)->H;
+        fn FreeLibrary(module:H)->i32;
+    }
+    type Open=unsafe extern "system" fn(*const u16,u32,*const u16,*const u16,u32)->H;
+    type SetTimeouts=unsafe extern "system" fn(H,i32,i32,i32,i32)->i32;
+    type Connect=unsafe extern "system" fn(H,*const u16,u16,u32)->H;
+    type OpenRequest=unsafe extern "system" fn(H,*const u16,*const u16,*const u16,*const u16,*const *const u16,u32)->H;
+    type SetOption=unsafe extern "system" fn(H,u32,*const c_void,u32)->i32;
+    type SendRequest=unsafe extern "system" fn(H,*const u16,u32,*mut c_void,u32,u32,usize)->i32;
+    type ReceiveResponse=unsafe extern "system" fn(H,*mut c_void)->i32;
+    type QueryHeaders=unsafe extern "system" fn(H,u32,*const u16,*mut c_void,*mut u32,*mut u32)->i32;
+    type ReadData=unsafe extern "system" fn(H,*mut c_void,u32,*mut u32)->i32;
+    type CloseHandle=unsafe extern "system" fn(H)->i32;
+    struct Module{handle:H,safe:std::cell::Cell<bool>}
+    impl Drop for Module{fn drop(&mut self){if self.safe.get() && !self.handle.is_null(){unsafe{FreeLibrary(self.handle);}}}}
+    struct Api{module:Module,open:Open,set_timeouts:SetTimeouts,connect:Connect,open_request:OpenRequest,set_option:SetOption,send_request:SendRequest,receive_response:ReceiveResponse,query_headers:QueryHeaders,read_data:ReadData,close_handle:CloseHandle}
+    impl Api{
+        fn load()->Result<Self,String>{
+            let mut dir=[0u16;1024];
+            let n=unsafe{GetSystemDirectoryW(dir.as_mut_ptr(),dir.len()as u32)}as usize;
+            if n==0||n>=dir.len()||dir[..n].contains(&0){return Err("Cannot locate Windows system HTTP library".into());}
+            let mut path=dir[..n].to_vec();
+            if path.last()!=Some(&(b'\\' as u16)){path.push(b'\\' as u16);}
+            path.extend("winhttp.dll".encode_utf16());path.push(0);
+            let handle=unsafe{LoadLibraryExW(path.as_ptr(),null_mut(),LOAD_LIBRARY_SEARCH_SYSTEM32)};
+            if handle.is_null(){return Err("Windows HTTP library unavailable".into());}
+            let module=Module{handle,safe:std::cell::Cell::new(true)};
+            macro_rules! proc{($name:literal,$ty:ty)=>{{
+                let p=unsafe{GetProcAddress(module.handle,concat!($name,"\0").as_ptr())};
+                if p.is_null(){return Err("Required Windows HTTP operation unavailable".into());}
+                unsafe{std::mem::transmute::<H,$ty>(p)}
+            }}}
+            let open=proc!("WinHttpOpen",Open);let set_timeouts=proc!("WinHttpSetTimeouts",SetTimeouts);
+            let connect=proc!("WinHttpConnect",Connect);let open_request=proc!("WinHttpOpenRequest",OpenRequest);
+            let set_option=proc!("WinHttpSetOption",SetOption);let send_request=proc!("WinHttpSendRequest",SendRequest);
+            let receive_response=proc!("WinHttpReceiveResponse",ReceiveResponse);let query_headers=proc!("WinHttpQueryHeaders",QueryHeaders);
+            let read_data=proc!("WinHttpReadData",ReadData);let close_handle=proc!("WinHttpCloseHandle",CloseHandle);
+            Ok(Self{module,open,set_timeouts,connect,open_request,set_option,send_request,receive_response,query_headers,read_data,close_handle})
+        }
+    }
+    struct Internet<'a>{api:&'a Api,handle:H}
+    impl<'a> Internet<'a>{
+        fn from(api:&'a Api,h:H)->Result<Self,String>{if h.is_null(){Err("Cannot open HTTPS connection".into())}else{Ok(Self{api,handle:h})}}
+        fn option(&self,kind:u32,value:u32)->bool{unsafe{(self.api.set_option)(self.handle,kind,(&value as*const u32).cast(),4)!=0}}
+    }
+    impl Drop for Internet<'_>{fn drop(&mut self){if unsafe{(self.api.close_handle)(self.handle)}==0{self.api.module.safe.set(false);}}}
+    fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(Some(0)).collect()}
+    struct Budget<'a>{active:&'a dyn Fn()->bool,start:Instant,limit:Duration}
+    impl Budget<'_>{fn check(&self)->Result<(),String>{if !(self.active)(){Err("Update cancelled".into())}else if self.start.elapsed()>self.limit{Err("Update request timed out".into())}else{Ok(())}}}
+    fn session(api:&Api)->Result<Internet<'_>,String>{
+        let agent=wide("CatCursorRust");
+        let s=Internet::from(api,unsafe{(api.open)(agent.as_ptr(),ACCESS_AUTOMATIC_PROXY,null(),null(),0)})?;
+        if unsafe{(api.set_timeouts)(s.handle,5000,5000,5000,10000)}==0{return Err("Could not configure HTTPS timeouts".into());}
+        Ok(s)
+    }
+    fn status(r:&Internet<'_>)->Result<u32,String>{
+        let mut value=0u32;let mut len=4u32;
+        if unsafe{(r.api.query_headers)(r.handle,QUERY_STATUS_CODE|QUERY_FLAG_NUMBER,null(),(&mut value as*mut u32).cast(),&mut len,null_mut())}==0||len!=4{return Err("Invalid HTTPS response".into());}
+        Ok(value)
+    }
+    fn location(r:&Internet<'_>)->Result<Endpoint,String>{
+        let mut buffer=[0u16;8193];let mut bytes=(buffer.len()*2)as u32;
+        if unsafe{(r.api.query_headers)(r.handle,QUERY_LOCATION,null(),buffer.as_mut_ptr().cast(),&mut bytes,null_mut())}==0||bytes%2!=0||bytes as usize>buffer.len()*2{return Err("Invalid release redirect".into());}
+        let units=&buffer[..bytes as usize/2];let units=units.strip_suffix(&[0u16]).unwrap_or(units);
+        if units.contains(&0){return Err("Invalid release redirect".into());}
+        let url=String::from_utf16(units).map_err(|_|"Invalid release redirect")?;
+        cdn_redirect(&url).ok_or_else(||"Untrusted release download redirect".into())
+    }
+    enum Response{Done,Redirect(Endpoint)}
+    // All network endpoints originate from fixed repo paths or validated CDN
+    // redirects. Never attach credentials/cookies or follow OS redirects.
+    fn request<F>(s:&Internet<'_>,ep:&Endpoint,headers:&str,redirect:bool,budget:&Budget<'_>,mut body:F)->Result<Response,String>
+        where F:FnMut(&[u8])->Result<(),String> {
+        budget.check()?;let api=s.api;
+        let server=wide(&ep.host);let connection=Internet::from(api,unsafe{(api.connect)(s.handle,server.as_ptr(),443,0)})?;
+        budget.check()?;
+        let verb=wide("GET");let path=wide(&ep.path);
+        let r=Internet::from(api,unsafe{(api.open_request)(connection.handle,verb.as_ptr(),path.as_ptr(),null(),null(),null(),FLAG_SECURE)})?;
+        if !r.option(OPTION_REDIRECT_POLICY,0)||!r.option(OPTION_DISABLE_FEATURE,DISABLE_COOKIES|DISABLE_REDIRECTS|DISABLE_AUTHENTICATION){return Err("Could not enforce secure HTTP request policy".into());}
+        budget.check()?;let header=wide(headers);
+        if unsafe{(api.send_request)(r.handle,header.as_ptr(),(header.len()-1)as u32,null_mut(),0,0,0)}==0{return Err("HTTPS request failed".into());}
+        budget.check()?;
+        if unsafe{(api.receive_response)(r.handle,null_mut())}==0{return Err("HTTPS response failed".into());}
+        budget.check()?;let code=status(&r)?;
+        if redirect && matches!(code,301|302|303|307|308){return Ok(Response::Redirect(location(&r)?));}
+        if code!=200{return Err(format!("Official GitHub request failed (HTTP {code})"));}
+        let mut buffer=[0u8;65536];
+        loop {
+            budget.check()?;let mut n=0u32;
+            if unsafe{(api.read_data)(r.handle,buffer.as_mut_ptr().cast(),buffer.len()as u32,&mut n)}==0||n as usize>buffer.len(){return Err("HTTPS download interrupted".into());}
+            budget.check()?;if n==0{break;}body(&buffer[..n as usize])?;
+        }
+        Ok(Response::Done)
+    }
+    pub(super) fn fetch_asset_for(tag:&str,installed:&str,active:&dyn Fn()->bool)->Result<Asset,String>{
+        if !newer(tag,installed){return Err("Invalid or non-newer release version".into());}
+        let budget=Budget{active,start:Instant::now(),limit:Duration::from_secs(40)};
+        budget.check()?;let api=Api::load()?;let s=session(&api)?;
+        let ep=Endpoint{host:API_HOST.to_owned(),path:api_path(tag)};
+        let mut bytes=Vec::new();
+        let response=request(&s,&ep,"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nAccept-Encoding: identity\r\n",false,&budget,|chunk|{
+            if bytes.len().checked_add(chunk.len()).map_or(true,|n|n>MAX_META){return Err("Release metadata exceeds safety limit".into());}
+            bytes.extend_from_slice(chunk);Ok(())
+        })?;
+        if !matches!(response,Response::Done){return Err("Unexpected metadata redirect".into());}
+        budget.check()?;parse_release_metadata(&bytes,tag,installed)
+    }
+    pub(super) fn download_to_for(asset:&Asset,installed:&str,path:&Path,active:&dyn Fn()->bool,progress:&dyn Fn(u64,u64))->Result<(),String>{
+        if !newer(&asset.tag,installed)||!(MIN_EXE..=MAX_EXE).contains(&asset.size){return Err("Invalid update asset".into());}
+        let budget=Budget{active,start:Instant::now(),limit:Duration::from_secs(180)};
+        budget.check()?;
+        // Prevent clobbering even if the caller gave an existing path. Only
+        // remove a file actually created by THIS call on a failure path.
+        let mut file=OpenOptions::new().write(true).read(true).create_new(true).open(path).map_err(|_|"Cannot create update staging file")?;
+        let result=(||{
+            let api=Api::load()?;let s=session(&api)?;let mut ep=Endpoint{host:GITHUB_HOST.to_owned(),path:asset_path(&asset.tag)};
+            let mut count=0u64;let mut hash=Sha256::new();progress(0,asset.size);
+            for hops in 0..=3 {
+                match request(&s,&ep,"Accept: application/octet-stream\r\nAccept-Encoding: identity\r\n",true,&budget,|chunk|{
+                    let next=count.checked_add(chunk.len()as u64).ok_or("Download size overflow")?;
+                    if next>asset.size{return Err("Release download exceeds expected size".into());}
+                    file.write_all(chunk).map_err(|_|"Cannot write update staging file")?;hash.update(chunk);count=next;progress(count,asset.size);Ok(())
+                })? {
+                    Response::Redirect(next)=>{if hops==3||count!=0{return Err("Too many release redirects".into());}ep=next;}
+                    Response::Done=>{
+                        budget.check()?;let actual:[u8;32]=hash.finalize().into();
+                        if count!=asset.size||actual!=asset.sha256{return Err("Release download size or SHA-256 mismatch".into());}
+                        if !verify_pe_x64(&mut file,count){return Err("Official asset is not a Windows x64 executable".into());}
+                        file.sync_all().map_err(|_|"Cannot commit update staging file")?;
+                        budget.check()?;return Ok(());
+                    }
+                }
+            }
+            Err("Release download did not finish".into())
+        })();
+        drop(file);if result.is_err(){let _=fs::remove_file(path);}result
+    }
+}
+
+#[cfg(windows)]
+pub fn fetch_asset(tag:&str,active:&dyn Fn()->bool)->Result<Asset,String>{win::fetch_asset_for(tag,crate::updates::INSTALLED_VERSION,active)}
+#[cfg(windows)]
+pub fn download_to(asset:&Asset,path:&Path,active:&dyn Fn()->bool,progress:&dyn Fn(u64,u64))->Result<(),String>{win::download_to_for(asset,crate::updates::INSTALLED_VERSION,path,active,progress)}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::{io::Cursor,sync::atomic::{AtomicU64,Ordering}};
+    fn valid()->Value {json!({"tag_name":"v0.9.3","draft":false,"prerelease":false,"body":"notes\n\u{202e}safe\u{0000}","assets":[{"name":asset_name("v0.9.3"),"state":"uploaded","size":5056000,"digest":format!("sha256:{}","01".repeat(32)),"browser_download_url":asset_url("v0.9.3")} ]})}
+    fn parse(j:&Value)->Result<Asset,String>{parse_release_metadata(&serde_json::to_vec(j).unwrap(),"v0.9.3","0.9.2")}
+    #[test] fn exact_official_metadata_and_sanitized_notes(){let a=parse(&valid()).unwrap();assert_eq!(a.tag,"v0.9.3");assert_eq!(a.size,5056000);assert_eq!(a.sha256,[1;32]);assert_eq!(a.notes,"notes\nsafe");assert_eq!(api_path(&a.tag),"/repos/snowmanwa/CatCursor-Windows-rust/releases/tags/v0.9.3");}
+    #[test] fn downgrade_malformed_versions_and_wrong_tag_are_rejected(){for invalid in ["v0.9.2","v0.9.1","v0.9.3-beta","v00.9.3","v0.9.3.1","v0.9.3?x","v0.9.3/../v1.0.0","V0.9.3","0.9.3","v100001.1.1"]{assert!(parse_release_metadata(b"{}",invalid,"0.9.2").is_err());}let mut v=valid();v["tag_name"]=json!("v0.9.4");assert!(parse(&v).is_err());}
+    #[test] fn nonstable_and_ambiguous_assets_are_rejected(){for field in ["draft","prerelease"]{let mut v=valid();v[field]=json!(true);assert!(parse(&v).is_err());v[field]=Value::Null;assert!(parse(&v).is_err());}let mut v=valid();let a=v["assets"][0].clone();v["assets"].as_array_mut().unwrap().push(a);assert!(parse(&v).is_err());let mut v=valid();v["assets"][0]["state"]=json!("open");assert!(parse(&v).is_err());}
+    #[test] fn malformed_digest_and_length_fail_closed(){for bad in ["", "sha256:1234", "sha1:0123456789", "sha256:zzzz"]{let mut v=valid();v["assets"][0]["digest"]=json!(bad);assert!(parse(&v).is_err());}let mut v=valid();v["assets"][0]["digest"]=Value::Null;assert!(parse(&v).is_err());for bad in [0,1,511,MAX_EXE+1]{let mut v=valid();v["assets"][0]["size"]=json!(bad);assert!(parse(&v).is_err());}let mut v=valid();v["assets"][0]["size"]=json!(-1);assert!(parse(&v).is_err());assert!(parse_release_metadata(&vec![b' ';MAX_META+1],"v0.9.3","0.9.2").is_err());}
+    #[test] fn only_exact_official_asset_url(){for bad in ["http://github.com/foo", "https://github.com.example/x", "https://github.com/libook/CatCursor/releases/download/v0.9.3/CatCursor-Rust-v0.9.3-Windows-x64.exe"]{let mut v=valid();v["assets"][0]["browser_download_url"]=json!(bad);assert!(parse(&v).is_err());}}
+    #[test] fn cdn_only_https_signed_redirects(){let suffix="/github-production-release-asset-2e65be/123456/ab12-3456?sv=2026&sig=A%2FB";let actual="https://release-assets.githubusercontent.com/github-production-release-asset/1516715242/a407a3c2-0850-4e1b-9e0d-8a2e36cd4625?sig=redacted";assert!(cdn_redirect(actual).is_some());for host in ["release-assets.githubusercontent.com","objects.githubusercontent.com"]{assert_eq!(cdn_redirect(&format!("https://{host}{suffix}")).unwrap(),Endpoint{host:host.into(),path:suffix.into()});}for url in ["https://evil.test/github-production-release-asset-2e65be/1/abcd?x=1","https://objects.githubusercontent.com.evil.test/github-production-release-asset-2e65be/1/abcd","https://user@objects.githubusercontent.com/github-production-release-asset-2e65be/1/abcd","http://objects.githubusercontent.com/github-production-release-asset-2e65be/1/abcd","https://objects.githubusercontent.com:443/github-production-release-asset-2e65be/1/abcd","https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/../abcd","https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/%2f","https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/abcd#x","https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/abcd\r\nX: bad"]{assert!(cdn_redirect(url).is_none(),"{url}");}}
+    fn pe()->Vec<u8>{let mut b=vec![0u8;1024];b[0..2].copy_from_slice(b"MZ");b[0x3c..0x40].copy_from_slice(&128u32.to_le_bytes());let p=128;b[p..p+4].copy_from_slice(b"PE\0\0");b[p+4..p+6].copy_from_slice(&0x8664u16.to_le_bytes());b[p+6..p+8].copy_from_slice(&1u16.to_le_bytes());b[p+20..p+22].copy_from_slice(&240u16.to_le_bytes());b[p+22..p+24].copy_from_slice(&2u16.to_le_bytes());b[p+24..p+26].copy_from_slice(&0x20bu16.to_le_bytes());b}
+    #[test] fn pe_validation_checks_architecture_dll_and_bounds(){let b=pe();assert!(verify_pe_x64(&mut Cursor::new(&b),b.len()as u64));for (at,value) in [(128,0),(132,0),(151,0x20),(152,0),(0x3c,0xff)]{let mut v=b.clone();v[at]=value;assert!(!verify_pe_x64(&mut Cursor::new(&v),v.len()as u64));}assert!(!verify_pe_x64(&mut Cursor::new(&b[..130]),130));}
+    #[test] fn complete_sha_size_and_pe_are_checked_together(){static SEQ:AtomicU64=AtomicU64::new(0);let path=std::env::temp_dir().join(format!("cc-download-test-{}-{}",std::process::id(),SEQ.fetch_add(1,Ordering::Relaxed)));let bytes=pe();let mut a=Asset{tag:"v0.9.3".into(),size:bytes.len()as u64,sha256:Sha256::digest(&bytes).into(),notes:String::new()};std::fs::write(&path,&bytes).unwrap();assert!(verify_downloaded_file(&a,&path).is_ok());a.sha256[0]^=1;assert!(verify_downloaded_file(&a,&path).is_err());a.sha256[0]^=1;a.size+=1;assert!(verify_downloaded_file(&a,&path).is_err());let bad=vec![0u8;1024];a.size=bad.len()as u64;a.sha256=Sha256::digest(&bad).into();std::fs::write(&path,&bad).unwrap();assert!(verify_downloaded_file(&a,&path).is_err());std::fs::remove_file(path).unwrap();}
+    #[cfg(windows)]
+    #[test]
+    fn cancelled_download_and_existing_staging_file_do_not_touch_network_or_clobber(){
+        // The two error branches return before loading the HTTP DLL or
+        // invoking any network API, even with a valid synthetic asset.
+        let a=parse(&valid()).unwrap();
+        let root=std::env::temp_dir().join(format!("cc-download-safety-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&root).unwrap();let cancelled=root.join("not-created.exe");let existing=root.join("existing.exe");
+        let p=|_,_|panic!("no progress expected");
+        assert_eq!(win::download_to_for(&a,"0.9.2",&cancelled,&||false,&p).unwrap_err(),"Update cancelled");assert!(!cancelled.exists());
+        std::fs::write(&existing,b"do not overwrite").unwrap();
+        assert_eq!(win::download_to_for(&a,"0.9.2",&existing,&||true,&p).unwrap_err(),"Cannot create update staging file");assert_eq!(std::fs::read(&existing).unwrap(),b"do not overwrite");
+        std::fs::remove_file(existing).unwrap();std::fs::remove_dir(root).unwrap();
+    }
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "explicit network QA: reads existing official v0.9.1, downloads and hashes only; never executes or installs"]
+    fn native_official_v091_download(){
+        const HASH:&str="sha256:a5dca79cd850b55c89fd7ba395c99c2ae52d91cebf5b15331f757de572ec5719";
+        fn classify(e:&str){
+            if e.starts_with("Official GitHub request failed (HTTP 403)") || e.starts_with("Official GitHub request failed (HTTP 429)") || e.starts_with("Official GitHub request failed (HTTP 5") || matches!(e,"Cannot open HTTPS connection"|"HTTPS request failed"|"HTTPS response failed"|"HTTPS download interrupted"|"Update request timed out") {eprintln!("NATIVE_UPDATE_UNAVAILABLE: {e}");}
+            else {eprintln!("NATIVE_UPDATE_REJECTED: {e}");}
+        }
+        let a=win::fetch_asset_for("v0.9.1","0.9.0",&||true).unwrap_or_else(|e|{classify(&e);panic!("native official metadata request did not complete")});
+        assert_eq!(a.sha256,digest(HASH).unwrap(),"native official digest mismatch");
+        assert_eq!(a.size,5_056_000,"native official release size mismatch");
+        let scratch=std::env::temp_dir().join(format!("cc-native-download-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&scratch).unwrap();
+        let path=scratch.join("official-v091.exe");
+        let result=win::download_to_for(&a,"0.9.0",&path,&||true,&|_,_|{});
+        if let Err(e)=result {let _=std::fs::remove_file(&path);let _=std::fs::remove_dir(&scratch);classify(&e);panic!("native official download did not complete");}
+        let checked=verify_downloaded_file(&a,&path);
+        std::fs::remove_file(&path).unwrap();std::fs::remove_dir(&scratch).unwrap();
+        checked.unwrap();println!("NATIVE_UPDATE_EXACT: 5056000 bytes {HASH}");
+    }
+
+}

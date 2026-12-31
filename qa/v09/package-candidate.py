@@ -3,13 +3,15 @@
 import argparse, hashlib, json, pathlib, subprocess, sys, zipfile, zlib, tomllib
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--exe',type=pathlib.Path,required=True);p.add_argument('--root',type=pathlib.Path,required=True);p.add_argument('--out',type=pathlib.Path,required=True)
 a=p.parse_args();root=a.root.resolve();a.out.mkdir(parents=True,exist_ok=True);raw=a.exe.read_bytes();assert raw[:2]==b'MZ','not PE';assert (root/'NOTICE.md').is_file(),'required NOTICE missing'
-version=tomllib.loads((root/'Cargo.toml').read_text(encoding='utf-8'))['package']['version'];assert version in ('0.9.0','0.9.1'),'unexpected candidate version'
+version=tomllib.loads((root/'Cargo.toml').read_text(encoding='utf-8'))['package']['version'];assert version in ('0.9.0','0.9.1','0.9.2'),'unexpected candidate version'
 sha=lambda b:hashlib.sha256(b).hexdigest();exe_hash=sha(raw);stem=f'CatCursor-Rust-v{version}-candidate-Windows-x64';exe_path=a.out/(stem+'.exe');exe_path.write_bytes(raw)
 head=subprocess.check_output(['git','-C',str(root),'rev-parse','HEAD'],text=True).strip()
+rollback_version='0.9.1' if version=='0.9.2' else '0.9.0'
+rollback_link='0.9.1' if version=='0.9.2' else '0.8.1'
 notes=(f'CatCursor Rust v{version} CI candidate - NOT RELEASED\r\n'
        'Exit previous instance before trying. Physical Windows 11/DPI acceptance is separate.\r\n'
-       'If needed, exit and roll back to v0.9.0 (same asset pack) or v0.8.1; retain preferences and cache files.\r\n'
-       'Rollback: https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.8.1\r\n'
+       f'If needed, exit and roll back to v{rollback_version} (same asset pack) or v0.8.1; retain preferences and cache files.\r\n'
+       f'Rollback: https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v{rollback_link}\r\n'
        f'Source commit: {head}\r\nPinned CatPack v1.0/1.9 upstream: 1fa709d38b43c91bc812a41a4413201d40fef061.\r\n')
 members={'CatCursorRust.exe':raw,'LICENSE':(root/'LICENSE').read_bytes(),'NOTICE.md':(root/'NOTICE.md').read_bytes(),'README.txt':notes.encode(),'SHA256.txt':(exe_hash+'  CatCursorRust.exe\r\n').encode()}
 zip_path=a.out/(stem+'.zip')

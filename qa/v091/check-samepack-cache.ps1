@@ -3,9 +3,11 @@ param(
 [Parameter(Mandatory=$true)][string]$BaselineExe,
 [Parameter(Mandatory=$true)][string]$CandidateExe,
 [Parameter(Mandatory=$true)][string]$CandidateSha256,
+[string]$BaselineSha256='583fcce6b989572e03d1e06f0de8b5dd80acd4396f616d3f0fdd27aac72295ca',
 [Parameter(Mandatory=$true)][string]$OutDir)
 $ErrorActionPreference='Stop'
-$oldSha='583fcce6b989572e03d1e06f0de8b5dd80acd4396f616d3f0fdd27aac72295ca'
+$oldSha=$BaselineSha256.ToLowerInvariant();if($oldSha -notmatch '^[0-9a-f]{64}$'){throw 'invalid pinned baseline SHA'}
+if((Get-FileHash -LiteralPath $BaselineExe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $oldSha){throw 'baseline executable SHA mismatch'}
 $harness=Join-Path $PSScriptRoot '../v09/perf-app.ps1'
 $versions=@{baseline=@{exe=$BaselineExe;sha=$oldSha};candidate=@{exe=$CandidateExe;sha=$CandidateSha256}}
 $OutDir=[IO.Path]::GetFullPath($OutDir);New-Item -ItemType Directory $OutDir|Out-Null

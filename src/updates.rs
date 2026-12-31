@@ -2,8 +2,8 @@
 //! The only network operation is a bodyless HTTPS GET of the fixed GitHub
 //! releases/latest endpoint. No redirects are followed, credentials/cookies
 //! are disabled, no version, preferences, mouse or audio data is submitted.
-//! No downloads, installation or execution. A validated release page opens
-//! only after the user chooses that action in the UI thread.
+//! This checker does not download or install anything. The separate,
+//! user-initiated update UI handles metadata, download and safe installation.
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
@@ -747,64 +747,11 @@ mod win {
         }
     }
 
-    #[link(name="user32")]
-    extern "system" {
-        fn MessageBoxW(owner: H, text: *const u16, title: *const u16, flags: u32) -> i32;
-    }
-    #[link(name="shell32")]
-    extern "system" {
-        fn ShellExecuteW(owner: H, operation: *const u16, target: *const u16, params: *const u16, directory: *const u16, show: i32) -> H;
-    }
-    use windows::{core::PCWSTR, Win32::{Foundation::HWND, UI::Controls::{TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TDF_ALLOW_DIALOG_CANCELLATION}}};
-    pub(super) fn show_notice(owner: usize, english: bool, release: &Release) {
-        let hwnd = owner as H;
-        let (title, heading, content, open, later, fallback);
-        if english {
-            title = wide("CatCursor Rust");
-            heading = wide("CatCursor Rust update available");
-            content = wide(&format!("Installed version: {INSTALLED_VERSION}\nLatest stable version: {}\n\nDownload the standalone Windows EXE or ZIP from the project's official GitHub release page. Nothing is downloaded or installed automatically.", release.tag()));
-            open = wide("Open release page");
-            later = wide("Remind me later");
-            fallback = wide(&format!("Installed version: {INSTALLED_VERSION}\nLatest stable version: {}\n\nYes: open the official GitHub release page.\nNo: remind me later.", release.tag()));
-        } else {
-            title = wide("猫猫光标 Rust");
-            heading = wide("猫猫光标 Rust 有新版本");
-            content = wide(&format!("当前版本：{INSTALLED_VERSION}\n最新正式版：{}\n\n请前往本项目的 GitHub 正式发布页下载独立 EXE 或便携 ZIP。程序不会自动下载或安装。", release.tag()));
-            open = wide("打开发布页");
-            later = wide("稍后提醒");
-            fallback = wide(&format!("当前版本：{INSTALLED_VERSION}\n最新正式版：{}\n\n是：打开本项目的 GitHub 发布页。\n否：稍后提醒。", release.tag()));
-        }
-        let buttons = [
-            TASKDIALOG_BUTTON { nButtonID: 1001, pszButtonText: PCWSTR(open.as_ptr()) },
-            TASKDIALOG_BUTTON { nButtonID: 1002, pszButtonText: PCWSTR(later.as_ptr()) },
-        ];
-        let cfg = TASKDIALOGCONFIG {
-            cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
-            hwndParent: HWND(hwnd), dwFlags: TDF_ALLOW_DIALOG_CANCELLATION,
-            pszWindowTitle: PCWSTR(title.as_ptr()), pszMainInstruction: PCWSTR(heading.as_ptr()),
-            pszContent: PCWSTR(content.as_ptr()), cButtons: 2, pButtons: buttons.as_ptr(),
-            nDefaultButton: 1002, ..Default::default()
-        };
-        let mut button = 0i32;
-        let ok = unsafe { TaskDialogIndirect(&cfg, Some(&mut button), None, None) }.is_ok();
-        let selected = if ok { button == 1001 } else {
-            // Yes/no + information; default No. Never auto-open.
-            unsafe { MessageBoxW(hwnd, fallback.as_ptr(), title.as_ptr(), 0x04 | 0x40 | 0x100) == 6 }
-        };
-        if selected {
-            let url = release.url();
-            if release_from_redirect(302, &url).as_ref() != Some(release) { return; }
-            let url = wide(&url);
-            let op = wide("open");
-            unsafe { ShellExecuteW(hwnd, op.as_ptr(), url.as_ptr(), null(), null(), 1); }
-        }
-    }
 }
+
 #[cfg(windows)]
-pub fn show_notice(owner: usize, english: bool, release: &Release) {
-    if is_newer(INSTALLED_VERSION, release.tag()) {
-        win::show_notice(owner, english, release);
-    }
+pub fn fetch_latest_now(active: &dyn Fn() -> bool) -> Option<Release> {
+    win::fetch_latest(active)
 }
 
 #[cfg(test)]

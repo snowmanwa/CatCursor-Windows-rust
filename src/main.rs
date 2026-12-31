@@ -34,6 +34,9 @@ mod startup_asset_tests {
 }
 mod desktop_policy;
 mod updates;
+mod update_download;
+#[cfg(windows)] mod update_install;
+#[cfg(windows)] mod update_ui;
 mod input;
 mod pump;
 mod gesture;
