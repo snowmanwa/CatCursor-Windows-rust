@@ -1,20 +1,24 @@
-# CatCursor Windows · Rust v0.9.2
+# CatCursor Windows · Rust v0.9.3
 
-[中文](README.md) · [Release](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.9.2)
+[中文](README.md) · [Release](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.9.3)
 
 Native Windows desktop pet in Rust, Win32 and software Direct2D; 15 live-generated animals with no browser runtime or prerecorded animation playback.
 
 ## Downloads
 
-- [Standalone Windows x64 EXE](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.2/CatCursor-Rust-v0.9.2-Windows-x64.exe)
-- [Portable Windows x64 ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.2/CatCursor-Rust-v0.9.2-Windows-x64.zip)
-- [SHA-256 checksums](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.2/SHA256SUMS.txt) · [Build manifest](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.2/build-manifest.json)
+- [Standalone Windows x64 EXE](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.3/CatCursor-Rust-v0.9.3-Windows-x64.exe)
+- [Portable Windows x64 ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.3/CatCursor-Rust-v0.9.3-Windows-x64.zip)
+- [SHA-256 checksums](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.3/SHA256SUMS.txt) · [Build manifest](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.3/build-manifest.json)
+
+## Simplified tray menu
+
+Only Settings, Pause/Resume, fullscreen quiet, local baking, Check for updates, Launch at login and Exit remain. The current version is displayed as disabled text below Check for updates and in the settings footer. Detailed preferences are still available in Settings.
 
 ## In-app updates
 
 - Daily checks and a manual tray command; explicit download confirmation with progress and cancel.
 - Official SHA-256 and x64 PE verification; safe backup, replacement, restart and rollback on failed startup. No persistent service or elevation. Existing preferences and caches are preserved.
-- Manually download v0.9.2 once when upgrading from older versions; subsequent releases can use in-app updating.
+- v0.9.2 can update in-app; older versions require a manual download once.
 
 ## v0.9.1 performance improvements (retained)
 
@@ -35,9 +39,11 @@ Tracks upstream v1.9.0, official CCPACK v1.0 and CCIR with one shared pack. Exis
 
 ## Validation
 
-All eight CI jobs passed: 166 Windows unit tests, actual official release download verification, isolated native executable replacement/startup/rollback, 168 settings scroll checkpoints, 540 command/crop SHA comparisons, and bidirectional v0.9.1 cache reuse. Physical Windows 11 and a real public upgrade to a future release remain separate.
+v0.9.3 native tray, settings scroll and exact render regression passed in [CI](https://github.com/snowmanwa/CatCursor-Windows-rust/actions/runs/52932204376). Physical Windows 11 remains separate.
 
-[Native CI](https://github.com/snowmanwa/CatCursor-Windows-rust/actions/runs/52921891660) · [Release notes](docs/RELEASE-v0.9.2.md) · [Updater design](docs/UPDATER-v0.9.2.md)
+Historical v0.9.2: All eight CI jobs passed: 166 Windows unit tests, actual official release download verification, isolated native executable replacement/startup/rollback, 168 settings scroll checkpoints, 540 command/crop SHA comparisons, and bidirectional v0.9.1 cache reuse. Physical Windows 11 and full public upgrade acceptance remain separate.
+
+[Native CI](https://github.com/snowmanwa/CatCursor-Windows-rust/actions/runs/52921891660) · [v0.9.3 release notes](docs/RELEASE-v0.9.3.md) · [v0.9.2 release notes](docs/RELEASE-v0.9.2.md) · [Updater design](docs/UPDATER-v0.9.2.md)
 
 ## Build
 

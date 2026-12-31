@@ -1,0 +1,78 @@
+name: Publish tested v0.9.3 tray update
+on:
+  push:
+    branches: ['main']
+    paths: ['.github/workflows/release-v093.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    if: github.repository == 'snowmanwa/CatCursor-Windows-rust'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate all native gates and publish exact tested executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SOURCE=a760ba426db214e48f1618744353388bebf8953a
+          RUN=52932204376
+          git merge-base --is-ancestor "$SOURCE" "$GITHUB_SHA"
+          git diff --exit-code "$SOURCE" "$GITHUB_SHA" -- src assets resources Cargo.toml Cargo.lock build.rs examples
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg source "$SOURCE" '.head_sha==$source and .status=="completed" and .conclusion=="success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?per_page=100" | jq -e '.jobs | length==3 and all(.[]; .conclusion=="success")'
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e '.tag_name=="v0.9.2" and .draft==false and .prerelease==false'
+          if gh release view v0.9.3 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo 'Release already exists; refuse duplicate' >&2; exit 1; fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18315679951/zip" > candidate.zip
+          echo '6db859d6f3c06c11a631cc0957e656a57f931cb01873a29948a735ba9d0d8d05  candidate.zip' | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18317230622/zip" > native.zip
+          echo 'd0f007bc37533fa7ed3cca9e1ee268b116bf2e57bdeed29708cfdf99af85645c  native.zip' | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18315099690/zip" > render.zip
+          echo '24c35e6dff4f219c63806d6dca1bbac0f7dbb79d88a909408a7c4784054ed835  render.zip' | sha256sum -c -
+          python3 qa/v093/package-release.py
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+          gh release create v0.9.3 release-assets/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'CatCursor Rust v0.9.3 — 精简托盘菜单 / Simplified Tray' --draft --latest=false --notes-file docs/RELEASE-v0.9.3.md
+          mkdir roundtrip public-downloads
+          gh release download v0.9.3 --repo "$GITHUB_REPOSITORY" --dir roundtrip
+          cmp release-assets/SHA256SUMS.txt roundtrip/SHA256SUMS.txt
+          (cd roundtrip && sha256sum -c SHA256SUMS.txt)
+          gh release edit v0.9.3 --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v0.9.3" > public-release.json
+          jq -e '.tag_name=="v0.9.3" and .prerelease==false and .draft==false and (.assets|length)==6 and any(.assets[]; .name=="CatCursor-Rust-v0.9.3-Windows-x64.exe" and .size==5289984 and .digest=="sha256:a170cf73c79bcca16e46cc845268ddcefd561a1e38c54c1b909ec052d9124dba" and .state=="uploaded" and .browser_download_url=="https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.3/CatCursor-Rust-v0.9.3-Windows-x64.exe")' public-release.json
+          for file in release-assets/*; do
+            name=$(basename "$file")
+            curl --retry 2 -fLsS "https://github.com/$GITHUB_REPOSITORY/releases/download/v0.9.3/$name" -o "public-downloads/$name"
+          done
+          cmp release-assets/SHA256SUMS.txt public-downloads/SHA256SUMS.txt
+          (cd public-downloads && sha256sum -c SHA256SUMS.txt)
+          gh release edit v0.9.3 --repo "$GITHUB_REPOSITORY" --latest
+          for i in {1..12}; do
+            gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+            if jq -e '.tag_name=="v0.9.3" and .draft==false and .prerelease==false' latest.json; then break; fi
+            if [ "$i" -eq 12 ]; then exit 1; fi
+            sleep 3
+          done
+          jq -S '[.assets[]|{id,name,size,digest}]|sort_by(.id)' public-release.json > before-assets.json
+          jq -S '[.assets[]|{id,name,size,digest}]|sort_by(.id)' latest.json > latest-assets.json
+          cmp before-assets.json latest-assets.json
+          curl -fLsS -o /dev/null -w '%{url_effective}\n' "https://github.com/$GITHUB_REPOSITORY/releases/latest" | tee public-latest-url.txt
+          grep -Fx "https://github.com/$GITHUB_REPOSITORY/releases/tag/v0.9.3" public-latest-url.txt
+          jq '{tag_name,prerelease,draft,html_url,assets:[.assets[]|{name,size,digest,browser_download_url}]}' latest.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v093-public-verification
+          path: |
+            release-assets/SHA256SUMS.txt
+            release-assets/build-manifest.json
+            release-assets/v093-qa-summary.json
+            public-release.json
+            latest.json
+            public-latest-url.txt
