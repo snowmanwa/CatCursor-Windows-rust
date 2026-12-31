@@ -322,7 +322,29 @@ try{
 
  # Custom old path/group must be reused without explicit /DIR or /GROUP.
  Check ((Invoke-Setup $oldSetup ('/DIR="'+$customDir+'" /GROUP="'+$customGroup+'" /TASKS=desktopicon /LANG=english') 'v095-custom') -eq 0) 'Official custom-path old Setup failed'
+ $observedOldGroup=(Read-Reg).group
+ Check ($observedOldGroup -in @('CatCursor Rust',$customGroup)) 'Old official custom-path setup returned unexpected program group'
+ Verify-Installed $customDir $oldSha '0.9.5' 'CatCursor Rust' $observedOldGroup
+ $customGroupSeed='old-setup-native-group'
+ if($observedOldGroup -cne $customGroup){
+  # v0.9.5 hides the program-group page; its real Setup may ignore /GROUP.
+  # Seed a historically valid prior custom-group record only in this isolated
+  # test profile by moving the real old installer-owned link byte-for-byte.
+  $oldMenu=Menu-Link $observedOldGroup 'CatCursor Rust';$customLegacyMenu=Menu-Link $customGroup 'CatCursor Rust'
+  Check ((Owned-Link $oldMenu $customApp) -and -not(Test-Path -LiteralPath (Join-Path $programs $customGroup))) 'Custom-group fixture source not exclusively old installer owned'
+  $oldMenuDigest=Hash $oldMenu;New-Item -ItemType Directory (Join-Path $programs $customGroup)|Out-Null
+  Move-Item -LiteralPath $oldMenu -Destination $customLegacyMenu
+  Check ((Hash $customLegacyMenu) -eq $oldMenuDigest -and (Owned-Link $customLegacyMenu $customApp)) 'Custom prior link move changed old installer-owned bytes or target'
+  $rk=$base.OpenSubKey("$regRoot\$appKey",$true)
+  try{
+   Check ($null -ne $rk -and (SamePath ([string]$rk.GetValue('InstallLocation')) $customDir) -and [string]$rk.GetValue('Inno Setup: Icon Group') -ceq $observedOldGroup) 'Old registration changed before isolated custom group seed'
+   $rk.SetValue('Inno Setup: Icon Group',$customGroup,[Microsoft.Win32.RegistryValueKind]::String)
+  }finally{if($rk){$rk.Dispose()}}
+  $customGroupSeed='synthetic metadata+exact owned shortcut from real installed v095'
+ }
  Verify-Installed $customDir $oldSha '0.9.5' 'CatCursor Rust' $customGroup
+ Check (Owned-Link (Menu-Link $customGroup 'CatCursor Rust') $customApp) 'Old custom-group fixture not a real owned link'
+ [ordered]@{observed_old_group=$observedOldGroup;prior_group_fixture=$customGroupSeed;prior_group=$customGroup;old_owned_link_sha256=(Hash (Menu-Link $customGroup 'CatCursor Rust'))}|ConvertTo-Json|Set-Content -Encoding utf8 (Join-Path $reportDir 'custom-group-fixture.json')
  Startup-Fixture $foreign
  # Foreign NEW brand display link collision: preserve foreign bytes AND keep
  # the valid old owned link instead of deleting the last working desktop link.
@@ -338,7 +360,7 @@ try{
  Check ((Hash $newDesktop) -eq $script:foreignBrandHash) 'Foreign branded desktop link lost on uninstall'
  Check ((-not(Test-Path -LiteralPath (Menu-Link $customGroup 'ChasePaw'))) -and (-not(Test-Path -LiteralPath $legacyDesktop))) 'Owned custom upgrade links retained after uninstall'
 
- $summary=[ordered]@{source_commit=$SourceCommit;architecture=$Arch;official_old_release='v0.9.5';old_release_manifest_sha256=(Hash $oldManifest);old_release_checksums_sha256=(Hash $oldSums);old_setup_sha256=$oldSetupSha;old_exe_sha256=$oldSha;candidate_setup_sha256=$setupSha;candidate_exe_sha256=$sourceSha;wrong_arch_setup_sha256=$wrongSha;third_party_sha256=$licenseSha;actual_old_cache=$cache;old_normal_auto_bake_verified=(-not $useSourceCache);old_source_cache_probe_verified=$useSourceCache;new_warm_cache_read_verified=($null -ne $warmCache);new_warm_cache=$warmCache;new_cache_probe_sha256=if($useSourceCache){Hash $NewCacheProbe}else{$null};new_cache_source_commit=$NewCacheSourceCommit;preserved_data_files=$script:files.Count;default_in_place_upgrade=$true;custom_path_and_group_preserved=$true;same_appid_one_registration=$true;exact_payload_native_smoke=$true;owned_startup_unchanged_then_removed=$true;foreign_startup_preserved=$true;old_owned_shortcuts_migrated_without_duplicates=$true;foreign_new_display_link_preserved=$true;wrong_arch_rejected=$true;downgrade_rejected=$true;different_install_path_rejected=$true;mutex_failed_preflight_preserved_old_install=$true;uninstall_preserved_prefs_and_actual_cache=$true;transactional_mid_install_failure_tested=$false}
+ $summary=[ordered]@{source_commit=$SourceCommit;architecture=$Arch;official_old_release='v0.9.5';old_release_manifest_sha256=(Hash $oldManifest);old_release_checksums_sha256=(Hash $oldSums);old_setup_sha256=$oldSetupSha;old_exe_sha256=$oldSha;candidate_setup_sha256=$setupSha;candidate_exe_sha256=$sourceSha;wrong_arch_setup_sha256=$wrongSha;third_party_sha256=$licenseSha;actual_old_cache=$cache;old_normal_auto_bake_verified=(-not $useSourceCache);old_source_cache_probe_verified=$useSourceCache;new_warm_cache_read_verified=($null -ne $warmCache);new_warm_cache=$warmCache;new_cache_probe_sha256=if($useSourceCache){Hash $NewCacheProbe}else{$null};new_cache_source_commit=$NewCacheSourceCommit;preserved_data_files=$script:files.Count;default_in_place_upgrade=$true;custom_path_and_group_preserved=$true;custom_group_seed=$customGroupSeed;observed_old_group=$observedOldGroup;same_appid_one_registration=$true;exact_payload_native_smoke=$true;owned_startup_unchanged_then_removed=$true;foreign_startup_preserved=$true;old_owned_shortcuts_migrated_without_duplicates=$true;foreign_new_display_link_preserved=$true;wrong_arch_rejected=$true;downgrade_rejected=$true;different_install_path_rejected=$true;mutex_failed_preflight_preserved_old_install=$true;uninstall_preserved_prefs_and_actual_cache=$true;transactional_mid_install_failure_tested=$false}
  $summary|ConvertTo-Json -Depth 8|Set-Content -Encoding utf8 (Join-Path $reportDir 'upgrade-proof.json')
  Write-Output ('UPGRADE_QA_PASS arch='+$Arch+' old='+$oldSha+' new='+$sourceSha+' real-cache='+$cache.sha256+' preflight=no-change downgrade=blocked wrong-arch=blocked registration=one')
 }finally{
