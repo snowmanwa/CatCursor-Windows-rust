@@ -1,5 +1,37 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod config;
+mod m2;
+
+// The production host has one immutable embedded asset. Validate its
+// registry against the persisted 0.8.x coat identities before any windows,
+// cursor changes, background jobs, or preference migration can start.
+#[cfg(any(windows,test))]
+fn initialize_asset_runtime() -> Result<std::sync::Arc<m2::pack::Pack>, String> {
+    let pack = m2::embedded::embedded_pack()
+        .map_err(|error| format!("Embedded CatPack: {error}"))?;
+    if pack.skins.len() != config::COAT_COUNT
+        || !pack.skins.iter().zip(config::COAT_KEYS)
+            .all(|(skin, key)| skin.key == key)
+    {
+        return Err("Embedded CatPack does not match the installed coat registry".into());
+    }
+    clip_index::initialize_runtime(&pack)
+        .map_err(|error| format!("Embedded CatPack clip index: {error}"))?;
+    Ok(pack)
+}
+
+#[cfg(test)]
+mod startup_asset_tests {
+    #[test]
+    fn startup_validates_embedded_registry_and_runtime_index() {
+        let pack = super::initialize_asset_runtime().expect("production asset must validate");
+        assert_eq!(pack.skins.len(), super::config::COAT_COUNT);
+        assert_eq!(pack.sha256, super::m2::embedded::EMBEDDED_PACK_SHA256);
+        for (skin, key) in pack.skins.iter().zip(super::config::COAT_KEYS) {
+            assert_eq!(skin.key, key);
+        }
+    }
+}
 mod desktop_policy;
 mod updates;
 mod input;

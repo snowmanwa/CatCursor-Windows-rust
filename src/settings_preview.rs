@@ -1,7 +1,7 @@
-//! Real native 600×600 rig command output for the three new UI card previews.
-//! Historical twelve verified 160px BGRA thumbnails remain unchanged.
-//! No live-pet cache/session retained: the local D2D canvas/rig is dropped
-//! before opening finishes, and only the UI-owned 160px premultiplied DIBs live.
+//! All fifteen settings card previews use the same official CatPack
+//! command path as live drawing and local baking. No static legacy thumbnails.
+//! The local pack/rig/D2D canvas drop after generation; only UI-owned
+//! 160px premultiplied DIBs survive.
 use crate::{d2d::D2dRenderer,rig_render::LiveRig};
 use std::{io,f64::consts::PI};
 const N:usize=600;const THUMB:usize=160;const FIT:usize=145;
@@ -41,7 +41,7 @@ fn thumbnail(p:&[u8])->Result<Vec<u8>,String>{
  }}
  Ok(out)
 }
-pub fn new_thumbnails()->io::Result<[Vec<u8>;3]>{
+pub fn new_thumbnails()->io::Result<[Vec<u8>;15]>{
  // Native owner thread is already COM-initialized in production; balance a
  // successful extra entry, including S_FALSE, in test/example contexts.
  use windows::Win32::System::Com::{CoInitializeEx,CoUninitialize,COINIT_APARTMENTTHREADED};
@@ -51,10 +51,11 @@ pub fn new_thumbnails()->io::Result<[Vec<u8>;3]>{
  let _com=ComGuard(hr.is_ok());
  let result=(||->Result<_,String>{
   let mut canvas=D2dRenderer::new(N as i32,N as i32)?;
-  let mut images:[Vec<u8>;3]=Default::default();
+  let mut images:[Vec<u8>;15]=Default::default();
+  let mut rig=LiveRig::new();
   for (i,image)in images.iter_mut().enumerate(){
-   let coat=i+12;let id=SIT_FRAME|((coat as u32)<<12);
-   let commands=LiveRig::new().command_buffer(id,1.)?;
+   let coat=i;let id=SIT_FRAME|((coat as u32)<<12);
+   let commands=rig.command_buffer(id,1.)?;
    canvas.render(&commands)?;*image=thumbnail(canvas.pixels())?;
   }
   Ok(images)
@@ -68,5 +69,15 @@ pub fn new_thumbnails()->io::Result<[Vec<u8>;3]>{
   assert!(thumb.chunks_exact(4).all(|p|p[0]<=p[3]&&p[1]<=p[3]&&p[2]<=p[3]));
   assert_eq!(&thumb[(80*THUMB+80)*4..(80*THUMB+80)*4+4],&[0,128,0,128]);
   assert!(thumbnail(&vec![0;N*N*4]).is_err());
+ }
+
+ #[test]fn all_pack_backed_previews_native(){
+  let previews=new_thumbnails().unwrap();
+  assert_eq!(previews.len(),15);
+  for (i,p) in previews.iter().enumerate(){
+   assert_eq!(p.len(),THUMB*THUMB*4,"coat {i}");
+   assert!(p.chunks_exact(4).all(|px|px[0]<=px[3]&&px[1]<=px[3]&&px[2]<=px[3]),"coat {i}");
+   assert!(p.chunks_exact(4).any(|px|px[3]!=0),"empty native preview {i}");
+  }
  }
 }

@@ -14,6 +14,7 @@
 #[path="../src/retriever_exact.rs"]mod retriever_exact;
 #[path="../src/small_exact.rs"]mod small_exact;
 #[path="../src/clip_index.rs"]mod clip_index;
+#[path="../src/m2/mod.rs"] mod m2;
 #[path="../src/yarn_draw.rs"]mod yarn_draw;
 #[path="../src/rig_render.rs"]mod rig_render;
 #[path="../src/render.rs"]mod render;
@@ -135,4 +136,4 @@ pub fn main()->Q<()>{
  if a.len()==5&&a[1]=="--warm"{warm(Path::new(&a[2]),scale,coat)}else if a.len()==3||a.len()==4{cold(Path::new(&a[1]),scale,coat)}else{Err("bad arguments".into())}
 }
 }
-#[cfg(windows)]fn main(){if let Err(e)=qa::main(){eprintln!("BAKED LIFECYCLE QA FAIL: {e}");std::process::exit(1);}}
+#[cfg(windows)]fn main(){{let asset=m2::embedded::embedded_pack().expect("embedded CatPack");clip_index::initialize_runtime(&asset).expect("pack runtime index");}if let Err(e)=qa::main(){eprintln!("BAKED LIFECYCLE QA FAIL: {e}");std::process::exit(1);}}

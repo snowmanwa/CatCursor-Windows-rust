@@ -16,6 +16,7 @@
 #[path="../src/retriever_exact.rs"]mod retriever_exact;
 #[path="../src/small_exact.rs"]mod small_exact;
 #[path="../src/clip_index.rs"]mod clip_index;
+#[path="../src/m2/mod.rs"] mod m2;
 #[path="../src/yarn_draw.rs"]mod yarn_draw;
 #[path="../src/rig_render.rs"]mod rig_render;
 #[path="../src/render.rs"]mod render;
@@ -30,7 +31,7 @@ fn main(){eprintln!("Windows Direct2D is required. No cache QA run was performed
 use super::{cache::{FrameCache,BakeStatus},render::{Frame,RenderSession,frame_ids}};
 use std::{collections::BTreeMap,ffi::c_void,fs::{self,File,OpenOptions},io::{Read,Write,Seek,BufReader,BufWriter},path::{Path,PathBuf},thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 type Q<T>=Result<T,String>;
-const MAGIC:&[u8;8]=b"CCRP0008";
+const MAGIC:&[u8;8]=b"CCRP0009";
 const BUDGET:usize=16*1024*1024;
 const TIMEOUT:Duration=Duration::from_secs(20*60);
 fn expected_count(coat:u8)->usize{match coat{0|1=>5192,12=>5554,13=>5531,14=>5520,2..=11=>1698,_=>0}}
@@ -74,8 +75,10 @@ struct Pack{r:BufReader<File>,size:u64}
 impl Pack{
  fn open(p:&Path,coat:u8,scale:f64)->Q<Self>{
   let f=io(File::open(p))?;let size=io(f.metadata())?.len();let mut r=BufReader::new(f);let mut m=[0;8];io(r.read_exact(&mut m))?;
-  check(&m==MAGIC,"not a v8 pack")?;check(read_u32(&mut r)?==coat as u32,"pack coat mismatch")?;
+  check(&m==MAGIC,"not a v9 pack")?;check(read_u32(&mut r)?==coat as u32,"pack coat mismatch")?;
   check(read_u64(&mut r)?==scale.to_bits(),"pack scale bits mismatch")?;check(read_u32(&mut r)?==expected_count(coat) as u32,"pack frame count")?;
+  let mut asset_sha=[0u8;64];io(r.read_exact(&mut asset_sha))?;
+  check(asset_sha.as_slice()==crate::m2::embedded::EMBEDDED_PACK_SHA256.as_bytes(),"pack asset SHA mismatch")?;
   Ok(Self{r,size})
  }
  fn frame(&mut self,expected:u32)->Q<Frame>{
@@ -119,7 +122,7 @@ fn isolate(run:&Path,label:&str)->Q<PathBuf>{
  let home=run.join(label);io(fs::create_dir(&home))?;
  check(home.starts_with(run),"isolated path outside QA directory")?;
  std::env::set_var("LOCALAPPDATA",&home);
- Ok(home.join("CatCursorPure").join("frame-cache-v8"))
+ Ok(home.join("CatCursorPure").join(crate::cache::cache_namespace()))
 }
 fn path(root:&Path,coat:u8,scale:f64)->PathBuf{root.join(format!("cat-{coat}-{:016x}.ccrp",scale.to_bits()))}
 fn staging(root:&Path)->Q<usize>{
@@ -128,18 +131,25 @@ fn staging(root:&Path)->Q<usize>{
 }
 fn budget(c:&FrameCache)->Q<()> {let(b,n)=c.diagnostic_cache();check(b<=BUDGET&&n<=512,format!("baked LRU budget exceeded {b} {n}"))}
 fn status(c:&mut FrameCache,coat:u8,scale:f64)->Q<BakeStatus>{let s=c.poll();check(s.coat==coat as i32&&s.scale.to_bits()==scale.to_bits()&&s.total==expected_count(coat)as i32,format!("wrong target {s:?}"))?;check(s.done>=0&&s.done<=s.total,"invalid progress bounds")?;Ok(s)}
-fn old_fixture(root:&Path,coat:u8,scale:f64)->Q<(PathBuf,String,SystemTime)>{
- // Deliberate old-format complete synthetic sentinel, NOT previous renderer evidence.
- // Production v8 must ignore/preserve v7 even for same target and plausible PNG data.
- let d=root.parent().unwrap().join("frame-cache-v7");io(fs::create_dir_all(&d))?;
- let p=path(&d,coat,scale);let mut f=BufWriter::new(io(OpenOptions::new().write(true).create_new(true).open(&p))?);
- let m=tiny_skia::Pixmap::from_vec(vec![255,0,255,255],tiny_skia::IntSize::from_wh(1,1).unwrap()).ok_or("fixture")?.encode_png().map_err(|e|e.to_string())?;
- io(f.write_all(b"CCRP0007"))?;put_u32(&mut f,coat as u32)?;io(f.write_all(&scale.to_bits().to_le_bytes()))?;put_u32(&mut f,expected_count(coat)as u32)?;
- for id in frame_ids(coat){for x in [id,0,0,1,1,m.len()as u32]{put_u32(&mut f,x)?;}io(f.write_all(&m))?;}io(f.flush())?;drop(f);
- let stamp=io(io(fs::metadata(&p))?.modified())?;let hash=file_sha(&p)?;Ok((p,hash,stamp))
+fn old_fixture(root:&Path,coat:u8,scale:f64)->Q<Vec<(PathBuf,String,SystemTime)>>{
+ // Synthetic complete old-format sentinels, NOT previous-renderer evidence.
+ // Production v9 must ignore/preserve both v7 and v8 regardless of key.
+ let mut rows=Vec::new();
+ for (version,magic) in [(7,b"CCRP0007"),(8,b"CCRP0008")]{
+  let d=root.parent().unwrap().join(format!("frame-cache-v{version}"));io(fs::create_dir_all(&d))?;
+  let p=path(&d,coat,scale);let mut f=BufWriter::new(io(OpenOptions::new().write(true).create_new(true).open(&p))?);
+  let m=tiny_skia::Pixmap::from_vec(vec![255,0,255,255],tiny_skia::IntSize::from_wh(1,1).unwrap()).ok_or("fixture")?.encode_png().map_err(|e|e.to_string())?;
+  io(f.write_all(magic))?;put_u32(&mut f,coat as u32)?;io(f.write_all(&scale.to_bits().to_le_bytes()))?;put_u32(&mut f,expected_count(coat)as u32)?;
+  for id in frame_ids(coat){for x in [id,0,0,1,1,m.len()as u32]{put_u32(&mut f,x)?;}io(f.write_all(&m))?;}io(f.flush())?;drop(f);
+  let stamp=io(io(fs::metadata(&p))?.modified())?;let hash=file_sha(&p)?;rows.push((p,hash,stamp));
+ }
+ Ok(rows)
 }
-fn old_unchanged(f:&(PathBuf,String,SystemTime))->Q<()>{
- check(file_sha(&f.0)?==f.1&&io(io(fs::metadata(&f.0))?.modified())?==f.2,"v7 sentinel was changed or pruned")
+fn old_unchanged(rows:&[(PathBuf,String,SystemTime)])->Q<()>{
+ for f in rows{
+  check(file_sha(&f.0)?==f.1&&io(io(fs::metadata(&f.0))?.modified())?==f.2,format!("old sentinel was changed or pruned: {}",f.0.display()))?;
+ }
+ Ok(())
 }
 #[derive(Clone,Debug,PartialEq,Eq)] struct Finger{w:u32,h:u32,x:i32,y:i32,hash:String}
 fn finger(f:&Frame)->Finger{Finger{w:f.width,h:f.height,x:f.x,y:f.y,hash:sha(&f.pixels)}}
@@ -181,7 +191,7 @@ fn run_matrix(parent:&Path,coat:u8,scale:f64)->Q<()> {
    thread::sleep(Duration::from_millis(20));
   };
   let wall=start.elapsed().as_secs_f64();io(timeline.flush())?;check(max_live==workers,format!("not all {workers} actual worker threads observed (max={max_live})"))?;
-  check(c.diagnostic_resources()==(false,true,true),"native session/worker handoff after cold readiness")?;
+  check(c.diagnostic_resources()==(false,true,true),"native session/worker handoff after cold readiness")?;check(!crate::m2::embedded::embedded_pack_is_loaded(),"decoded asset retained after cold readiness")?;
   check(staging(&dir)?==0&&p.exists()&&ready.done==expected_count(coat)as i32,"incomplete publication or orphan staging")?;
   let hp=file_sha(&p)?;let bytes=io(fs::metadata(&p))?.len();if workers==1{pack_sha=hp.clone()}else{check(pack_sha==hp,format!("canonical pack order/PNG bytes differ at workers={workers}"))?;}
   let stamp=io(io(fs::metadata(&p))?.modified())?;let mut pack=Pack::open(&p,coat,scale)?;
@@ -204,7 +214,7 @@ fn run_matrix(parent:&Path,coat:u8,scale:f64)->Q<()> {
   drop(c);check(staging(&dir)?==0,"staging left after drop")?;
   let mut hot=FrameCache::new();let t=Instant::now();hot.set_baked(true);hot.set_target(coat,scale);
   let h=hot.poll();let hot_ms=t.elapsed().as_secs_f64()*1000.;
-  check(h.state==2&&h.done==h.total&&hot.diagnostic_resources()==(false,false,true)&&hot.diagnostic_bake_pool().1==0,"fresh exact pack did not use immediate warm path")?;
+  check(h.state==2&&h.done==h.total&&hot.diagnostic_resources()==(false,false,true)&&hot.diagnostic_bake_pool().1==0,"fresh exact pack did not use immediate warm path")?;check(!crate::m2::embedded::embedded_pack_is_loaded(),"warm startup retained decoded asset")?;
   let(steady,steady_peak)=warm_sample(&mut hot,coat,scale,&expected)?;let settled=sample()?;
   drop(hot);check(file_sha(&p)?==hp&&io(io(fs::metadata(&p))?.modified())?==stamp,"warm reads altered pack")?;old_unchanged(&old)?;
   let logical=thread::available_parallelism().map(|n|n.get()).unwrap_or(0);
@@ -238,7 +248,7 @@ fn wait_clean(c:&mut FrameCache,dir:&Path)->Q<()>{
  let t=Instant::now();loop{if c.diagnostic_bake_pool().1==0&&staging(dir)?==0{return Ok(())}check(t.elapsed()<Duration::from_secs(60),"workers or staging persisted when cancelled")?;thread::sleep(Duration::from_millis(20));}
 }
 fn wait_ready(c:&mut FrameCache,coat:u8,scale:f64)->Q<()>{
- let t=Instant::now();loop{let s=status(c,coat,scale)?;if s.state==2{check(s.done==s.total&&c.diagnostic_bake_pool().1==0,"premature ready")?;return Ok(())}check(s.state==1&&t.elapsed()<TIMEOUT,format!("wait ready failure {s:?}"))?;thread::sleep(Duration::from_millis(20));}
+ let t=Instant::now();loop{let s=status(c,coat,scale)?;if s.state==2{check(s.done==s.total&&c.diagnostic_bake_pool().1==0,"premature ready")?;check(!crate::m2::embedded::embedded_pack_is_loaded(),"decoded pack retained after workers joined")?;return Ok(())}check(s.state==1&&t.elapsed()<TIMEOUT,format!("wait ready failure {s:?}"))?;thread::sleep(Duration::from_millis(20));}
 }
 fn lifecycle(parent:&Path)->Q<()>{
  let root=new_run(parent)?;let dir=isolate(&root,"lifecycle")?;let mut c=FrameCache::new(); // production default, no forcing.
@@ -272,7 +282,7 @@ fn lifecycle(parent:&Path)->Q<()>{
  c.cancel();io(fs::remove_file(&blocked))?;c.set_target(6,0.275);wait_ready(&mut c,6,0.275)?;
  check(path(&blocked,6,0.275).exists()&&staging(&blocked)?==0,"failed bake could not recover")?;drop(c);
  io(fs::write(root.join("lifecycle.json"),format!("{{\"cancelled_targets\":11,\"cancelled_final_files\":0,\"orphan_staging\":0,\"write_failure_reported\":true,\"recovered\":true,\"same_size_warm_ms\":{reuse_ms:.4},\"post_ready_handles\":{}}}\n",resources.handles)))?;
- println!("PASS default worker count, 10 in-flight target switches + disabled-bake cancellation, disk error and recovery, old v7 untouched, 55->78->55 reused in {reuse_ms:.3} ms");Ok(())
+ println!("PASS default worker count, 10 in-flight target switches + disabled-bake cancellation, disk error and recovery, old v7/v8 untouched, 55->78->55 reused in {reuse_ms:.3} ms");Ok(())
 }
 pub fn main()->Q<()>{
  let a:Vec<String>=std::env::args().collect();
@@ -283,4 +293,4 @@ pub fn main()->Q<()>{
  run_matrix(Path::new(&a[1]),coat,scale)
 }
 }
-#[cfg(windows)]fn main(){if let Err(e)=qa::main(){eprintln!("PARALLEL BAKE QA FAIL: {e}");std::process::exit(1);}}
+#[cfg(windows)]fn main(){{let asset=m2::embedded::embedded_pack().expect("embedded CatPack");clip_index::initialize_runtime(&asset).expect("pack runtime index");}if let Err(e)=qa::main(){eprintln!("PARALLEL BAKE QA FAIL: {e}");std::process::exit(1);}}

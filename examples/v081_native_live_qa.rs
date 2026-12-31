@@ -17,6 +17,7 @@
 #[cfg(windows)] #[path="../src/retriever_exact.rs"] mod retriever_exact;
 #[cfg(windows)] #[path="../src/small_exact.rs"] mod small_exact;
 #[cfg(windows)] #[path="../src/clip_index.rs"] mod clip_index;
+#[cfg(windows)] #[path="../src/m2/mod.rs"] mod m2;
 #[cfg(windows)] #[path="../src/yarn_draw.rs"] mod yarn_draw;
 #[cfg(windows)] #[path="../src/rig_render.rs"] mod rig_render;
 #[cfg(windows)] #[path="../src/render.rs"] mod render;
@@ -128,7 +129,7 @@ fn apply_preferences(d:&mut SettingsWindow,s:&mut Settings,startup:&mut bool,exp
 }
 fn wait_ready(c:&mut crate::cache::FrameCache,coat:u8,scale:f64)->crate::cache::BakeStatus{
  let t=std::time::Instant::now();loop{let s=c.poll();assert_eq!((s.coat,s.scale.to_bits()),(coat as i32,scale.to_bits()),"stale target {s:?}");assert!(s.done>=0&&s.done<=s.total,"invalid progress {s:?}");
- if s.state==2{assert_eq!(s.done,s.total);assert!(!c.diagnostic_resources().0,"native session survived exact cache readiness");assert_eq!(c.diagnostic_bake_pool().1,0,"worker survived ready");println!("cache ready coat={coat} scale={scale} seconds={:.3} count={} pool={:?}",t.elapsed().as_secs_f64(),s.total,c.diagnostic_bake_pool());return s}
+ if s.state==2{assert_eq!(s.done,s.total);assert!(!c.diagnostic_resources().0,"native session survived exact cache readiness");assert_eq!(c.diagnostic_bake_pool().1,0,"worker survived ready");assert!(!crate::m2::embedded::embedded_pack_is_loaded(),"decoded pack retained in ready cache");println!("cache ready coat={coat} scale={scale} seconds={:.3} count={} pool={:?}",t.elapsed().as_secs_f64(),s.total,c.diagnostic_bake_pool());return s}
  assert_eq!(s.state,1,"failed bake: {s:?}");assert!(t.elapsed()<std::time::Duration::from_secs(240),"bake timeout");pump();std::thread::sleep(std::time::Duration::from_millis(20));}
 }
 fn frame_same(a:&crate::render::Frame,b:&crate::render::Frame){assert_eq!((a.width,a.height,a.x,a.y),(b.width,b.height,b.x,b.y));assert!(a.pixels==b.pixels,"BGRA differs between actual warm cache and realtime");}
@@ -139,7 +140,7 @@ fn cache_case(){
  let home=std::env::temp_dir().join(format!("catcursor-v081-native-{}-{stamp}",std::process::id()));
  fs::create_dir(&home).unwrap();
  std::env::set_var("LOCALAPPDATA",&home);
- let dir=home.join("CatCursorPure").join("frame-cache-v8");
+ let dir=home.join("CatCursorPure").join(crate::cache::cache_namespace());
  let key=|coat:u8,scale:f64|dir.join(format!("cat-{coat}-{:016x}.ccrp",scale.to_bits()));
  let fingerprint=|p:&Path|{let m=fs::metadata(p).unwrap();(m.modified().unwrap(),m.len())};
  let coat=6u8;let a=0.275f64;let b=0.39f64;
@@ -262,4 +263,4 @@ pub fn run(){
  cache_case();
 }
 }
-#[cfg(windows)]fn main(){win::run();}
+#[cfg(windows)]fn main(){{let asset=m2::embedded::embedded_pack().expect("embedded CatPack");clip_index::initialize_runtime(&asset).expect("pack runtime index");}win::run();}

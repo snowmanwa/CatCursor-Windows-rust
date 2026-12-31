@@ -12,6 +12,7 @@
 #[path="../src/retriever_exact.rs"]mod retriever_exact;
 #[path="../src/small_exact.rs"]mod small_exact;
 #[path="../src/clip_index.rs"]mod clip_index;
+#[path="../src/m2/mod.rs"] mod m2;
 #[path="../src/yarn_draw.rs"]mod yarn_draw;
 #[path="../src/rig_render.rs"]mod rig_render;
 #[path="../src/render.rs"]mod render;

@@ -1,0 +1,316 @@
+name: v0.9 production and official conformance (candidate only)
+
+on:
+  push:
+    branches: ['dev/v0.9-ccpack']
+    paths: ['qa/v09/READY.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-eval:
+    if: github.ref == 'refs/heads/dev/v0.9-ccpack'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Candidate readiness
+        shell: bash
+        run: test -f qa/v09/READY.md
+      - uses: actions/checkout@v4
+        with:
+          repository: libook/CatCursor-Windows
+          ref: refs/tags/spec-v1.0
+          path: m2-reference
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Schema validation tooling
+        run: python -m pip install jsonschema==4.26.0
+      - name: Pinned upstream and Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p m2-evidence
+          test "$(git -C m2-reference rev-parse HEAD)" = 583fa37d7279e24d60183fed1085a0430729fefe
+          test "$(git -C m2-reference rev-parse 'spec-v1.0^{commit}')" = 583fa37d7279e24d60183fed1085a0430729fefe
+          git rev-parse HEAD | tee m2-evidence/rust-commit.txt
+          rustc -vV | tee m2-evidence/rustc.txt
+          cargo -V | tee m2-evidence/cargo.txt
+      - name: Build independent Rust adapter (Linux release)
+        id: linux_build
+        run: cargo build --locked --release --bin ccpack-adapter --example m2_pack_probe
+      - name: Independent adapter unit tests
+        run: cargo test --locked --release --bin ccpack-adapter
+      - name: Run official-pack data-driven native commands test
+        if: always() && steps.linux_build.outcome == 'success'
+        shell: bash
+        run: |
+          export M2_ASSET_PACK="$PWD/m2-reference/spec/generated/animals.ccpack"
+          cargo test --locked --release --bin ccpack-adapter official_pack_native_commands_are_data_driven -- --ignored
+      - name: Read official packs + mutated negatives (independent pool oracle)
+        if: always() && steps.linux_build.outcome == 'success'
+        run: python qa/m2/pack_probe.py --upstream m2-reference --probe target/release/examples/m2_pack_probe --out m2-evidence/pack-proof.json
+      - name: Official L0/L1, direct negative cases, Linux render unsupported
+        if: always() && steps.linux_build.outcome == 'success'
+        run: python qa/m2/run-official.py --upstream m2-reference --adapter target/release/ccpack-adapter --out m2-evidence/conformance
+      - name: Independent protocol smoke
+        if: always() && steps.linux_build.outcome == 'success'
+        run: python qa/m2/check_protocol.py --adapter target/release/ccpack-adapter --upstream m2-reference --out m2-evidence/protocol-smoke.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v09-official-linux-eval
+          path: m2-evidence/
+          retention-days: 14
+
+  windows-conformance:
+    if: github.ref == 'refs/heads/dev/v0.9-ccpack'
+    runs-on: windows-2025
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Candidate readiness
+        shell: bash
+        run: test -f qa/v09/READY.md
+      - uses: actions/checkout@v4
+        with:
+          repository: libook/CatCursor-Windows
+          ref: refs/tags/spec-v1.0
+          path: m2-reference
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Schema validation tooling
+        run: python -m pip install jsonschema==4.26.0
+      - name: Pin check, MSVC and both independent release adapters
+        id: setup
+        shell: pwsh
+        env:
+          RUSTFLAGS: '-C target-feature=+crt-static'
+        run: |
+          $ErrorActionPreference='Stop'
+          $pin='583fa37d7279e24d60183fed1085a0430729fefe'
+          New-Item -Force -ItemType Directory m2-evidence | Out-Null
+          if ((git -C m2-reference rev-parse HEAD).Trim() -ne $pin) { throw 'wrong upstream commit' }
+          if ((git -C m2-reference rev-parse 'spec-v1.0^{commit}').Trim() -ne $pin) { throw 'wrong upstream tag' }
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs=(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+          if (!$vs) { throw 'MSVC not found' }
+          $vcvars=Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          $batch=Join-Path $env:RUNNER_TEMP 'catcursor-m2-msvc.cmd'
+          @('@echo off', ('call "'+$vcvars+'" >nul'), 'if errorlevel 1 exit /b 1', 'set') | Set-Content -Encoding ascii $batch
+          $lines=& cmd.exe /d /c $batch
+          if($LASTEXITCODE -ne 0){throw 'MSVC environment initialization failure'}
+          foreach($line in $lines){if($line -match '^([^=]+)=(.*)$'){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')}}
+          git rev-parse HEAD | Tee-Object m2-evidence/rust-commit.txt
+          rustc -vV | Tee-Object m2-evidence/rustc.txt
+          cargo -V | Tee-Object m2-evidence/cargo.txt
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,OSArchitecture | ConvertTo-Json | Set-Content m2-evidence/windows.json
+          Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors | ConvertTo-Json | Set-Content m2-evidence/cpu.json
+          cargo build --locked --release --target x86_64-pc-windows-msvc --bin ccpack-adapter --example m2_pack_probe
+          if($LASTEXITCODE -ne 0){throw 'Rust adapter build failure'}
+          cargo test --locked --release --target x86_64-pc-windows-msvc --bin ccpack-adapter
+          if($LASTEXITCODE -ne 0){throw 'Rust adapter unit tests failure'}
+          $env:M2_ASSET_PACK="$PWD/m2-reference/spec/generated/animals.ccpack"
+          cargo test --locked --release --target x86_64-pc-windows-msvc --bin ccpack-adapter official_pack_native_commands_are_data_driven -- --ignored
+          if($LASTEXITCODE -ne 0){throw 'official-pack data-driven command test failure'}
+          Push-Location m2-reference
+          try {
+            cmd /d /c tests\rig\build_ccpack.cmd
+            if($LASTEXITCODE -ne 0){throw 'upstream C++ reference adapter build failure'}
+          } finally { Pop-Location }
+          if(!(Test-Path 'target/x86_64-pc-windows-msvc/release/ccpack-adapter.exe')){throw 'Rust adapter not built'}
+          if(!(Test-Path 'm2-reference/tests/rig/build/ccpack_adapter.exe')){throw 'upstream C++ reference adapter not built'}
+      - name: Read official packs + mutated negatives (independent pool oracle)
+        if: always() && steps.setup.outcome == 'success'
+        run: python qa/m2/pack_probe.py --upstream m2-reference --probe target/x86_64-pc-windows-msvc/release/examples/m2_pack_probe.exe --out m2-evidence/pack-proof.json
+      - name: Research adapter numeric size budget (not production release)
+        if: always() && steps.setup.outcome == 'success'
+        run: python qa/m2/measure-adapter.py --upstream m2-reference --adapter target/x86_64-pc-windows-msvc/release/ccpack-adapter.exe --out m2-evidence/size
+      - name: Official L0/L1, 1641 L2 pixels, batch4 645 and 7 fallback checks
+        id: conformance
+        if: always() && steps.setup.outcome == 'success'
+        shell: pwsh
+        run: |
+          python qa/m2/run-official.py --upstream m2-reference --adapter target/x86_64-pc-windows-msvc/release/ccpack-adapter.exe --out m2-evidence/conformance
+          exit $LASTEXITCODE
+      - name: Independent protocol smoke
+        if: always() && steps.setup.outcome == 'success'
+        run: python qa/m2/check_protocol.py --adapter target/x86_64-pc-windows-msvc/release/ccpack-adapter.exe --upstream m2-reference --out m2-evidence/protocol-smoke.json
+      - name: Unmodified official historical benchmark gate (3 rounds)
+        if: always() && steps.setup.outcome == 'success'
+        shell: pwsh
+        run: |
+          node m2-reference/spec/tools/bench-gate.cjs --adapter "$PWD/target/x86_64-pc-windows-msvc/release/ccpack-adapter.exe" --pack "$PWD/m2-reference/spec/generated/animals.ccpack" --runs 3 --out "$PWD/m2-evidence/official-bench-gate.json"
+          exit $LASTEXITCODE
+      - name: Three-round measured same-machine benchmark
+        id: bench
+        if: always() && steps.setup.outcome == 'success'
+        shell: pwsh
+        run: |
+          node qa/m2/bench_same_machine.cjs --upstream m2-reference --rust target/x86_64-pc-windows-msvc/release/ccpack-adapter.exe --cpp m2-reference/tests/rig/build/ccpack_adapter.exe --profile release --out m2-evidence/benchmark.json
+          exit $LASTEXITCODE
+      - name: Check raw benchmark JSON against official schema
+        if: always() && steps.setup.outcome == 'success'
+        shell: pwsh
+        run: python qa/m2/check-bench-schema.py --upstream m2-reference --report m2-evidence/benchmark.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v09-official-windows-conformance
+          path: m2-evidence/
+          retention-days: 14
+
+
+  windows-strict:
+    if: github.ref == 'refs/heads/dev/v0.9-ccpack'
+    runs-on: windows-2025
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Candidate readiness
+        shell: bash
+        run: test -f qa/v09/READY.md
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy==2.3.5
+      - name: Native v1.8.2 history, v1.9 production reference, and v0.9 actual runtime
+        shell: pwsh
+        run: ./qa/v09/run-strict.ps1 -Shard ${{ matrix.shard }} -ShardCount 8 -Jobs 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v09-strict-shard-${{ matrix.shard }}
+          path: |
+            v09-strict/comparison/
+            v09-strict/golden-v182-inputs-3630.csv
+            v09-strict/rust-build-info.txt
+            v09-strict/native-old/*.json
+            v09-strict/native-old/*.csv
+            v09-strict/native-old/*.log
+            v09-strict/native-new/*.json
+            v09-strict/native-new/*.csv
+            v09-strict/native-new/*.log
+          retention-days: 14
+
+  windows-desktop:
+    if: github.ref == 'refs/heads/dev/v0.9-ccpack'
+    runs-on: windows-2025
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [app, lifecycle, rabbit-pack, rollback]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Candidate readiness
+        shell: bash
+        run: test -f qa/v09/READY.md
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Production desktop/caches/rollback QA
+        shell: pwsh
+        run: ./qa/v09/run-native.ps1 -Mode '${{ matrix.mode }}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v09-desktop-${{ matrix.mode }}
+          path: |
+            v09-${{ matrix.mode }}/**/*.json
+            v09-${{ matrix.mode }}/**/*.csv
+            v09-${{ matrix.mode }}/**/*.txt
+            v09-${{ matrix.mode }}/**/*.log
+            v09-${{ matrix.mode }}/**/*.png
+            v09-${{ matrix.mode }}/**/*.bmp
+            v09-${{ matrix.mode }}/candidate/*.exe
+            v09-${{ matrix.mode }}/candidate/*.zip
+            !v09-${{ matrix.mode }}/**/localappdata/**
+            !v09-${{ matrix.mode }}/**/old-target/**
+            !v09-${{ matrix.mode }}/**/new-target/**
+            !v09-${{ matrix.mode }}/**/upstream-old/**
+          retention-days: 14
+
+  windows-paired-perf:
+    if: github.ref == 'refs/heads/dev/v0.9-ccpack' && always() && needs.windows-desktop.result != 'cancelled'
+    needs: [windows-desktop]
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Candidate readiness
+        shell: bash
+        run: test -f qa/v09/READY.md
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: v09-desktop-app
+          path: desktop-proof
+      - name: Paired real executable benchmark and memory budget
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -Force -ItemType Directory v09-perf | Out-Null
+          $candidate=(Get-ChildItem desktop-proof -Recurse -Filter 'CatCursor-Rust-v0.9.0-candidate-Windows-x64.exe' | Select-Object -First 1).FullName
+          $zip=(Get-ChildItem desktop-proof -Recurse -Filter 'CatCursor-Rust-v0.9.0-candidate-Windows-x64.zip' | Select-Object -First 1).FullName
+          $manifest=(Get-ChildItem desktop-proof -Recurse -Filter 'build-manifest.json' | Select-Object -First 1).FullName
+          $meta=Get-Content $manifest -Raw | ConvertFrom-Json
+          if($meta.source_commit -ne (git rev-parse HEAD).Trim()){throw 'candidate artifact source mismatch'}
+          if((Get-FileHash $candidate -Algorithm SHA256).Hash.ToLower() -ne $meta.exe.sha256){throw 'candidate hash mismatch'}
+          $legacy="$PWD/v09-perf/legacy.exe"
+          $release=Invoke-RestMethod 'https://api.github.com/repos/snowmanwa/CatCursor-Windows-rust/releases/tags/v0.8.1'
+          $asset=@($release.assets | Where-Object { $_.name.EndsWith('.exe') })
+          if($asset.Count -ne 1){throw 'ambiguous published legacy EXE'}
+          Invoke-WebRequest $asset[0].browser_download_url -OutFile $legacy
+          $oldsha='7d150ec223de1edf87e12266faa4ff184fbe0cd4fa71bc8467a565353e052d5e'
+          if((Get-FileHash $legacy -Algorithm SHA256).Hash.ToLower() -ne $oldsha){throw 'published legacy EXE hash mismatch'}
+          ./qa/v09/compare-native.ps1 -LegacyExe $legacy -LegacySha256 $oldsha -CandidateExe $candidate -CandidateSha256 $meta.exe.sha256 -CandidateZip $zip -OutDir "$PWD/v09-perf/paired" -MonitorSeconds 60 -Coat 14 -Size 55 -RequirePerformanceGate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v09-paired-perf
+          path: |
+            v09-perf/paired/**/*.json
+            v09-perf/paired/**/*.csv
+            v09-perf/paired/**/*.txt
+            v09-perf/paired/**/*.log
+            !v09-perf/paired/**/localappdata/**
+          retention-days: 14

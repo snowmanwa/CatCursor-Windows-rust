@@ -12,13 +12,14 @@
 #[path="../src/retriever_exact.rs"]mod retriever_exact;
 #[path="../src/small_exact.rs"]mod small_exact;
 #[path="../src/clip_index.rs"]mod clip_index;
+#[path="../src/m2/mod.rs"] mod m2;
 #[path="../src/yarn_draw.rs"]mod yarn_draw;
 #[path="../src/rig_render.rs"]mod rig_render;
 #[cfg(windows)] #[path="../src/render.rs"] mod render;
 #[cfg(windows)] #[path="../src/d2d.rs"] mod d2d;
 #[cfg(windows)]use std::io::Write;
 #[cfg(not(windows))] fn main(){eprintln!("Direct2D requires Windows");std::process::exit(1);}
-#[cfg(windows)] fn main(){
+#[cfg(windows)] fn main(){{let asset=m2::embedded::embedded_pack().expect("embedded CatPack");clip_index::initialize_runtime(&asset).expect("pack runtime index");}
  let a:Vec<String>=std::env::args().collect();assert_eq!(a.len(),7,"coat kind dir frame scale output");
  let c=a[1].parse::<u32>().unwrap();let k=a[2].parse::<u32>().unwrap();let d=a[3].parse::<u32>().unwrap();let f=a[4].parse::<u32>().unwrap();let scale=a[5].parse::<f64>().unwrap();let m=clip_index::META[k as usize];assert!(d<m.dirs&&f<m.count);
  let id=(k<<16)|(c<<12)|(d*m.count+f);

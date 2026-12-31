@@ -14,6 +14,7 @@
 #[path="../src/retriever_exact.rs"]mod retriever_exact;
 #[path="../src/small_exact.rs"]mod small_exact;
 #[path="../src/clip_index.rs"]mod clip_index;
+#[path="../src/m2/mod.rs"] mod m2;
 #[path="../src/yarn_draw.rs"]mod yarn_draw;
 #[path="../src/rig_render.rs"]mod rig_render;
 #[cfg(windows)] #[path="../src/render.rs"]mod render;
@@ -128,4 +129,4 @@ fn run()->Result<(),String>{
  eprintln!("PASS mode={mode} coat={coat} scale={scale} unique_ids={} forward/reverse/parallel comparisons={} workers=6 elapsed={:.3}s",ids.len(),2*ids.len(),start.elapsed().as_secs_f64());
  Ok(())
 }
-fn main(){if let Err(e)=run(){eprintln!("{e}");std::process::exit(1)}}
+fn main(){{let asset=m2::embedded::embedded_pack().expect("embedded CatPack");clip_index::initialize_runtime(&asset).expect("pack runtime index");}if let Err(e)=run(){eprintln!("{e}");std::process::exit(1)}}

@@ -12,8 +12,13 @@
 #[path="../src/retriever_exact.rs"]mod retriever_exact;
 #[path="../src/small_exact.rs"]mod small_exact;
 #[path="../src/clip_index.rs"]mod clip_index;
+#[path="../src/m2/mod.rs"] mod m2;
+#[path="../src/yarn_draw.rs"] mod yarn_draw;
+#[path="../src/rig_render.rs"] mod rig_render;
+#[cfg(windows)] #[path="../src/render.rs"] mod render;
+#[cfg(windows)] #[path="../src/d2d.rs"] mod d2d;
 use std::io::{Write,BufWriter};
-fn main(){
+fn main(){{let asset=m2::embedded::embedded_pack().expect("embedded CatPack");clip_index::initialize_runtime(&asset).expect("pack runtime index");}
  let a:Vec<String>=std::env::args().collect();assert_eq!(a.len(),6);
  let c:usize=a[1].parse().unwrap();let k:usize=a[2].parse().unwrap();
  let d:u32=a[3].parse().unwrap();let f:u32=a[4].parse().unwrap();let scale:f64=a[5].parse().unwrap();

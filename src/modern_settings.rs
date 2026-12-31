@@ -70,8 +70,6 @@ const LAYOUT_MOVE_FLAGS:u32=0x4|0x10|0x8|0x100; // NOZORDER | NOACTIVATE | NORED
 const LAYOUT_INVALIDATE_FLAGS:u32=0x1|0x80|0x400; // INVALIDATE | ALLCHILDREN | FRAME, deliberately no UPDATENOW/ERASENOW
 unsafe fn queue_layout_repaint(w:H){if !w.is_null(){RedrawWindow(w,null(),null_mut(),LAYOUT_INVALIDATE_FLAGS);}}
 const WM_PAINT:u32=0xf;const WM_ERASEBKGND:u32=0x14;const WM_NCCREATE:u32=0x81;const WM_NCDESTROY:u32=0x82;const WM_COMMAND:u32=0x111;const WM_DRAWITEM:u32=0x2b;const WM_HSCROLL:u32=0x114;const WM_VSCROLL:u32=0x115;const WM_MOUSEWHEEL:u32=0x20a;const WM_SIZE:u32=5;
-const PETS:[&[u8;102400];12]=[
- include_bytes!("../assets/ui-pets/black.bgra"),include_bytes!("../assets/ui-pets/orange.bgra"),include_bytes!("../assets/ui-pets/calico.bgra"),include_bytes!("../assets/ui-pets/golden.bgra"),include_bytes!("../assets/ui-pets/panda.bgra"),include_bytes!("../assets/ui-pets/maodie.bgra"),include_bytes!("../assets/ui-pets/dog.bgra"),include_bytes!("../assets/ui-pets/pug.bgra"),include_bytes!("../assets/ui-pets/dachshund.bgra"),include_bytes!("../assets/ui-pets/retriever.bgra"),include_bytes!("../assets/ui-pets/hamster.bgra"),include_bytes!("../assets/ui-pets/rabbit.bgra")];
 #[repr(C)]#[derive(Clone,Copy,Default)]struct Rect{l:i32,t:i32,r:i32,b:i32}
 impl Rect{fn new(x:i32,y:i32,w:i32,h:i32)->Self{Self{l:x,t:y,r:x+w.max(0),b:y+h.max(0)}}fn w(self)->i32{self.r-self.l}fn h(self)->i32{self.b-self.t}fn inset(self,n:i32)->Self{Self{l:self.l+n,t:self.t+n,r:self.r-n,b:self.b-n}}}
 #[repr(C)]#[derive(Clone,Copy,Default)]struct Point{x:i32,y:i32}
@@ -253,10 +251,10 @@ impl State{
  unsafe fn image_init(&mut self)->io::Result<()>{
   self.image_dc=CreateCompatibleDC(null_mut());if self.image_dc.is_null(){return Err(io::Error::last_os_error())}
   let bi=BitmapInfo{header:BitmapHeader{size:std::mem::size_of::<BitmapHeader>()as u32,width:160,height:-160,planes:1,bpp:32,compression:0,image_size:0,xppm:0,yppm:0,used:0,important:0},color:0};
-  // Preserve old card art; obtain new previews from actual native rig
-  // commands on opening this window only, not from a persistent frame atlas.
+  // All fifteen previews are produced on demand by the same CatPack-backed
+  // native rig as the desktop and bake workers, not embedded BGRA images.
   let current=crate::settings_preview::new_thumbnails()?;
-  for b in PETS.iter().map(|b|b.as_slice()).chain(current.iter().map(|b|b.as_slice())){
+  for b in current.iter().map(|b|b.as_slice()){
    if b.len()!=102400{return Err(io::Error::new(io::ErrorKind::InvalidData,"invalid settings preview"))}
    let mut dst:H=null_mut();let bm=CreateDIBSection(null_mut(),&bi,0,&mut dst,null_mut(),0);if bm.is_null()||dst.is_null(){if !bm.is_null(){DeleteObject(bm);}return Err(io::Error::last_os_error())}std::ptr::copy_nonoverlapping(b.as_ptr(),dst.cast::<u8>(),b.len());self.images.push(bm);self.image_bits.push(dst.cast::<u32>());
   }

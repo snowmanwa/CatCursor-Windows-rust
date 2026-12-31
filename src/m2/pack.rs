@@ -1,0 +1,417 @@
+//! CatCursor spec-v1.0 CCPACK reader and static CCIR validator.
+//! Normative layout: upstream 583fa37 spec/SPEC.md, schemas/pack.schema.json, HOOK_IR.md.
+//! The independently implemented decoder preserves every f32 payload value as an exact f64 widening.
+use std::collections::{BTreeMap, HashSet};
+use flate2::{Decompress, FlushDecompress, Status};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+const MAX_POOL: usize = 64 * 1024 * 1024;
+const KNOWN: &[(u32, usize)] = &[(1,0),(0x10,296),(0x11,156),(0x20,64),(0x21,32),(0x22,32),(0x23,4),(0x24,16),(0x30,24),(0x31,0),(0x40,0),(0x50,24),(0x51,16)];
+pub const KNOWN_CAPABILITIES: &[&str] = &["cc.raster.coat-calico.v1","cc.raster.coat-mask.v1","cc.raster.fur-shade.v1","cc.raster.leg-shade.v1","cc.raster.ear-lining.v1","cc.raster.tail-material.v1","cc.vector.canine-paint.v1"];
+const ROLES: &[&str] = &["idle","locomotion","push","rest","sleep","wake","recovery","gesture","action","prop"];
+
+#[derive(Clone,Debug)]
+pub struct Pack {
+    pub minor: u16, pub skins: Vec<Skin>, pub clips: Vec<Clip>, pub frames: Vec<Frame>,
+    pub tails: Vec<[f64;39]>, pub contracts: Vec<Contract>,
+    pub capability_refs: Vec<String>, pub capabilities: Vec<Capability>,
+    pub hooks: Vec<HookProgram>, pub specs: Option<Value>,
+    pub event_slots: Vec<EventSlot>, pub event_candidates: Vec<EventCandidate>,
+    pub warnings: Vec<String>, pub sha256: String, pub byte_size: usize,
+}
+#[derive(Clone,Debug)]
+pub struct Skin {
+    pub key: String, pub title: String, pub rig: String, pub animal: String, pub coat: String,
+    pub owner: String, pub family: String, pub hook_family: String, pub animal_scale:f64,
+    pub clip_start:usize,pub clip_count:usize,pub capability_start:usize,pub capability_count:usize,
+}
+#[derive(Clone,Debug)]
+pub struct Clip { pub id:String,pub contract_index:usize,pub frame_start:usize,pub frame_count:usize,pub duration:f64,pub looped:bool }
+#[derive(Clone,Debug)]
+pub struct Frame { pub pose:[f64;70],pub board:f64,pub height:f64,pub fold:f64,pub tail_index:i32 }
+#[derive(Clone,Debug)]
+pub struct Contract { pub id:String,pub role:String,pub placement:String,pub gait_family:String,pub transition:String,pub version:u16 }
+#[derive(Clone,Debug)]
+pub struct Capability { pub id:String,pub version:u16 }
+#[derive(Clone,Debug)]
+pub struct HookProgram { pub name:String,pub kind:String,pub step_limit:u32,pub instructions:Vec<Instruction> }
+#[derive(Clone,Copy,Debug)]
+pub struct Instruction { pub opcode:u16,pub operand:u32,pub imm:f64 }
+#[derive(Clone,Debug)]
+pub struct EventSlot { pub slot:String,pub role:String,pub candidate_start:usize,pub candidate_count:usize }
+#[derive(Clone,Debug)]
+pub struct EventCandidate { pub clip_id:String,pub role:String,pub priority:u32 }
+struct Section { count:usize, data:Vec<u8> }
+type Result<T> = std::result::Result<T,String>;
+
+fn u16_at(b:&[u8],p:usize)->u16 { u16::from_le_bytes(b[p..p+2].try_into().unwrap()) }
+fn u32_at(b:&[u8],p:usize)->u32 { u32::from_le_bytes(b[p..p+4].try_into().unwrap()) }
+fn usize_at(b:&[u8],p:usize)->usize { u32_at(b,p) as usize }
+fn u64_at(b:&[u8],p:usize)->u64 { u64::from_le_bytes(b[p..p+8].try_into().unwrap()) }
+fn f64_at(b:&[u8],p:usize)->f64 { f64::from_bits(u64_at(b,p)) }
+fn f32_at(b:&[u8],p:usize)->f64 { f32::from_bits(u32_at(b,p)) as f64 }
+fn check(ok:bool,code:&str)->Result<()> { if ok { Ok(()) } else { Err(code.into()) } }
+fn bounded(start:usize,count:usize,max:usize)->bool { start<=max && count<=max-start }
+fn zeros(b:&[u8])->bool { b.iter().all(|&x|x==0) }
+fn allowed(v:&str,choices:&[&str])->bool { choices.contains(&v) }
+fn sha_hex(bytes:&[u8])->String { format!("{:x}",Sha256::digest(bytes)) }
+fn capability_valid(id:&str,version:u16)->bool {
+    let mut segs=id.split('.').collect::<Vec<_>>();
+    let Some(v)=segs.pop() else {return false};
+    let Some(num)=v.strip_prefix('v') else {return false};
+    if version==0 || num.is_empty() || !num.bytes().all(|x|x.is_ascii_digit()) || num.parse::<u64>().ok()!=Some(version as u64) || segs.len()<2 {return false;}
+    let mut first=segs[0].bytes();
+    matches!(first.next(),Some(b'a'..=b'z')) && first.all(|x|x.is_ascii_lowercase()||x.is_ascii_digit())
+        && segs[1..].iter().all(|s|!s.is_empty()&&s.bytes().all(|x|x.is_ascii_lowercase()||x.is_ascii_digit()||x==b'-'))
+}
+
+/// Raw DEFLATE followed, where applicable, by inverse lossless planar delta32 byte-plane transform.
+fn decode_pool(stored:&[u8], count:usize, stride:usize, flags:u16)->Result<Vec<u8>> {
+    let n=count.checked_mul(stride).ok_or("section_size_mismatch")?;
+    check(n<=MAX_POOL,"section_size_mismatch: uncompressed size exceeds 64 MiB")?;
+    // One spare byte allows validation of the stream terminator and overrun.
+    let mut raw=vec![0u8;n+1];
+    let mut d=Decompress::new(false);
+    let status=d.decompress(stored,&mut raw,FlushDecompress::Finish).map_err(|e|format!("section_decompress_error: {e}"))?;
+    check(status==Status::StreamEnd && d.total_out()==n as u64 && d.total_in()==stored.len() as u64,"section_decompress_error: wrong compressed or decompressed length")?;
+    raw.truncate(n);
+    if flags==1 {return Ok(raw);}
+    let mut decoded=vec![0;n];
+    for field in 0..stride/4 {
+        let mut prev=0u32;
+        let start=field*4*count;
+        for row in 0..count {
+            let delta=u32::from_le_bytes([raw[start+row],raw[start+count+row],raw[start+2*count+row],raw[start+3*count+row]]);
+            prev=prev.wrapping_add(delta);
+            let pos=row*stride+field*4;
+            decoded[pos..pos+4].copy_from_slice(&prev.to_le_bytes());
+        }
+    }
+    Ok(decoded)
+}
+
+impl Pack {
+    pub fn parse(b:&[u8])->Result<Self> {
+        check(b.len()>=64,"truncated_header")?;
+        check(&b[..8]==b"CCPACK\0\0","bad_magic")?;
+        check(u16_at(b,8)==1,"unsupported_major")?;
+        let minor=u16_at(b,10);
+        check(u32_at(b,12)==0,"unsupported_flags")?;
+        check(u64_at(b,24)==b.len() as u64,"file_size_mismatch")?;
+        let mut h=Sha256::new();
+        h.update(&b[..32]); h.update(&b[64..]); check(h.finalize()[..]==b[32..64],"hash_mismatch")?;
+        let count=usize_at(b,16); let toc=usize_at(b,20);
+        check(count<=4096,"invalid_section_count")?;
+        check(toc>=64&&toc%8==0&&bounded(toc,32*count,b.len()),"toc_out_of_bounds/misaligned_toc")?;
+        let end=toc+32*count;
+        let mut sections=BTreeMap::new();
+        let mut intervals=BTreeMap::<usize,usize>::new();
+        let mut prev=None;
+        let mut warnings=Vec::new();
+        for e in b[toc..end].chunks_exact(32) {
+            let kind=u32_at(e,0); let version=u16_at(e,4); let flags=u16_at(e,6);
+            let offset=usize_at(e,8); let length=usize_at(e,12); let count=usize_at(e,16); let stride=usize_at(e,20);
+            check(prev.map_or(true,|p|p<kind),"duplicate_section/unsorted_toc")?;
+            prev=Some(kind);
+            check(u32_at(e,28)==0,"invalid_toc_reserved")?;
+            check(offset>=end && offset%8==0 && bounded(offset,length,b.len()),"section_out_of_bounds/misaligned_section")?;
+            if length>0 {
+                let tail=offset+length;
+                check(intervals.range(..=offset).next_back().is_none_or(|(_, &end)|end<=offset)
+                    && intervals.range(offset..).next().is_none_or(|(&start,_)|start>=tail),"section_overlap")?;
+                intervals.insert(offset,tail);
+            }
+            let stored=&b[offset..offset+length];
+            let Some(&(_,want))=KNOWN.iter().find(|x|x.0==kind) else {
+                warnings.push(format!("unknown_section: type 0x{kind:08x} version {version} ({length} bytes)"));
+                continue;
+            };
+            check(version==1,"unsupported_section_version")?;
+            check(flags==0 || ((kind==0x10||kind==0x11)&&(flags==1||flags==15)),"unsupported_section_flags")?;
+            check(stride==want,"invalid_section_stride")?;
+            check(crc32fast::hash(stored)==u32_at(e,24),"section_crc_mismatch")?;
+            let raw_len=count.checked_mul(stride).ok_or("section_size_mismatch")?;
+            if stride!=0&&flags==0 {check(raw_len==length,"section_size_mismatch")?;}
+            if kind==0x31||kind==0x40 {check(count==length,"section_size_mismatch: raw byte section")?;}
+            let data=if flags!=0 {decode_pool(stored,count,stride,flags)?} else {stored.to_vec()};
+            sections.insert(kind,Section{count,data});
+        }
+        for &(id,_) in KNOWN {if id!=0x40 && !sections.contains_key(&id) {return Err(format!("missing_section 0x{id:04x}"));}}
+        let sec=|id:u32| -> &Section {&sections[&id]};
+        let strings_sec=sec(1);
+        let strings_buf=&strings_sec.data;
+        let mut strings=BTreeMap::new();
+        let mut pos=0usize;
+        while pos<strings_buf.len() {
+            check(bounded(pos,2,strings_buf.len()),"invalid_string_table")?;
+            let len=u16_at(strings_buf,pos) as usize;
+            check(bounded(pos+2,len,strings_buf.len()),"invalid_string_table")?;
+            let s=std::str::from_utf8(&strings_buf[pos+2..pos+2+len]).map_err(|_|"invalid_string_table utf8")?;
+            strings.insert(pos,s.to_owned()); pos+=2+len;
+        }
+        check(strings.get(&0).map_or(false,|s|s.is_empty())&&strings.len()==strings_sec.count,"invalid_string_table: first entry/count")?;
+        let get=|r:&[u8],p:usize,nonempty:bool| -> Result<String> {
+            let s=strings.get(&usize_at(r,p)).ok_or("bad_string_ref")?;
+            check(!nonempty||!s.is_empty(),"empty_string")?;
+            Ok(s.clone())
+        };
+        let mut tails=Vec::with_capacity(sec(0x11).count);
+        for r in sec(0x11).data.chunks_exact(156) {
+            let x=std::array::from_fn(|i|f32_at(r,i*4));
+            check(x.iter().all(|v|v.is_finite()),"non_finite_number: TAILS")?;
+            tails.push(x);
+        }
+        let mut frames=Vec::with_capacity(sec(0x10).count);
+        for r in sec(0x10).data.chunks_exact(296) {
+            let pose=std::array::from_fn(|i|f32_at(r,i*4));
+            let board=f32_at(r,280); let height=f32_at(r,284); let fold=f32_at(r,288); let tail_index=u32_at(r,292) as i32;
+            check(pose.iter().chain([&board,&height,&fold]).all(|x|x.is_finite()),"non_finite_number: FRAMES")?;
+            check(tail_index==-1 || (tail_index>=0&&(tail_index as usize)<tails.len()),"bad_reference: frame tail index")?;
+            frames.push(Frame{pose,board,height,fold,tail_index});
+        }
+        let mut contracts=Vec::new();let mut ids=HashSet::new();
+        for r in sec(0x22).data.chunks_exact(32) {
+            let c=Contract{id:get(r,0,true)?,role:get(r,4,true)?,placement:get(r,8,true)?,gait_family:get(r,12,true)?,transition:get(r,16,true)?,version:u16_at(r,20)};
+            check(c.version>=1&&zeros(&r[22..])&&allowed(&c.role,ROLES)&&allowed(&c.placement,&["stable_envelope","exact_silhouette","interactive","ground","board","anchor","screen"])&&allowed(&c.gait_family,&["none","follow_gait","walk","run","push","rest"])&&allowed(&c.transition,&["cut","blend","hold","return"]),"invalid_contract")?;
+            check(ids.insert(c.id.clone()),"duplicate_contract")?; contracts.push(c);
+        }
+        let mut capabilities=Vec::new();let mut caps=HashSet::new();
+        for r in sec(0x24).data.chunks_exact(16) {
+            let id=get(r,0,true)?;let version=u16_at(r,4);
+            check(capability_valid(&id,version)&&zeros(&r[6..]),"invalid_capability")?;
+            check(caps.insert(id.clone()),"duplicate_capability")?;
+            if !KNOWN_CAPABILITIES.contains(&id.as_str()) {warnings.push(format!("unknown_capability: {id}"));}
+            capabilities.push(Capability{id,version});
+        }
+        let mut capability_refs=Vec::new();
+        for r in sec(0x23).data.chunks_exact(4) {
+            let id=get(r,0,true)?; check(caps.contains(&id),"bad_capability_ref")?;
+            capability_refs.push(id);
+        }
+        let mut clips=Vec::new();let mut clipids=HashSet::new();
+        for r in sec(0x21).data.chunks_exact(32) {
+            let id=get(r,0,true)?;let contract_index=usize_at(r,4);let frame_start=usize_at(r,8);let frame_count=usize_at(r,12);let duration=f64_at(r,16);let looped=r[24]==1;
+            check(contract_index<contracts.len()&&bounded(frame_start,frame_count,frames.len()),"bad_reference: CLIPS")?;
+            check(frame_count>0&&duration.is_finite()&&duration>=0.&&r[24]<=1&&zeros(&r[25..]),"invalid_clip")?;
+            check(clipids.insert(id.clone()),"duplicate_clip")?;
+            clips.push(Clip{id,contract_index,frame_start,frame_count,duration,looped});
+        }
+        let mut skins=Vec::new();let mut skkeys=HashSet::new();
+        for r in sec(0x20).data.chunks_exact(64) {
+            let s=Skin{key:get(r,0,true)?,title:get(r,4,true)?,rig:get(r,8,true)?,animal:get(r,12,true)?,coat:get(r,16,true)?,owner:get(r,20,true)?,family:get(r,24,true)?,hook_family:get(r,28,true)?,animal_scale:f64_at(r,32),clip_start:usize_at(r,40),clip_count:usize_at(r,44),capability_start:usize_at(r,48),capability_count:usize_at(r,52)};
+            check(s.animal_scale.is_finite()&&s.animal_scale>0.&&s.clip_count>0&&zeros(&r[56..]),"invalid_skin")?;
+            check(bounded(s.clip_start,s.clip_count,clips.len())&&bounded(s.capability_start,s.capability_count,capability_refs.len()),"bad_reference: SKINS")?;
+            check(skkeys.insert(s.key.clone()),"duplicate_skin")?;
+            skins.push(s);
+        }
+        let code=&sec(0x31).data;
+        let mut hooks=Vec::new();let mut hook_ids=HashSet::new();
+        for r in sec(0x30).data.chunks_exact(24) {
+            let name=get(r,0,true)?;let kind=get(r,4,true)?;let start=usize_at(r,8);let len=usize_at(r,12);let step_limit=u32_at(r,16);
+            check(hook_ids.insert(name.clone()),"duplicate_hook")?;
+            check(allowed(&kind,&["pose","ears","skull","lumps","tailShape","tailRadius","paint","tailPaint","face","faceUnder"]),"invalid_hook: kind")?;
+            check(bounded(start,len,code.len()),"bad_reference: hook code")?;
+            check((1..=100000).contains(&step_limit)&&u32_at(r,20)==0,"invalid_hook stepLimit/reserved")?;
+            let instructions=decode_program(&code[start..start+len],step_limit,capabilities.len()).map_err(|e|format!("invalid_hook {name}: {e}"))?;
+            hooks.push(HookProgram{name,kind,step_limit,instructions});
+        }
+        let mut event_candidates=Vec::new();
+        for r in sec(0x51).data.chunks_exact(16) {
+            let c=EventCandidate{clip_id:get(r,0,true)?,role:get(r,4,true)?,priority:u32_at(r,8)};
+            check(clipids.contains(&c.clip_id),"bad_reference: EVENT_CANDIDATES")?;
+            check(zeros(&r[12..]),"invalid_event")?;
+            if !allowed(&c.role,ROLES) {warnings.push(format!("unknown_event_role: {}",c.role));}
+            event_candidates.push(c);
+        }
+        let mut event_slots=Vec::new();let mut slots=HashSet::new();
+        for r in sec(0x50).data.chunks_exact(24) {
+            let s=EventSlot{slot:get(r,0,true)?,role:get(r,4,true)?,candidate_start:usize_at(r,8),candidate_count:usize_at(r,12)};
+            check(slots.insert(s.slot.clone()),"duplicate_event_slot")?;
+            check(zeros(&r[16..])&&bounded(s.candidate_start,s.candidate_count,event_candidates.len()),"invalid_event/bad_reference: EVENT_SLOTS")?;
+            if !allowed(&s.role,ROLES) {warnings.push(format!("unknown_event_role: {}",s.role));}
+            event_slots.push(s);
+        }
+        let specs=sections.get(&0x40).map(|sec| {
+            let v:Value=serde_json::from_slice(&sec.data).map_err(|e|format!("invalid_specs: {e}"))?;
+            check(v.is_object(),"invalid_specs: root must be object")?;
+            if let Some(ss)=v.get("skinSpecs") {
+                let ss=ss.as_object().ok_or("invalid_specs skinSpecs is not an object")?;
+                for record in ss.values() {
+                    check(record.is_object()&&record.get("animalName").is_some_and(Value::is_string)&&record.get("coatName").is_some_and(Value::is_string)&&record.get("animal").is_some_and(Value::is_object)&&record.get("coat").is_some_and(Value::is_object),"invalid_specs skinSpecs record")?;
+                }
+            }
+            Ok::<Value,String>(v)
+        }).transpose()?;
+        Ok(Self{minor,skins,clips,frames,tails,contracts,capability_refs,capabilities,hooks,specs,event_slots,event_candidates,warnings,sha256:sha_hex(b),byte_size:b.len()})
+    }
+    pub fn skin(&self,key:&str)->Option<&Skin>{self.skins.iter().find(|s|s.key==key)}
+    pub fn clip(&self,s:&Skin,key:&str)->Option<&Clip>{
+        let prefix=format!("{}.",s.key);
+        self.clips[s.clip_start..s.clip_start+s.clip_count].iter().find(|c|c.id==key || c.id.strip_prefix(&prefix).is_some_and(|short|short==key))
+    }
+    pub fn capabilities_for(&self,s:&Skin)->&[String]{&self.capability_refs[s.capability_start..s.capability_start+s.capability_count]}
+    pub fn animal_spec(&self,s:&Skin)->Option<&Value>{
+        let v=self.specs.as_ref()?;
+        v.get("skinSpecs").and_then(|x|x.get(&s.key)).and_then(|x|x.get("animal")).or_else(||v.get("animals")?.get(&s.animal))
+    }
+    pub fn coat_spec(&self,s:&Skin)->Option<&Value>{
+        let v=self.specs.as_ref()?;
+        v.get("skinSpecs").and_then(|x|x.get(&s.key)).and_then(|x|x.get("coat")).or_else(||v.get("coats")?.get(&s.coat))
+    }
+    pub fn hook(&self,name:&str)->Option<&HookProgram>{self.hooks.iter().find(|h|h.name==name)}
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum Ty { Number, Vector, Boolean, Color, Gradient }
+use Ty::{Number as N,Vector as V,Boolean as B,Color as C,Gradient as G};
+
+/// Decode a complete CCIR v1 program, proving operand encodings and static safety.
+pub fn decode_program(bytes:&[u8],step_limit:u32,cap_count:usize)->Result<Vec<Instruction>> {
+    check(bytes.len()>=24&&(bytes.len()-8)%16==0&&&bytes[..4]==b"CCIR"&&u16_at(bytes,4)==1&&u16_at(bytes,6)==0,"invalid CCIR header")?;
+    let count=(bytes.len()-8)/16;
+    check(count<=100000&&step_limit>0&&step_limit<=100000,"CCIR instruction/step limit")?;
+    let mut instructions=Vec::with_capacity(count);
+    for (pc,r) in bytes[8..].chunks_exact(16).enumerate() {
+        let opcode=u16_at(r,0);let flags=u16_at(r,2);let operand=u32_at(r,4);let imm=f64_at(r,8);
+        check(flags==0,"CCIR flags must be zero")?;
+        let ins=Instruction{opcode,operand,imm};
+        let valid=match opcode {
+            0x01=>operand==0&&imm.is_finite(),
+            0x02=>imm==0.,
+            0x03=>operand<=1&&imm==0.,
+            0x04=>(1..=95).contains(&operand)&&imm==0.,
+            0x05|0x06=>operand<=255&&imm==0.,
+            0x0a=>(1..=28).contains(&operand)&&imm==0.,
+            0x29..=0x2b=>(operand as usize)>pc&&(operand as usize)<count&&imm==0.,
+            0x50=>operand<=19&&imm==0.,
+            0x5f=>operand<65535&&(operand as usize)<cap_count&&imm==0.,
+            0x07..=0x09|0x10..=0x1e|0x20..=0x28|0x30..=0x3b|0x40..=0x45=>operand==0&&imm==0.,
+            _=>false
+        };
+        if !valid {return Err(format!("CCIR invalid opcode or operand at pc {pc}: {opcode:#06x}, {operand}, {imm}"));}
+        instructions.push(ins);
+    }
+    check(matches!(instructions[count-1].opcode,0x07..=0x09|0x29),"CCIR nonterminating last op")?;
+    // Worst dynamic steps over the forward DAG, including both conditional successors.
+    let mut steps=vec![0usize;count+1];
+    for pc in (0..count).rev() {
+        let ins=instructions[pc];
+        steps[pc]=1+match ins.opcode {
+            0x07..=0x09=>0,
+            0x29=>steps[ins.operand as usize],
+            0x2a|0x2b=>steps[pc+1].max(steps[ins.operand as usize]),
+            _=>steps[pc+1],
+        };
+    }
+    check(steps[0]==step_limit as usize,"CCIR declared step limit differs from worst path")?;
+    // Verify all reachable paths. Jumps and returns must leave an empty value stack.
+    // At joins locals are definitely initialized only if written on every incoming path.
+    // Also enforce a single immutable type per slot globally.
+    #[derive(Clone)]
+    struct State {stack:Vec<Ty>,locals:[bool;256],save_depth:usize}
+    let mut states:Vec<Option<State>>=vec![None;count];
+    states[0]=Some(State{stack:vec![],locals:[false;256],save_depth:0});
+    let mut local_types=[None;256];
+    fn propagate(states:&mut[Option<State>],to:usize,from:&State)->Result<()> {
+        let state=states.get_mut(to).ok_or("CCIR falls through end")?;
+        if let Some(s)=state {
+            check(s.stack==from.stack&&s.save_depth==from.save_depth,"CCIR incompatible control-flow join")?;
+            for (cur,new) in s.locals.iter_mut().zip(from.locals) {*cur &=new;}
+        } else {*state=Some(from.clone());}
+        Ok(())
+    }
+    for (pc,ins) in instructions.iter().enumerate() {
+        let Some(mut st)=states[pc].take() else{continue;};
+        let op=ins.opcode;let operand=ins.operand as usize;
+        let result=(||->Result<()>{
+            let sig:(&[Ty],&[Ty])=match op {
+                0x01=>(&[],&[N]),0x02=>(&[],&[C]),0x03=>(&[],&[B]),
+                0x04=>(&[],match operand {1|43..=95=>&[N],2..=15=>&[C],16..=42=>&[V],_=>unreachable!()}),
+                0x05|0x06=>(&[],&[]),
+                0x07=>(&[N],&[]),0x08=>(&[V],&[]),0x09=>(&[],&[]),0x0a=>(&[N],&[]),
+                0x10..=0x14|0x1a|0x1d|0x1e=>(&[N,N],&[N]),0x15..=0x19|0x1b|0x1c=>(&[N],&[N]),
+                0x20..=0x25=>(&[N,N],&[B]),0x26|0x27=>(&[B,B],&[B]),0x28=>(&[B],&[B]),
+                0x29=>(&[],&[]),0x2a|0x2b=>(&[B],&[]),
+                0x30=>(&[N,N,N],&[V]),0x31..=0x33|0x39=>(&[V],&[N]),0x34|0x35|0x38=>(&[V,V],&[V]),0x36=>(&[V,N],&[V]),0x37=>(&[V,V],&[N]),0x3a=>(&[V],&[V]),0x3b=>(&[V,V,N],&[V]),
+                0x40=>(&[V],&[V]),0x41|0x42=>(&[N,N,N],&[N]),0x43=>(&[],&[V]),0x44=>(&[N],&[V]),0x45=>(&[N,N,N],&[V]),
+                0x50=>match operand {
+                    0..=3|8|9|11=>(&[],&[]),4|5=>(&[N,N],&[]),6|10=>(&[N,N,N,N],&[]),7=>(&[N,N,N,N,N],&[]),
+                    12|13=>(&[C],&[]),14|15=>(&[N],&[]),16=>(&[N,N,N,N],&[G]),17=>(&[N,N,N,N,N,N],&[G]),
+                    18=>(&[G,N,C],&[]),19=>(&[G],&[]),_=>unreachable!(),
+                },
+                0x5f=>(&[],&[]), _=>unreachable!(),
+            };
+            if op==0x05 {
+                check(st.locals[operand],"CCIR LOAD_LOCAL before definite store")?;
+                let t=local_types[operand].ok_or("CCIR unknown local type")?;
+                st.stack.push(t);
+            } else if op==0x06 {
+                let t=st.stack.pop().ok_or("CCIR STORE_LOCAL stack underflow")?;
+                check(local_types[operand].is_none_or(|old|old==t),"CCIR local type changed")?;
+                local_types[operand]=Some(t);
+                st.locals[operand]=true;
+            } else {
+                for &t in sig.0.iter().rev() {
+                    check(st.stack.pop()==Some(t),"CCIR stack underflow/type mismatch")?;
+                }
+                st.stack.extend_from_slice(sig.1);
+            }
+            if op==0x50 {
+                match operand {
+                    0=>st.save_depth+=1,
+                    1=>{check(st.save_depth>0,"CCIR drawing SAVE/RESTORE underflow")?;st.save_depth-=1;}
+                    _=>{}
+                };
+            }
+            match op {
+                0x07..=0x09=>check(st.stack.is_empty()&&st.save_depth==0,"CCIR unbalanced return")?,
+                0x29..=0x2b=>{
+                    check(st.stack.is_empty(),"CCIR jump value stack not empty")?;
+                    propagate(&mut states,operand,&st)?;
+                    if op!=0x29 {propagate(&mut states,pc+1,&st)?;}
+                }
+                _=>propagate(&mut states,pc+1,&st)?,
+            }
+            Ok(())
+        })();
+        result.map_err(|e|format!("{e} at pc {pc}"))?;
+    }
+    Ok(instructions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn encode(ops:&[(u16,u32,f64)]) -> Vec<u8> {
+        let mut b=b"CCIR\x01\x00\x00\x00".to_vec();
+        for (op,arg,imm) in ops {b.extend_from_slice(&op.to_le_bytes());b.extend_from_slice(&0u16.to_le_bytes());b.extend_from_slice(&arg.to_le_bytes());b.extend_from_slice(&imm.to_le_bytes());}
+        b
+    }
+    #[test]
+    fn ccir_rejects_bad_type_jump_branch_and_step_count() {
+        assert!(decode_program(&encode(&[(1,0,1.0),(7,0,0.)]),2,0).is_ok());
+        assert!(decode_program(&encode(&[(2,0xff0000ff,0.),(7,0,0.)]),2,0).is_err());
+        assert!(decode_program(&encode(&[(0x29,0,0.),(9,0,0.)]),2,0).is_err());
+        assert!(decode_program(&encode(&[(0x5f,0,0.),(9,0,0.)]),2,0).is_err());
+        assert!(decode_program(&encode(&[(0x09,0,0.)]),2,0).is_err());
+        let ops=[(3,1,0.),(0x2a,4,0.),(1,0,1.),(6,0,0.),(5,0,0.),(7,0,0.)];
+        assert!(decode_program(&encode(&ops),6,0).is_err());
+    }
+    #[test]
+    fn inverse_lossless_pool_roundtrip_bits() {
+        use flate2::{Compression,write::DeflateEncoder};
+        use std::io::Write;
+        let records=[[0u32,0xffffffff],[0xffffffff,1],[0x80000000,0x80000001]];
+        let mut transformed=vec![0u8;24]; let mut dense=Vec::new();
+        for row in records {for v in row{dense.extend_from_slice(&v.to_le_bytes())}}
+        for c in 0..2 {let mut prev=0u32; for i in 0..3 {
+            let d=records[i][c].wrapping_sub(prev).to_le_bytes(); prev=records[i][c];
+            for plane in 0..4 {transformed[c*12+plane*3+i]=d[plane];}
+        }}
+        let compress=|raw:&[u8]|{let mut enc=DeflateEncoder::new(Vec::new(),Compression::best());enc.write_all(raw).unwrap();enc.finish().unwrap()};
+        assert_eq!(decode_pool(&compress(&transformed),3,8,15).unwrap(),dense);
+        assert_eq!(decode_pool(&compress(&dense),3,8,1).unwrap(),dense);
+        assert!(decode_pool(&compress(&dense),1,8,1).is_err());
+    }
+}

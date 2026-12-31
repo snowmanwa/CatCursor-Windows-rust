@@ -223,11 +223,7 @@ impl AnimalHooks for SilverHooks{
  fn family(&self)->&'static str{"silver"}fn supports(&self)->u32{HK_FACE|HK_EARS|HK_PAINT|HK_POSE|HK_TAIL_PAINT}
  fn pose(&self,p:&mut Pose,_:&AnimalSpec){ncProportions(p,1.12,1.03,0.3,0.86,0.025,0.86,0.,1.6,-1.,1.5);p.eyes.open*=0.81;}
  fn ears(&self,side:i32,pe:&Ear,_:bool,_:&AnimalSpec)->Option<Vec<HookEar>>{Some(ncEars(&SILVER_EAR,side as f64,pe))}
- fn paint(&self,E:&mut RigEngine,g:&mut DrawSink,pose:&Pose,_:bool)->bool{
-  ncShading(E,g,&[(0.,0xFF8C9198),(0.46,0xFFC1C4C7),(0.82,0xFFE6E5E0),(1.,0xFFF1EFE9)]);
-  ncCheekLight(E,g,ncRgba(248,245,233,0.88),225,225,221);
-  ncShadeLegs(E,g,125,128,137,0.31);ncEarLining(E,g,pose,&SILVER_EAR,(0xFFA49494,0xFFC6B1AD),(0xFFA49494,0xFFC6B1AD));true
- }
+ fn paint(&self,E:&mut RigEngine,g:&mut DrawSink,pose:&Pose,_:bool)->bool{silver_paint(E,g,pose,true,true)}
  fn tailPaint(&self,E:&mut RigEngine,g:&mut DrawSink,_:&Pose){ncTailPaint(E,g)}
  fn face(&self,E:&mut RigEngine,g:&mut DrawSink,_:&Pose,_:f64,_:bool)->bool{ncNoseFace(E,g);true}
 }
@@ -254,12 +250,7 @@ impl AnimalHooks for DevonHooks{
   }true
  }
  fn ears(&self,side:i32,pe:&Ear,_:bool,_:&AnimalSpec)->Option<Vec<HookEar>>{Some(ncEars(&DEVON_EAR,side as f64,pe))}
- fn paint(&self,E:&mut RigEngine,g:&mut DrawSink,pose:&Pose,_:bool)->bool{
-  ncShading(E,g,&[(0.,0xFFE1D5C1),(0.56,0xFFF2E9D7),(1.,0xFFFAF1E1)]);
-  ncShoulderPatch(E,g,1.,0.26,0x46404A,12.);ncShoulderPatch(E,g,-1.,0.60,0xC28860,9.);
-  ncForeheadPaint(E,g);ncShadeLegs(E,g,175,151,132,0.20);ncShortCurls(E,g);
-  ncEarLining(E,g,pose,&DEVON_EAR,(0xFFAA7776,0xFFDBADA9),(0xFFB8897C,0xFFE3B7A6));true
- }
+ fn paint(&self,E:&mut RigEngine,g:&mut DrawSink,pose:&Pose,_:bool)->bool{devon_paint(E,g,pose,true,true)}
  fn face(&self,E:&mut RigEngine,g:&mut DrawSink,_:&Pose,_:f64,_:bool)->bool{ncNoseFace(E,g);true}
 }
 pub struct LonghairHooks;pub static LONGHAIR:LonghairHooks=LonghairHooks;
@@ -281,13 +272,38 @@ impl AnimalHooks for LonghairHooks{
    flank.push(HookLump{px:p.x,py:p.y,pz:p.z,r:7.6-i as f64*0.5,free:false});
   }}Some(vec![tufts,flank])
  }
- fn paint(&self,E:&mut RigEngine,g:&mut DrawSink,pose:&Pose,_:bool)->bool{
+ fn paint(&self,E:&mut RigEngine,g:&mut DrawSink,pose:&Pose,_:bool)->bool{longhair_paint(E,g,pose,true,true)}
+ fn face(&self,E:&mut RigEngine,g:&mut DrawSink,_:&Pose,_:f64,_:bool)->bool{ncNoseFace(E,g);true}
+}
+
+/// Shared native paint implementation, with per-effect selection for the v1
+/// optional-capability registry. Normal gameplay enables both effects.
+pub(crate) fn ccpack_paint(family:&str,E:&mut RigEngine,g:&mut DrawSink,pose:&Pose,leg:bool,ear:bool)->Option<bool>{
+ match family{
+  "silver"=>Some(silver_paint(E,g,pose,leg,ear)),
+  "devon"=>Some(devon_paint(E,g,pose,leg,ear)),
+  "longhair"=>Some(longhair_paint(E,g,pose,leg,ear)),
+  _=>None,
+ }
+}
+fn silver_paint(E:&mut RigEngine,g:&mut DrawSink,pose:&Pose,leg:bool,ear:bool)->bool{
+  ncShading(E,g,&[(0.,0xFF8C9198),(0.46,0xFFC1C4C7),(0.82,0xFFE6E5E0),(1.,0xFFF1EFE9)]);
+  ncCheekLight(E,g,ncRgba(248,245,233,0.88),225,225,221);
+  if leg {ncShadeLegs(E,g,125,128,137,0.31); }if ear {ncEarLining(E,g,pose,&SILVER_EAR,(0xFFA49494,0xFFC6B1AD),(0xFFA49494,0xFFC6B1AD)); }true
+ }
+fn devon_paint(E:&mut RigEngine,g:&mut DrawSink,pose:&Pose,leg:bool,ear:bool)->bool{
+  ncShading(E,g,&[(0.,0xFFE1D5C1),(0.56,0xFFF2E9D7),(1.,0xFFFAF1E1)]);
+  ncShoulderPatch(E,g,1.,0.26,0x46404A,12.);ncShoulderPatch(E,g,-1.,0.60,0xC28860,9.);
+  ncForeheadPaint(E,g);if leg {ncShadeLegs(E,g,175,151,132,0.20); }ncShortCurls(E,g);
+  if ear {ncEarLining(E,g,pose,&DEVON_EAR,(0xFFAA7776,0xFFDBADA9),(0xFFB8897C,0xFFE3B7A6)); }true
+ }
+fn longhair_paint(E:&mut RigEngine,g:&mut DrawSink,pose:&Pose,leg:bool,ear:bool)->bool{
   ncShading(E,g,&[(0.,0xFF535963),(0.5,0xFF69717A),(1.,0xFF838A93)]);
   let sk=&E.sk;let chest=project(sk.chest);let neck=project(sk.neck);
   let stops=[GradStop{t:0.,argb:ncArgb(0x989DA5)},GradStop{t:0.54,argb:ncRgba(139,145,155,0.72)},GradStop{t:1.,argb:ncRgba(139,145,155,0.)}];
   g.fillRectRadialFocal(chest.x-36.,chest.y-36.,72.,72.,chest.x,chest.y-3.,neck.x,neck.y+5.,1.,24.,&stops);
-  ncCheekLight(E,g,ncRgba(155,161,169,0.60),225,225,221);ncShadeLegs(E,g,38,43,52,0.34);
-  ncEarLining(E,g,pose,&LONGHAIR_EAR,(0xFF706673,0xFF97838B),(0xFF706673,0xFF97838B));
+  ncCheekLight(E,g,ncRgba(155,161,169,0.60),225,225,221);if leg {ncShadeLegs(E,g,38,43,52,0.34); }
+  if ear {ncEarLining(E,g,pose,&LONGHAIR_EAR,(0xFF706673,0xFF97838B),(0xFF706673,0xFF97838B)); }
   let neckLine=project(mix3(sk.chest,sk.neck,0.4));let nearSide=project(sk.chest+sk.back*(-6.));
   for i in 0..4{let x=neckLine.x+(i as f64-1.5)*5.2;let y=neckLine.y+8.+i as f64*1.2;
    g.st.cap=1;g.setStroke(if i%2!=0{ncRgba(51,56,65,0.27)}else{ncRgba(192,198,204,0.31)});g.st.lw=1.1;g.beginPath();g.moveTo(x-3.,y-4.);
@@ -300,8 +316,6 @@ impl AnimalHooks for LonghairHooks{
     g.quadraticCurveTo(center.x+x*2.-y*side*5.,center.y+y*2.+x*side*5.,center.x+x*5.-y*side*5.8,center.y+y*5.+x*side*5.8);g.stroke();}
   }true
  }
- fn face(&self,E:&mut RigEngine,g:&mut DrawSink,_:&Pose,_:f64,_:bool)->bool{ncNoseFace(E,g);true}
-}
 #[cfg(test)] mod tests{
  use super::*;use crate::animals_gen::skin_at;
  #[test]fn tail_profiles_and_species_hooks(){let s=skin_at(14).unwrap();let mut p=crate::pose::idleBasePose();LONGHAIR.pose(&mut p,&s.spec);let sk=solveSkeleton(&p,&s.spec,Some(&LONGHAIR));assert_eq!(sk.tr(0.),longhair_radius(0.));assert_eq!(sk.tr(6.),longhair_radius(0.5));assert_eq!(sk.tr(12.),longhair_radius(1.));assert_eq!(LONGHAIR.ears(1,&p.earL,false,&s.spec).unwrap().len(),17);}

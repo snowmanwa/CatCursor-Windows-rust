@@ -1,8 +1,11 @@
 //! Exact upstream sprite identities and clip metadata (MIT).
-//! Pinned upstream libook/CatCursor-Windows bd5ee05. Legacy 18 clip rows are
-//! deliberately unchanged; new rest-cycle clips have coat-specific metadata.
-use std::f64::consts::TAU;
-#[path="rest_clips.rs"] pub mod rest_clips;
+//! Runtime clip metadata and poses come from the validated v1.0 CCPACK,
+//! matching upstream v1.9.0 host scheduling. Host enum IDs, direction grids,
+//! procedural ball props, and transition policy remain stable. No old rest
+//! frame arrays are compiled into the production binary.
+use std::{f64::consts::TAU,sync::OnceLock,collections::HashMap};
+use crate::m2::{embedded::embedded_pack,pack::{Pack,Skin,Frame}};
+
 #[repr(u8)] #[derive(Debug,Clone,Copy,Eq,PartialEq,Hash)]
 pub enum Clip{Idle,Walk,Run,Sit,Loading,LieDown,Sleep,Wake,PawLeft,PawRight,PawBoth,SpinFall,Purr360,Stretch,Meow,Roll,Ball,BallFlip,NkPushIdle,NkIdle,NkSlowWalk,NkLastStep,NkPushLastStep,NkPushSlowWalk,NkPushWalk,NkPushRun,NkCircle,NkSitDown,NkSit,NkLieDown,NkEarFlickLeft,NkEarFlickRight,NkDoze,NkSleep,NkSleepTurn,NkSleepOnBack,NkWake,NkWakeFromBack,NkWakeRearStretch,NkRoll,NkSpinFall,NkProne,NkLookLeft,NkLookRight,NkLowerChin,NkChinDown,NkFollowFromSit,NkFollowFromProne,NkFollowFromChinDown,NkJumpAfterWake,NkSleep0,NkSleep1,NkSleep2,NkTurn0,NkTurn1,NkTurn2,NkWake0,NkWake1,NkWake2,NkRecover0,NkRecover1,NkRecover2,NkStretchRear0,NkStretchRear1,NkStretchRear2,NkRearRecover0,NkRearRecover1,NkRearRecover2}
 pub const CLIPS:[Clip;18]=[Clip::Idle,Clip::Walk,Clip::Run,Clip::Sit,Clip::Loading,Clip::LieDown,Clip::Sleep,Clip::Wake,Clip::PawLeft,Clip::PawRight,Clip::PawBoth,Clip::SpinFall,Clip::Purr360,Clip::Stretch,Clip::Meow,Clip::Roll,Clip::Ball,Clip::BallFlip];
@@ -37,9 +40,8 @@ impl Clip{
     pub fn meta_for(self,coat:u8)->Option<ClipMeta>{
         if coat>=15{return None;}
         let kind=self as usize;
-        if kind<18{return Some(META[kind]);}
-        let c=rest_clips::find_rest_clip(coat,self as u8)?;
-        Some(ClipMeta{key:clip_contract(kind as u32).name,dirs:c.dirs,count:c.count,nominal_seconds:c.duration,looping:c.looping})
+        if matches!(kind,16|17){return Some(META[kind]);}
+        runtime_index().ok()?.clips[coat as usize][kind].map(|c|c.meta)
     }
 }
 /// Equivalent to upstream Clip::at: signed half ties round away from zero;
@@ -53,19 +55,148 @@ pub fn sprite_id(coat:u8,clip:Clip,yaw:f64,progress:f64)->u32{
  let f=if progress.is_finite(){(progress*meta.count as f64).trunc().clamp(0.,(meta.count-1)as f64)as u32}else{0};
  ((clip as u32)<<16)|((if matches!(clip,Clip::Ball|Clip::BallFlip){0}else{coat as u32})<<12)|(d*meta.count+f)
 }
-/// SpriteSupply::frameIds order: legacy cat clips, then eligible own rest
-/// clips followed by shared rest/gait clips, then interleaved prop frames.
+/// Upstream v1.9 SpriteSupply::frameIds: classic and eligible rest clips in
+/// numeric kind order, then interleaved procedural prop frames.
 pub fn frame_ids(coat:u8)->Vec<u32>{
  if coat>=15{return vec![];}
  let mut ids=Vec::with_capacity(if supports_rest_cycle(coat){5554}else{1698});
- for kind in 0..16{let m=META[kind];for local in 0..m.dirs*m.count{ids.push((kind as u32)<<16|(coat as u32)<<12|local);}}
- if supports_rest_cycle(coat){
-    for c in rest_clips::own_clips(coat).iter().chain(rest_clips::SHARED.iter()){
-        for local in 0..c.dirs*c.count {ids.push((c.kind as u32)<<16|(coat as u32)<<12|local);}
-    }
+ let Ok(index)=runtime_index()else{return vec![];};
+ for (kind,c) in index.clips[coat as usize].iter().enumerate(){
+    if let Some(c)=c{let m=c.meta;for local in 0..m.dirs*m.count{ids.push((kind as u32)<<16|(coat as u32)<<12|local);}}
  }
  for f in 0..32{ids.push(16<<16|f);ids.push(17<<16|f);} ids
 }
+// The state machine addresses numeric coat/clip IDs, which are a host ABI.
+// Resolve those IDs explicitly against the official pack rather than trusting
+// incidental pack sort order or guessing a direction count from frame count.
+pub const SKIN_KEYS:[&str;15]=["black","orange","calico","golden","panda","maodie","dog","pug","dachshund","retriever","hamster","rabbit","silver","devon","longhair"];
+fn host_dirs(kind:usize)->u32{
+    if kind<18 {META[kind].dirs}
+    else if (18..=25).contains(&kind){16}
+    else if kind==39||kind==40{8}
+    else{1}
+}
+fn packed_meta(kind:usize,c:&crate::m2::pack::Clip)->Result<ClipMeta,String>{
+    let dirs=host_dirs(kind);
+    let count=u32::try_from(c.frame_count).map_err(|_|"clip frame count out of range")?;
+    if count==0||count%dirs!=0||count>4096{return Err(format!("invalid host frame grid for {}",c.id))}
+    Ok(ClipMeta{
+        key:if kind<18{META[kind].key}else{clip_contract(kind as u32).name},
+        dirs,count:count/dirs,nominal_seconds:c.duration,looping:c.looped,
+    })
+}
+#[derive(Clone,Copy)]struct IndexedClip{meta:ClipMeta,gait_start:Option<usize>}
+struct RuntimeIndex{
+    // Only scheduler metadata and precisely widened f32 gait samples remain
+    // resident when a baked cache is ready. No retained full decoded pack.
+    clips:[[Option<IndexedClip>;68];15],
+    scales:[f64;15],
+    gait_rows:Box<[[f32;70]]>,
+}
+static RUNTIME_INDEX:OnceLock<Result<RuntimeIndex,String>>=OnceLock::new();
+
+fn role_name(r:ClipRole)->&'static str{match r{
+ ClipRole::Unknown=>"unknown",ClipRole::Idle=>"idle",ClipRole::Locomotion=>"locomotion",
+ ClipRole::Push=>"push",ClipRole::Rest=>"rest",ClipRole::Sleep=>"sleep",ClipRole::Wake=>"wake",
+ ClipRole::Recovery=>"recovery",ClipRole::Gesture=>"gesture",ClipRole::Action=>"action",ClipRole::Prop=>"prop",
+}}
+fn placement_name(p:PlacementClass)->&'static str{match p{
+ PlacementClass::StableEnvelope=>"stable_envelope",PlacementClass::ExactSilhouette=>"exact_silhouette",PlacementClass::Interactive=>"interactive",
+}}
+fn family_name(f:GaitFamily)->&'static str{match f{GaitFamily::None=>"none",GaitFamily::FollowGait=>"follow_gait"}}
+impl RuntimeIndex{
+ fn from_pack(pack:&Pack)->Result<Self,String>{
+    // Host policies are defined by the upstream controller; verify these
+    // static IDs/semantics against the pack contract table. A mismatched host
+    // and pack fails closed instead of silently changing scheduler behavior.
+    for host in CONTRACTS.iter(){
+        let p=pack.contracts.iter().find(|c|c.id==host.name).ok_or_else(||format!("missing host contract {}",host.name))?;
+        let transition=if host.blend_tau>0.{"blend"}else{"cut"};
+        if p.role!=role_name(host.role)||p.placement!=placement_name(host.placement)||p.gait_family!=family_name(host.family)||p.transition!=transition{
+            return Err(format!("host contract mismatch {}",host.name));
+        }
+    }
+    let mut index=Self{clips:[[None;68];15],scales:[0.;15],gait_rows:Vec::new().into_boxed_slice()};
+    let mut gait_rows=Vec::<[f32;70]>::new();
+    let mut seen=HashMap::<(usize,usize),usize>::new();
+    let mut skin_count=0usize;
+    for (coat,key) in SKIN_KEYS.iter().enumerate(){
+      let skin=pack.skin(key).ok_or_else(||format!("missing host skin {key}"))?;skin_count+=1;
+      let scale=if skin.animal_scale>0.{skin.animal_scale}else{1.};
+      if !scale.is_finite(){return Err(format!("invalid scale {key}"));}
+      index.scales[coat]=scale;
+      for kind in 0..68 {
+        if matches!(kind,16|17)||kind>=18&&!supports_rest_cycle(coat as u8){continue;}
+        let name=clip_contract(kind as u32).name;
+        let Some(c)=pack.clip(skin,name)else{
+          if kind<16{return Err(format!("missing host classic {key}/{name}"));}
+          continue;
+        };
+        let meta=packed_meta(kind,c)?;
+        let gait_start=if is_stable_gait(kind as u32){
+          let frame_key=(c.frame_start,c.frame_count);
+          if let Some(&old)=seen.get(&frame_key){Some(old)}
+          else{
+            let rows=pack.frames.get(c.frame_start..c.frame_start+c.frame_count).ok_or("gait frame range out of bounds")?;
+            // The stable envelope contract requires no prop/placement or
+            // tail overrides; v1 production samples satisfy this invariant.
+            if rows.iter().any(|r|r.board!=0.||r.height!=0.||r.fold!=0.||r.tail_index>=0){None}
+            else{
+              let first=gait_rows.len();
+              gait_rows.extend(rows.iter().map(|r|r.pose.map(|n|n as f32)));
+              seen.insert(frame_key,first);Some(first)
+            }
+          }
+        }else{None};
+        index.clips[coat][kind]=Some(IndexedClip{meta,gait_start});
+      }
+    }
+    if skin_count!=15{return Err("required 15 host skins missing".into());}
+    index.gait_rows=gait_rows.into_boxed_slice();
+    Ok(index)
+ }
+}
+/// Initialize with the already validated production pack at application startup.
+pub fn initialize_runtime(pack:&Pack)->Result<(),String>{
+ RUNTIME_INDEX.get_or_init(||RuntimeIndex::from_pack(pack)).as_ref().map(|_|()).map_err(Clone::clone)
+}
+fn runtime_index()->Result<&'static RuntimeIndex,String>{
+ RUNTIME_INDEX.get_or_init(||embedded_pack().and_then(|p|RuntimeIndex::from_pack(&p))).as_ref().map_err(Clone::clone)
+}
+pub fn skin_scale(coat:u8)->Result<f64,String>{
+ runtime_index()?.scales.get(coat as usize).copied().ok_or("invalid host coat".into())
+}
+/// Compact immutable stable gait lookup; no rasterizer or full decoded pack.
+pub fn gait_pose(id:u32)->Result<[f64;70],String>{
+ let kind=(id>>16)as usize;let coat=((id>>12)&15)as usize;let local=(id&4095)as usize;
+ let index=runtime_index()?;
+ let c=index.clips.get(coat).and_then(|a|a.get(kind)).copied().flatten().ok_or("invalid gait id")?;
+ let first=c.gait_start.ok_or("clip has no stable gait pose")?;
+ if local>=(c.meta.dirs*c.meta.count)as usize{return Err("gait frame out of bounds".into())}
+ let row=index.gait_rows.get(first+local).ok_or("gait row out of bounds")?;
+ Ok(row.map(|n|n as f64))
+}
+/// Diagnostics report the exact immutable gait allocation, not whole process RSS.
+pub fn retained_gait_bytes()->Result<usize,String>{
+ Ok(runtime_index()?.gait_rows.len()*std::mem::size_of::<[f32;70]>())
+}
+pub struct FrameRef<'a>{
+ pub skin:&'a Skin,pub frame:&'a Frame,pub meta:ClipMeta,pub kind:usize,pub coat:u8,pub local:u32,
+}
+/// Typed selection for foreground and bake rendering using their retained Arc.
+pub fn frame_for_id(pack:&Pack,id:u32)->Result<FrameRef<'_>,String>{
+ let kind=(id>>16)as usize;let coat=((id>>12)&15)as u8;let local=id&4095;
+ let key=SKIN_KEYS.get(coat as usize).ok_or("invalid host coat")?;
+ if kind>=68||matches!(kind,16|17)||kind>=18&&!supports_rest_cycle(coat){return Err("unsupported animal frame kind".into())}
+ let skin=pack.skin(key).ok_or("skin missing from asset pack")?;
+ let name=clip_contract(kind as u32).name;
+ let clip=pack.clip(skin,name).ok_or("clip missing from asset pack")?;
+ let meta=packed_meta(kind,clip)?;
+ if local>=meta.dirs*meta.count{return Err("local frame out of range".into())}
+ let frame=pack.frames.get(clip.frame_start+local as usize).ok_or("frame index out of range")?;
+ Ok(FrameRef{skin,frame,meta,kind,coat,local})
+}
+
 #[derive(Clone,Copy,Debug,Eq,PartialEq)] pub enum ClipRole{Unknown,Idle,Locomotion,Push,Rest,Sleep,Wake,Recovery,Gesture,Action,Prop}
 #[derive(Clone,Copy,Debug,Eq,PartialEq)] pub enum PlacementClass{StableEnvelope,ExactSilhouette,Interactive}
 #[derive(Clone,Copy,Debug,Eq,PartialEq)] pub enum GaitFamily{None,FollowGait}
@@ -163,7 +294,7 @@ pub fn advance_gait_pose(smooth:&mut[f64;70],target:&[f64;70],alpha:f64){
  #[test]fn complete_ids(){
     let expected=[5192,5192,1698,1698,1698,1698,1698,1698,1698,1698,1698,1698,5554,5531,5520];
     for coat in 0..15 {let ids=frame_ids(coat);let n=expected[coat as usize];assert_eq!(ids.len(),n);assert_eq!(ids.iter().filter(|v|**v>>16==4).count(),18);assert_eq!(ids[n-64],16<<16);assert_eq!(ids[n-63],17<<16);assert_eq!(ids[n-1],17<<16|31);assert_eq!(ids.iter().copied().collect::<std::collections::HashSet<_>>().len(),n);
-        if supports_rest_cycle(coat){assert_eq!(ids[1634]>>16,rest_clips::own_clips(coat)[0].kind as u32);}else{assert_eq!(ids[1634]>>16,16);}
+        if supports_rest_cycle(coat){assert_eq!(ids[1634]>>16,Clip::NkPushIdle as u32);}else{assert_eq!(ids[1634]>>16,16);}
         for id in ids{ let c=Clip::from_kind(id>>16).unwrap(); let m=c.meta_for(coat).unwrap();assert!((id&4095)<m.count*m.dirs); }
     }
  }
@@ -185,4 +316,24 @@ pub fn advance_gait_pose(smooth:&mut[f64;70],target:&[f64;70],alpha:f64){
     assert_eq!(yaw_remainder(TAU*1.5),-TAU*0.5);
     assert_eq!(yaw_remainder(-TAU*1.5),TAU*0.5);
  }
+ #[test]fn pack_frame_dispatch_and_compact_gait(){
+   let p=embedded_pack().expect("validated official production pack");
+   initialize_runtime(&p).unwrap();
+   assert_eq!(retained_gait_bytes().unwrap(),2_128_000);
+   let mut seen=0usize; let mut stable=0usize;
+   for coat in 0..15u8{
+      for id in frame_ids(coat){
+         let kind=id>>16;if matches!(kind,16|17){continue;}
+         let f=frame_for_id(&p,id).unwrap();
+         let m=Clip::from_kind(kind).unwrap().meta_for(coat).unwrap();
+         assert_eq!((m.dirs,m.count,m.nominal_seconds.to_bits(),m.looping),(f.meta.dirs,f.meta.count,f.meta.nominal_seconds.to_bits(),f.meta.looping));
+         if is_stable_gait(kind){assert_eq!(gait_pose(id).unwrap().map(f64::to_bits),f.frame.pose.map(f64::to_bits));stable+=1;}
+         seen+=1;
+      }
+   }
+   assert_eq!(seen, 2*5192+10*1698+5554+5531+5520-15*64);assert!(stable>10_000);
+   assert!(frame_for_id(&p,u32::MAX).is_err());
+   assert!(gait_pose(sprite_id(0,Clip::NkSit,0.,0.)).is_err());
+ }
+
 }

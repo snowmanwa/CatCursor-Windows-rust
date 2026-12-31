@@ -17,6 +17,7 @@
 #[cfg(windows)] #[path="../src/retriever_exact.rs"] mod retriever_exact;
 #[cfg(windows)] #[path="../src/small_exact.rs"] mod small_exact;
 #[cfg(windows)] #[path="../src/clip_index.rs"] mod clip_index;
+#[cfg(windows)] #[path="../src/m2/mod.rs"] mod m2;
 #[cfg(windows)] #[path="../src/yarn_draw.rs"] mod yarn_draw;
 #[cfg(windows)] #[path="../src/rig_render.rs"] mod rig_render;
 #[cfg(windows)] #[path="../src/render.rs"] mod render;
@@ -119,4 +120,4 @@ pub fn run(){
  println!("PASS modern actual native owner-draw UI, 15 animal cards, packed atomic apply/reset, pointer/rate/size/opacity/toggles/language, startup event only, preview/paused/quiet/draft-sound guards, both theme screenshots and scroll.");
 }
 }
-#[cfg(windows)]fn main(){win::run();}
+#[cfg(windows)]fn main(){{let asset=m2::embedded::embedded_pack().expect("embedded CatPack");clip_index::initialize_runtime(&asset).expect("pack runtime index");}win::run();}

@@ -1,11 +1,16 @@
 //! Versioned independent pure-Rust frame cache. Baking never runs on UI thread.
 use crate::render::{self, Frame, frame_ids};
 use std::{collections::HashMap,fs::{self,File,OpenOptions},io::{Read,Write,Seek,SeekFrom,BufWriter},path::{Path,PathBuf},rc::Rc,sync::{Arc,Mutex,Condvar,atomic::{AtomicU64,AtomicUsize,AtomicBool,Ordering}},thread,time::{Duration,Instant}};
-// v1.8.2 source c8576842 made crop/canvas and rabbit ears independent of render order.
-// The record layout is unchanged; v7 pixels depend on old history, so isolate v8
-// and never consume, prune or overwrite older directories. Preferences are unchanged.
-const MAGIC: &[u8;8]=b"CCRP0008";
-const REV:&str="frame-cache-v8";
+// v0.9 uses the official spec-v1.0 pack, whose f32 source poses are not
+// byte-identical to the legacy procedural f64 rig. Never consume, prune or
+// overwrite v7/v8 caches, including historical rabbit order-independent
+// pixels. A different pack digest has a different namespace AND header;
+// changing renderer semantics independently of the pack requires a new REV.
+use crate::m2::embedded::EMBEDDED_PACK_SHA256;
+const MAGIC: &[u8;8]=b"CCRP0009";
+const REV:&str="frame-cache-v9";
+const HEADER_BYTES:u64=24+64;
+pub fn cache_namespace()->String{format!("{REV}-{EMBEDDED_PACK_SHA256}")}
 const MAX_IMAGE:u32=1024;
 const MAX_ENCODED:usize=5*1024*1024;
 const MAX_FILE:u64=128*1024*1024;
@@ -53,17 +58,21 @@ struct Signal{pending:Option<Job>,stop:bool,status:BakeStatus,ready:Option<(u64,
 struct Shared{generation:AtomicU64,signal:Mutex<Signal>,wake:Condvar,chosen:AtomicUsize,live:AtomicUsize,elapsed_ms:AtomicU64,running:AtomicBool}
 fn lock(s:&Shared)->std::sync::MutexGuard<'_,Signal>{s.signal.lock().unwrap_or_else(|e|e.into_inner())}
 fn active(s:&Shared,j:Job)->bool{s.generation.load(Ordering::Acquire)==j.generation}
-fn root_dir()->Option<PathBuf>{std::env::var_os("LOCALAPPDATA").filter(|v|!v.is_empty()).map(|p|PathBuf::from(p).join("CatCursorPure").join(REV))}
+fn root_dir()->Option<PathBuf>{std::env::var_os("LOCALAPPDATA").filter(|v|!v.is_empty()).map(|p|PathBuf::from(p).join("CatCursorPure").join(cache_namespace()))}
 fn ioerr(e:std::io::Error)->String{e.to_string()}
 fn read_u32(f:&mut File)->Result<u32,String>{let mut b=[0;4];f.read_exact(&mut b).map_err(ioerr)?;Ok(u32::from_le_bytes(b))}
 fn write_u32(f:&mut impl Write,v:u32)->Result<(),String>{f.write_all(&v.to_le_bytes()).map_err(ioerr)}
 fn read_u64(f:&mut File)->Result<u64,String>{let mut b=[0;8];f.read_exact(&mut b).map_err(ioerr)?;Ok(u64::from_le_bytes(b))}
 fn write_u64(f:&mut impl Write,v:u64)->Result<(),String>{f.write_all(&v.to_le_bytes()).map_err(ioerr)}
+fn write_header(f:&mut impl Write,t:Target,count:usize)->Result<(),String>{
+ f.write_all(MAGIC).map_err(ioerr)?;write_u32(f,t.coat as u32)?;write_u64(f,t.scale)?;write_u32(f,count as u32)?;
+ f.write_all(EMBEDDED_PACK_SHA256.as_bytes()).map_err(ioerr)
+}
 fn valid_dims(w:u32,h:u32)->bool{w>0&&h>0&&w<=MAX_IMAGE&&h<=MAX_IMAGE}
 fn png_size(data:&[u8],w:u32,h:u32)->bool{data.len()>=24&&data[..8]==[137,80,78,71,13,10,26,10]&&data[8..16]==[0,0,0,13,73,72,68,82]&&data[16..20]==w.to_be_bytes()&&data[20..24]==h.to_be_bytes()}
 fn encode(frame:&Frame)->Result<Vec<u8>,String>{if !valid_dims(frame.width,frame.height)||frame.pixels.len()!=frame.width as usize*frame.height as usize*4{return Err("invalid renderer frame".into())}let mut rgba=frame.pixels.clone();for p in rgba.chunks_exact_mut(4){p.swap(0,2)}let size=tiny_skia::IntSize::from_wh(frame.width,frame.height).ok_or("invalid frame size")?;let pix=tiny_skia::Pixmap::from_vec(rgba,size).ok_or("invalid pixel buffer")?;let bytes=pix.encode_png().map_err(|e|e.to_string())?;if bytes.len()>MAX_ENCODED{return Err("frame PNG too large".into())}Ok(bytes)}
 fn decode(data:&[u8],r:Record)->Result<Frame,String>{if !valid_dims(r.w,r.h)||!png_size(data,r.w,r.h){return Err("invalid cached PNG".into())}let pix=tiny_skia::Pixmap::decode_png(data).map_err(|e|e.to_string())?;if pix.width()!=r.w||pix.height()!=r.h{return Err("cache dimension mismatch".into())}let mut bgra=pix.take();for p in bgra.chunks_exact_mut(4){p.swap(0,2)}Frame::from_pixels(r.w,r.h,r.x,r.y,bgra)}
-fn inspect(path:&Path,t:Target)->Result<Disk,String>{let mut f=File::open(path).map_err(ioerr)?;let size=f.metadata().map_err(ioerr)?.len();if size>MAX_FILE||size<24{return Err("invalid cache length".into())}let mut magic=[0;8];f.read_exact(&mut magic).map_err(ioerr)?;let ids=frame_ids(t.coat);if &magic!=MAGIC||read_u32(&mut f)?!=t.coat as u32||read_u64(&mut f)?!=t.scale||read_u32(&mut f)?!=ids.len() as u32{return Err("unsupported cache header".into())}let mut records=HashMap::with_capacity(ids.len());for expected in ids{let id=read_u32(&mut f)?;let x=read_u32(&mut f)? as i32;let y=read_u32(&mut f)? as i32;let w=read_u32(&mut f)?;let h=read_u32(&mut f)?;let len=read_u32(&mut f)?;let off=f.stream_position().map_err(ioerr)?;let end=off.checked_add(len as u64).ok_or("cache overflow")?;if id!=expected||!valid_dims(w,h)||x.unsigned_abs()>4096||y.unsigned_abs()>4096||len<24||len as usize>MAX_ENCODED||end>size{return Err("invalid cache record".into())}let mut header=[0;24];f.read_exact(&mut header).map_err(ioerr)?;if !png_size(&header,w,h){return Err("invalid cache PNG header".into())}records.insert(id,Record{x,y,w,h,off,len});f.seek(SeekFrom::Start(end)).map_err(ioerr)?;}if f.stream_position().map_err(ioerr)?!=size{return Err("unexpected cache trailing data".into())}Ok(Disk{path:path.to_owned(),records})}
+fn inspect(path:&Path,t:Target)->Result<Disk,String>{let mut f=File::open(path).map_err(ioerr)?;let size=f.metadata().map_err(ioerr)?.len();if size>MAX_FILE||size<24{return Err("invalid cache length".into())}let mut magic=[0;8];f.read_exact(&mut magic).map_err(ioerr)?;if &magic!=MAGIC||size<HEADER_BYTES{return Err("unsupported cache header".into())}let ids=frame_ids(t.coat);if read_u32(&mut f)?!=t.coat as u32||read_u64(&mut f)?!=t.scale||read_u32(&mut f)?!=ids.len() as u32{return Err("unsupported cache header".into())}let mut digest=[0u8;64];f.read_exact(&mut digest).map_err(ioerr)?;if digest.as_slice()!=EMBEDDED_PACK_SHA256.as_bytes(){return Err("cache pack identity mismatch".into())}let mut records=HashMap::with_capacity(ids.len());for expected in ids{let id=read_u32(&mut f)?;let x=read_u32(&mut f)? as i32;let y=read_u32(&mut f)? as i32;let w=read_u32(&mut f)?;let h=read_u32(&mut f)?;let len=read_u32(&mut f)?;let off=f.stream_position().map_err(ioerr)?;let end=off.checked_add(len as u64).ok_or("cache overflow")?;if id!=expected||!valid_dims(w,h)||x.unsigned_abs()>4096||y.unsigned_abs()>4096||len<24||len as usize>MAX_ENCODED||end>size{return Err("invalid cache record".into())}let mut header=[0;24];f.read_exact(&mut header).map_err(ioerr)?;if !png_size(&header,w,h){return Err("invalid cache PNG header".into())}records.insert(id,Record{x,y,w,h,off,len});f.seek(SeekFrom::Start(end)).map_err(ioerr)?;}if f.stream_position().map_err(ioerr)?!=size{return Err("unexpected cache trailing data".into())}Ok(Disk{path:path.to_owned(),records})}
 impl Disk{fn load(&self,id:u32)->Result<Option<Frame>,String>{let Some(r)=self.records.get(&id).copied()else{return Ok(None)};let mut f=File::open(&self.path).map_err(ioerr)?;f.seek(SeekFrom::Start(r.off)).map_err(ioerr)?;let mut data=vec![0;r.len as usize];f.read_exact(&mut data).map_err(ioerr)?;decode(&data,r).map(Some)}}
 fn prune(dir:&Path,keep:&Path){let Ok(entries)=fs::read_dir(dir)else{return};let mut items:Vec<_>=entries.flatten().filter_map(|e|{let p=e.path();let n=p.file_name()?.to_str()?;if !n.starts_with("cat-")||!n.ends_with(".ccrp"){return None}let m=e.metadata().ok()?;if !m.is_file(){return None}Some((m.modified().ok(),m.len(),p))}).collect();items.sort_by_key(|e|e.0);let mut bytes=items.iter().map(|x|x.1).sum::<u64>();let mut n=items.len();for (_,size,path) in items{if bytes<=MAX_DISK&&n<=8{break}if path!=keep&&fs::remove_file(path).is_ok(){bytes=bytes.saturating_sub(size);n-=1}}}
 // Once a staging file is created, remove it on every error/cancellation/panic.
@@ -129,6 +138,12 @@ fn bake(s:&Shared,j:Job,dir:&Path)->Result<Disk,String>{
  if let Ok(d)=inspect(&path,j.target){return Ok(d)}
  let ids=frame_ids(j.target.coat);
  let n=j.workers.clamp(1,MAX_BAKE_WORKERS).min(ids.len());if n==0{return Err("empty frame list".into())}
+ // Cold-only asset ownership. Hold one validated immutable pack through
+ // worker launch/join so independent sessions cannot repeatedly decode even
+ // if a worker exits early. The weak loader retains no strong reference;
+ // valid warm disk hits returned above without touching the full asset data.
+ if !active(s,j){return Err("cancelled".into())}
+ let pack_guard=crate::m2::embedded::embedded_pack()?;
  {let _a=lock(s);if !active(s,j){return Err("cancelled".into())}s.chosen.store(n,Ordering::Release);}
  let seq=STAGING_SEQ.fetch_add(1,Ordering::Relaxed);
  let temp=dir.join(format!("staging-{}-{}-{seq}.tmp",std::process::id(),j.generation));
@@ -136,8 +151,8 @@ fn bake(s:&Shared,j:Job,dir:&Path)->Result<Disk,String>{
  let f=OpenOptions::new().write(true).create_new(true).open(&temp).map_err(ioerr)?;
  staging.0=Some(temp.clone());
  let mut f=BufWriter::with_capacity(64*1024,f);
- f.write_all(MAGIC).map_err(ioerr)?;write_u32(&mut f,j.target.coat as u32)?;write_u64(&mut f,j.target.scale)?;write_u32(&mut f,ids.len() as u32)?;
- let stage=(Mutex::new(Stage{file:f,next:0,bytes:24,failure:None}),Condvar::new());
+ write_header(&mut f,j.target,ids.len())?;
+ let stage=(Mutex::new(Stage{file:f,next:0,bytes:HEADER_BYTES,failure:None}),Condvar::new());
  let next=AtomicUsize::new(0);
  thread::scope(|scope|{
   let mut workers=Vec::with_capacity(n);
@@ -155,7 +170,10 @@ fn bake(s:&Shared,j:Job,dir:&Path)->Result<Disk,String>{
   }
   for h in workers{if h.join().is_err(){fail_stage(&stage,"bake worker panicked".into())}}
  });
- // All workers are joined: no native worker resources survive ready/cancel.
+ // All workers are joined: no native worker or coordinator pack reference
+ // survives ready/cancel. A legitimate active foreground session can still
+ // own the shared Arc until FrameCache observes ready and drops it.
+ drop(pack_guard);
  let mut a=stage.0.into_inner().unwrap_or_else(|e|e.into_inner());
  if !active(s,j){return Err("cancelled".into())}
  if let Some(e)=a.failure.take(){return Err(e)}
@@ -330,7 +348,7 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
   assert_eq!(c.diagnostic_resources(),(false,true,true));drop(c);
   assert_eq!(fs::read_dir(&root).unwrap().count(),1);fs::remove_dir_all(root).unwrap();
  }
- #[test]fn exact_dpi_scale_key(){for dpi in [1.,1.25,1.5,1.75,2.]{for sz in [55.,78.,116.]{let k=Target::new(0,dpi*sz/200.).unwrap();assert_eq!(k.value().to_bits(),(dpi*sz/200.).to_bits());}}assert_ne!(Target::new(0,0.34375),Target::new(0,0.3438));assert_eq!(MAGIC,b"CCRP0008");assert_eq!(REV,"frame-cache-v8");assert!(Target::new(14,0.275).is_some());assert!(Target::new(15,0.275).is_none());}
+ #[test]fn exact_dpi_scale_key(){for dpi in [1.,1.25,1.5,1.75,2.]{for sz in [55.,78.,116.]{let k=Target::new(0,dpi*sz/200.).unwrap();assert_eq!(k.value().to_bits(),(dpi*sz/200.).to_bits());}}assert_ne!(Target::new(0,0.34375),Target::new(0,0.3438));assert_eq!(MAGIC,b"CCRP0009");assert_eq!(REV,"frame-cache-v9");assert_eq!(EMBEDDED_PACK_SHA256.len(),64);assert!(EMBEDDED_PACK_SHA256.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase()));assert!(Target::new(14,0.275).is_some());assert!(Target::new(15,0.275).is_none());}
  #[test]fn ids_match_upstream(){
   // Pinned C++ frameIds order: legacy 1634, coat-specific new clips, shared
   // new clips, then coat-independent yarn/flip interleaved (64).
@@ -339,10 +357,20 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
   assert!(frame_ids(15).is_empty());
  }
  #[test]fn old_magic_rejected_even_on_same_path(){
-  let p=std::env::temp_dir().join(format!("catcursor-cache-old-format-{}-{:?}.ccrp",std::process::id(),std::thread::current().id()));
-  // Enough header and a valid exact scale/coat, but obsolete magic must fail.
-  let t=Target::new(14,0.275).unwrap();let mut f=OpenOptions::new().write(true).create_new(true).open(&p).unwrap();f.write_all(b"CCRP0007").unwrap();write_u32(&mut f,14).unwrap();write_u64(&mut f,t.scale).unwrap();write_u32(&mut f,frame_ids(14).len() as u32).unwrap();drop(f);
-  let bad=inspect(&p,t).err().unwrap();fs::remove_file(&p).unwrap();assert_eq!(bad,"unsupported cache header");
+  let t=Target::new(14,0.275).unwrap();
+  for (label,magic) in [("v7",b"CCRP0007"),("v8",b"CCRP0008")]{
+   let p=std::env::temp_dir().join(format!("catcursor-cache-old-{label}-{}-{:?}.ccrp",std::process::id(),std::thread::current().id()));
+   let mut f=OpenOptions::new().write(true).create_new(true).open(&p).unwrap();f.write_all(magic).unwrap();write_u32(&mut f,14).unwrap();write_u64(&mut f,t.scale).unwrap();write_u32(&mut f,frame_ids(14).len() as u32).unwrap();drop(f);
+   let original=fs::read(&p).unwrap();let bad=inspect(&p,t).err().unwrap();assert_eq!(fs::read(&p).unwrap(),original);
+   fs::remove_file(&p).unwrap();assert_eq!(bad,"unsupported cache header");
+  }
+ }
+ #[test]fn cache_v9_digest_must_match_even_on_same_path(){
+  let p=std::env::temp_dir().join(format!("catcursor-cache-foreign-digest-{}-{:?}.ccrp",std::process::id(),std::thread::current().id()));
+  let t=Target::new(0,0.275).unwrap();let mut f=OpenOptions::new().write(true).create_new(true).open(&p).unwrap();
+  write_header(&mut f,t,frame_ids(t.coat).len()).unwrap();f.seek(SeekFrom::Start(24)).unwrap();f.write_all(&[b'0';64]).unwrap();drop(f);
+  assert_eq!(fs::metadata(&p).unwrap().len(),HEADER_BYTES);
+  let bad=inspect(&p,t).err().unwrap();fs::remove_file(&p).unwrap();assert_eq!(bad,"cache pack identity mismatch");
  }
  #[test]fn gait_pose_lookup_is_pure(){let c=FrameCache::new();for coat in 0..15u8{
   let id=(coat as u32)<<12;let p=c.gait_pose(id,0.275).unwrap();assert!(p.iter().all(|v|v.is_finite()),"coat {coat}");
@@ -399,7 +427,7 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
   let data=encode(&Frame::from_pixels(1,1,0,0,vec![0;4]).unwrap()).unwrap();
   for t in [a,b]{
    let mut f=BufWriter::new(File::create(root.join(t.file())).unwrap());let ids=frame_ids(t.coat);
-   f.write_all(MAGIC).unwrap();write_u32(&mut f,t.coat as u32).unwrap();write_u64(&mut f,t.scale).unwrap();write_u32(&mut f,ids.len() as u32).unwrap();
+   write_header(&mut f,t,ids.len()).unwrap();
    for id in ids{for v in [id,0,0,1,1,data.len() as u32]{write_u32(&mut f,v).unwrap()}f.write_all(&data).unwrap()}
    f.flush().unwrap();
   }
