@@ -1,6 +1,6 @@
 //! Pure Rust pet assembly: procedural frames, native GDI DIB presentation, motion and audio.
 //! No C++ handle, C ABI renderer, prebuilt sprite binary, or embedded JavaScript.
-use crate::{audio_native::AudioPlayer,cache::FrameCache,config::Settings,host::{self,H,Point},motion::{Motion,Screen,Draw,SoundCue,TightFollow,MotionFrames},render::Frame};
+use crate::{audio_native::AudioPlayer,cache::FrameCache,config::Settings,host::{self,H,Point},motion::{Motion,Screen,Draw,SoundCue,TightFollow,MotionFrames,SettledFrame,ReuseSettled},render::Frame};
 pub use crate::cache::BakeStatus;
 use std::{mem::size_of,ptr::{null_mut,copy_nonoverlapping},rc::Rc};
 #[derive(Default,Clone,Copy)] pub struct PetState{pub x:i32,pub y:i32,pub drag:i32,pub dpi:f64}
@@ -45,9 +45,9 @@ impl MotionFrames for FrameCache{
  fn smoothed_frame(&mut self,id:u32,pose:&[f64;70],scale:f64)->Result<Rc<Frame>,String>{FrameCache::smoothed_frame(self,id,pose,scale)}
  fn end_transition(&mut self){self.end_gait_transition();}
 }
-pub struct Pet{motion:Motion,cache:FrameCache,audio:AudioPlayer,cat:Layer,yarn:Layer,settings:Settings,audible:bool}
+pub struct Pet{motion:Motion,cache:FrameCache,audio:AudioPlayer,cat:Layer,yarn:Layer,settings:Settings,audible:bool,settled:Option<SettledFrame>,settled_reused:bool}
 impl Pet{
- pub fn new(cat:H,yarn:H)->Result<Self,String>{Ok(Self{motion:Motion::default(),cache:FrameCache::new(),audio:AudioPlayer::new(),cat:Layer::new(cat)?,yarn:Layer::new(yarn)?,settings:Settings::default(),audible:false})}
+ pub fn new(cat:H,yarn:H)->Result<Self,String>{Ok(Self{motion:Motion::default(),cache:FrameCache::new(),audio:AudioPlayer::new(),cat:Layer::new(cat)?,yarn:Layer::new(yarn)?,settings:Settings::default(),audible:false,settled:None,settled_reused:false})}
  /// Pure presentation change. Next scheduled render applies the new alpha;
  /// neither the active animation nor exact frame/bake identities depend on it.
  pub fn set_opacity_live(&mut self,opacity:u8)->Result<(),String>{
@@ -63,7 +63,7 @@ impl Pet{
   // The next active render requests the real exact DPI/size target. Inactive
   // edits do not create a stale worker for the previous display or animal.
   if target_changed{
-   self.cache.cancel();self.cache.set_sleep_cache(false);
+   self.settled=None;self.cache.cancel();self.cache.set_sleep_cache(false);
    if !s.baked{self.cache.clear();}
    self.cat.reset();self.yarn.reset();
   }
@@ -75,13 +75,16 @@ impl Pet{
   Ok(())
  }
  fn cue(&mut self,s:SoundCue){if s.stop_happy{self.audio.stop_happy();}if s.start_happy&&self.settings.sounds&&self.audible{self.audio.turn(self.settings.coat,2.6);}}
- pub fn render(&mut self,p:(i32,i32),t:f64,dt:f64)->Result<f64,String>{let sc=screen(self.motion.placement_screen_point(p,t,self.settings.size));if self.settings.baked{self.cache.set_target(self.settings.coat,sc.scale(self.settings.size));}let settings=self.settings;let cache=&mut self.cache;let step=self.motion.tick_with_frames(p,t,dt,sc,settings.coat,settings.size,settings.opacity,settings.sounds&&self.audible,cache)?;cache.set_sleep_cache(self.motion.deep_sleep());self.cue(step.cues);self.cat.show(&step.cat)?;if let Some(yarn)=step.yarn{let was_hidden=!self.yarn.shown;self.yarn.show(&yarn)?;if was_hidden{unsafe{SetWindowPos(self.cat.hwnd,-1isize as H,0,0,0,0,0x1|0x2|0x10|0x200);}}}else{self.yarn.hide();}Ok(step.period)}
+ pub fn render(&mut self,p:(i32,i32),t:f64,dt:f64)->Result<f64,String>{let sc=screen(self.motion.placement_screen_point(p,t,self.settings.size));if self.settings.baked{self.cache.set_target(self.settings.coat,sc.scale(self.settings.size));}let settings=self.settings;let cache=&mut self.cache;let step=self.motion.tick_with_frames(p,t,dt,sc,settings.coat,settings.size,settings.opacity,settings.sounds&&self.audible,&mut ReuseSettled{supply:&mut *cache,settled:self.settled.as_ref()})?;self.settled_reused=self.settled.as_ref().is_some_and(|s|s.same_draw(&step.cat));self.settled=if step.period==0.&&step.yarn.is_none(){SettledFrame::from_draw(&step.cat)}else{None};cache.set_sleep_cache(self.motion.deep_sleep());self.cue(step.cues);self.cat.show(&step.cat)?;if let Some(yarn)=step.yarn{let was_hidden=!self.yarn.shown;self.yarn.show(&yarn)?;if was_hidden{unsafe{SetWindowPos(self.cat.hwnd,-1isize as H,0,0,0,0,0x1|0x2|0x10|0x200);}}}else{self.yarn.hide();}Ok(step.period)}
  pub fn set_cap_hz(&mut self,hz:u32){self.motion.set_cap_hz(hz);}
  pub fn screen_key(&self)->Option<usize>{self.motion.screen_key()}
  pub fn play(&mut self,action:i32,t:f64){if let Some(cue)=self.motion.trigger(action,t){self.cue(cue);}}
  pub fn drag(&mut self,d:bool,t:f64){self.motion.set_drag(d,t);}
- pub fn reset(&mut self){self.cache.set_sleep_cache(false);self.cache.end_gait_transition();self.motion.reset_screen();self.cat.reset();self.yarn.hide();self.yarn.reset();}
- pub fn clear(&mut self){self.cache.end_gait_transition();self.cache.clear();self.cat.clear_bitmap();self.yarn.clear_bitmap();}
+ pub fn reset(&mut self){self.settled=None;self.cache.set_sleep_cache(false);self.cache.end_gait_transition();self.motion.reset_screen();self.cat.reset();self.yarn.hide();self.yarn.reset();}
+ // Retain exactly the displayed immutable legacy sleep frame and its DIB
+ // within a 1 MiB combined cap; discard the rest of the realtime LRU.
+ pub fn settle_static_sleep(&mut self)->bool{self.cache.end_gait_transition();self.cache.clear();if self.settled.is_none(){self.cat.clear_bitmap();}self.yarn.clear_bitmap();!self.settled_reused}
+ pub fn clear(&mut self){self.settled=None;self.cache.end_gait_transition();self.cache.clear();self.cat.clear_bitmap();self.yarn.clear_bitmap();}
  pub fn release_render_resources(&mut self){self.cache.end_gait_transition();self.cache.release_native();}
  pub fn hide(&mut self){self.cat.hide();self.yarn.hide();}
  pub fn stop(&mut self){self.audio.reset_device();self.motion.stop_happy();}

@@ -214,10 +214,10 @@ impl App{
    if !self.mode.benchmark()&&!self.cursor.alive(){let _=self.cursor.restore();return Err("cursor recovery stopped; application exits safely".into())}
    if !self.inactive(){
     if t-self.last_repair>=2.{self.repair_overlay();self.refresh_rate(true);self.refresh_audio(false);self.last_repair=t;}
-    if self.sleeping&&self.sleep_reclaim_at.is_some_and(|deadline|t>=deadline){self.pet.release_render_resources();self.sleep_reclaim_at=None;}
+    if self.sleeping&&self.sleep_reclaim_at.is_some_and(|deadline|t>=deadline){self.pet.release_render_resources();self.sleep_reclaim_at=Some(f64::INFINITY);}
     if self.sleeping&&t>=self.next_probe{self.next_probe=t+1.;if self.mode==Mode::Idle {if t-self.start>=18.{self.dirty=true}}else if !self.mode.benchmark(){if let Some(p)=host::cursor_pos(){if self.input.cursor_changed(p){let f=self.input.sample(p,None);self.effects(f,t);}}}}
     if self.mode==Mode::Sleep&&self.sleep_probe.wake_trigger.is_none()&&t-self.start>=60.{self.sleep_probe.wake_trigger=Some(host::now());self.dirty=true;}
-    if self.dirty{if self.sleeping{self.frames=0;self.last_tip=t;self.worst=0.;self.sleeping=false;self.sleep_reclaim_at=None;}self.next=self.next.min(self.last+self.interval());self.dirty=false;}
+    if self.dirty{if self.sleeping{self.frames=0;self.last_tip=t;self.worst=0.;self.sleeping=false;}self.next=self.next.min(self.last+self.interval());self.dirty=false;}
     if !self.sleeping&&t>=self.next{
      let p=if self.mode.benchmark(){self.benchmark_position(t)}else{host::cursor_pos().unwrap_or_else(||{let p=self.pet.state();(p.x,p.y)})};
      if !self.mode.benchmark(){let pressed=unsafe{host::GetAsyncKeyState(1)}<0;let f=self.input.sample(p,Some(pressed));self.effects(f,t);}
@@ -225,17 +225,37 @@ impl App{
      if !self.mode.benchmark()&&self.settings.pointer==PointerMode::SystemDot&&!self.input.dragging{self.dot.show(p)?}else{self.dot.hide()}
      if self.total>0{let gap=t-self.last;self.shortest=self.shortest.min(gap);self.worst=self.worst.max(gap);if self.mode.benchmark(){self.intervals.push(gap)}}
      self.total+=1;self.frames+=1;self.last=t;self.next=desktop_policy::advance_deadline(slot,self.interval(),period,host::now());self.dirty=false;
-     if period==0.{self.measured_fps=None;self.sleeping=true;self.sleep_reclaim_at=Some(t+30.);self.next_probe=t+1.;self.pet.clear();self.scheduler.disarm();if !self.mode.benchmark(){self.tooltip(self.tr("熟睡中","Sleeping"));}}
-     else if !self.mode.benchmark()&&t-self.last_tip>=2.{self.measured_fps=Some(self.frames as f64/(t-self.last_tip));let tip=if self.bake.state==1{self.hint()}else{format!("{:.1} FPS · {:.0}ms",self.frames as f64/(t-self.last_tip),self.worst*1000.)};self.tooltip(&tip);self.frames=0;self.worst=0.;self.last_tip=t;}
+     if period==0.{self.measured_fps=None;self.sleeping=true;let reloaded=self.pet.settle_static_sleep();
+       // Keep the original 30s reclaim under tiny moves. If size/monitor
+       // changes actually recreate a native frame after reclamation,
+       // arm a new deadline, without renewing it on subsequent jitter.
+       self.sleep_reclaim_at=desktop_policy::settled_reclaim_deadline(self.sleep_reclaim_at,t,reloaded);
+       self.next_probe=t+1.;self.scheduler.disarm();if !self.mode.benchmark(){self.tooltip(self.tr("熟睡中","Sleeping"));}}
+     else {self.sleep_reclaim_at=None;}
+     if period!=0.&&!self.mode.benchmark()&&t-self.last_tip>=2.{self.measured_fps=Some(self.frames as f64/(t-self.last_tip));let tip=if self.bake.state==1{self.hint()}else{format!("{:.1} FPS · {:.0}ms",self.frames as f64/(t-self.last_tip),self.worst*1000.)};self.tooltip(&tip);self.frames=0;self.worst=0.;self.last_tip=t;}
     }
    }
    // Acknowledge a replacement only after the initialized UI has survived
    // a pump/first rendered frame (or valid fullscreen-quiet startup).
    if self.total>0||self.inactive(){if let Some(nonce)=update_health.take(){crate::update_install::signal_health(nonce);}}
-   let now=host::now();let extra=self.cursor.guard_handle();let bake_wait=if self.inactive(){None}else{self.pet.bake_delay_remaining()};let wake=if self.inactive()||self.sleeping{
-    // Active local bake polling only; truly idle pet uses ordinary one-second waits (no active timer).
-    let timeout=if self.quiet{Some(Duration::from_secs_f64((self.last_quiet_check+QUIET_POLL-now).max(0.001)))}else if self.paused{None}else{let ordinary:f64=if self.bake.state==1{0.25}else{1.};let wait=if self.settings.auto_quiet&&!self.mode.benchmark(){ordinary.min((self.last_quiet_check+QUIET_POLL-now).max(0.001))}else{ordinary};Some(Duration::from_secs_f64(wait))};self.scheduler.wait_idle(cap_timeout(self.save_debounce.cap_wait(now,timeout),bake_wait),extra.as_slice())
-   }else{{let deadline=if self.mode==Mode::Sleep&&self.sleep_probe.wake_trigger.is_none(){self.next.min(self.start+60.)}else{self.next};self.scheduler.wait(cap_timeout(self.save_debounce.cap_wait(now,Some(Duration::from_secs_f64((deadline-now).max(0.)))),bake_wait),extra.as_slice())}}.map_err(|e|e.to_string())?;
+    let now=host::now();let extra=self.cursor.guard_handle();let active=!self.inactive();
+    let render_deadline=(active&&!self.sleeping).then_some(self.next);
+    let bake_wait=if active{self.pet.bake_delay_remaining()}else{None};
+    let deferred=cap_timeout(self.save_debounce.cap_wait(now,None),bake_wait).map(|d|now+d.as_secs_f64());
+    // A multi-second static rest can delay neither the fullscreen fallback
+    // nor bake handoff/repair. These wakes do not request a rendered frame.
+    let maintenance=[
+     (!self.mode.benchmark()&&(self.quiet||(!self.paused&&self.settings.auto_quiet))).then_some(self.last_quiet_check+QUIET_POLL),
+     (active&&self.settings.baked&&self.bake.state<=1).then_some(self.next_bake_poll),
+     active.then_some(self.last_repair+2.),
+     (active&&self.sleeping).then_some(self.next_probe),
+     if active&&self.sleeping{self.sleep_reclaim_at}else{None},
+     self.dialog.as_ref().filter(|d|d.is_open()).map(|_|self.last_ui_status+1.),
+     (self.mode==Mode::Sleep&&self.sleep_probe.wake_trigger.is_none()).then_some(self.start+60.),
+     deferred,
+    ];
+    let (render_timer,timeout)=desktop_policy::plan_wait(now,render_deadline,&maintenance);
+    let wake=if render_timer{self.scheduler.wait(timeout,extra.as_slice())}else{self.scheduler.wait_idle(timeout,extra.as_slice())}.map_err(|e|e.to_string())?;
    if matches!(wake,Wake::External(_)){let _=self.cursor.restore();return Err("cursor recovery exited".into())}
   }self.flush_pending_settings();Ok(())
  }

@@ -14,6 +14,28 @@ pub fn normalize_refresh(hz:u32)->u32{if !(24..=500).contains(&hz){60}else if (5
 pub fn effective_hz(rate:RateMode,display_hz:u32,high_res:bool)->u32{match rate{RateMode::Fps30=>30,RateMode::Fps60=>60,RateMode::Auto=>if high_res{normalize_refresh(display_hz)}else{60}}}
 /// Upstream slot-based scheduling. Skip missed slots; never replay missed frames.
 pub fn advance_deadline(slot:f64,interval:f64,period:f64,now_after:f64)->f64{let step=interval.max(period);let mut next=slot+step;if next<=now_after+0.0005{let missed=((now_after-next)/step).floor()+1.;next+=missed*step;}next}
+// Render slots and maintenance are independent. Maintenance-only wakes use
+// ordinary message waits; a static pose does not need a high-resolution timer.
+pub fn plan_wait(now:f64,render:Option<f64>,maintenance:&[Option<f64>])->(bool,Option<std::time::Duration>){
+ let render=render.filter(|d|d.is_finite());
+ let maintenance=maintenance.iter().flatten().copied().filter(|d|d.is_finite()).min_by(f64::total_cmp);
+ let delay=|d:f64|std::time::Duration::from_secs_f64((d-now).max(0.));
+ match(render,maintenance){
+  // Win32 ordinary timeout granularity can be ~15.6 ms. A maintenance
+  // deadline close to an animation slot also needs the precise timer so
+  // it cannot cause the upcoming display slot to be skipped.
+  (Some(r),Some(m)) if m<r&&r-m<=0.020=> (true,Some(delay(m))),
+  (Some(r),Some(m)) if m<r=> (false,Some(delay(m))),
+  (Some(r),_)=> (true,Some(delay(r))),
+  (None,Some(m))=> (false,Some(delay(m))),
+  (None,None)=> (false,None),
+ }
+}
+// Infinity is the already-reclaimed sentinel, distinct from an active
+// deadline. Keep the original deadline through sub-threshold jitter.
+pub fn settled_reclaim_deadline(previous:Option<f64>,now:f64,reloaded:bool)->Option<f64>{
+ if previous.is_none()||(reloaded&&previous==Some(f64::INFINITY)){Some(now+30.)}else{previous}
+}
 #[cfg(windows)]mod win{
  use super::*;use crate::host::{H,Point};use std::{mem::size_of,ptr::null_mut};
  use windows::Win32::Graphics::Gdi::DEVMODEW;
@@ -37,5 +59,20 @@ pub fn advance_deadline(slot:f64,interval:f64,period:f64,now_after:f64)->f64{let
  #[test]fn fullscreen_geometry(){let f=FullscreenFacts{valid:true,visible:true,bounds:rect(-1920,0,0,1080),monitor:rect(-1920,0,0,1080),..Default::default()};assert!(is_fullscreen_window(f));assert!(is_fullscreen_window(FullscreenFacts{bounds:rect(-1918,2,-2,1078),..f}));for x in [FullscreenFacts{caption:true,maximized:true,..f},FullscreenFacts{cloaked:true,..f},FullscreenFacts{own:true,..f},FullscreenFacts{shell:true,..f},FullscreenFacts{iconic:true,..f},FullscreenFacts{visible:false,..f},FullscreenFacts{bounds:rect(-1850,0,0,1080),..f}]{assert!(!is_fullscreen_window(x));}}
  #[test]fn manual_pause_is_independent(){assert_eq!(quiet_transition(false,false,true,Foreground::Fullscreen),Some(true));assert_eq!(quiet_transition(false,true,true,Foreground::Fullscreen),None);assert_eq!(quiet_transition(true,true,true,Foreground::Fullscreen),None);assert_eq!(quiet_transition(true,true,true,Foreground::Other),Some(false));assert_eq!(quiet_transition(true,false,true,Foreground::Own),None);assert_eq!(quiet_transition(true,true,false,Foreground::Own),Some(false));}
  #[test]fn mode_and_timer_cap(){for(raw,expected)in[(0,60),(23,60),(24,30),(59,60),(61,60),(75,75),(144,120),(240,120),(501,60)]{assert_eq!(normalize_refresh(raw),expected);assert_eq!(effective_hz(RateMode::Auto,raw,true),expected);}assert_eq!(effective_hz(RateMode::Auto,240,false),60);assert_eq!(effective_hz(RateMode::Fps60,240,true),60);assert_eq!(effective_hz(RateMode::Fps30,240,true),30);}
+ #[test]fn maintenance_waits_do_not_inherit_long_render_deadline(){
+  use std::time::Duration;
+  let ms=Duration::from_millis;
+  assert_eq!(plan_wait(10.,Some(18.),&[Some(10.25),Some(10.5)]),(false,Some(ms(250))));
+  assert_eq!(plan_wait(10.,Some(10.125),&[Some(10.25)]),(true,Some(ms(125))));
+  assert_eq!(plan_wait(10.,Some(10.125),&[Some(10.109375)]),(true,Some(Duration::from_secs_f64(0.109375))));
+  assert_eq!(plan_wait(10.,None,&[None,Some(f64::INFINITY)]),(false,None));
+  assert_eq!(plan_wait(10.,None,&[Some(9.)]),(false,Some(Duration::ZERO)));
+ }
+ #[test]fn sleep_reclaim_is_not_postponed_by_jitter(){
+  let first=settled_reclaim_deadline(None,1.,true);assert_eq!(first,Some(31.));
+  assert_eq!(settled_reclaim_deadline(first,25.,true),first);
+  assert_eq!(settled_reclaim_deadline(Some(f64::INFINITY),35.,false),Some(f64::INFINITY));
+  assert_eq!(settled_reclaim_deadline(Some(f64::INFINITY),35.,true),Some(65.));
+ }
  #[test]fn deadlines_skip_slow_frames(){assert!((advance_deadline(1.,1./60.,1./10.,1.005)-1.1).abs()<1e-9);let n=advance_deadline(1.,1./120.,1./120.,1.042);assert!(n>1.042&&n<1.052);assert!((advance_deadline(1.,1./30.,1./120.,1.002)-(1.+1./30.)).abs()<1e-9);}
 }
