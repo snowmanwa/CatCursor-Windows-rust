@@ -65,7 +65,8 @@ jobs:
           $tools|ConvertTo-Json -Depth 6|Set-Content native-proof/toolchain.json
           cargo test --locked --release --target $env:TARGET --bin CatCursorRust -- --test-threads=1 2>&1|Tee-Object native-proof/native-tests.log
           if($LASTEXITCODE -ne 0){throw 'Native unit tests failed'}
-          $summary=@(Get-Content native-proof/native-tests.log|Where-Object {$_ -match '^test result: ok\.'})
+          # Child updater fixture processes print individual summaries too; require the full outer suite.
+          $summary=@(Get-Content native-proof/native-tests.log|Where-Object {$_ -match '^test result: ok\.\s+\d+ passed;\s+0 failed;\s+\d+ ignored;\s+\d+ measured;\s+0 filtered out;'})
           if($summary.Count -ne 1 -or $summary[0] -notmatch '(\d+) passed; 0 failed'){throw 'Native test evidence missing'}
           $passed=[int]$Matches[1];if($passed -le 0){throw 'No tests passed'}
           cargo build --locked --release --target $env:TARGET --bin CatCursorRust 2>&1|Tee-Object native-proof/build.log
