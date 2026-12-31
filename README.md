@@ -8,7 +8,7 @@
 
 ## 中文
 
-> **品牌更名预告：** 从下一版本起，本项目将更名为 **PawCursor（原 CatCursor Rust）**。这是同一社区 Rust 移植项目的延续，而非新项目或正版 CatCursor 官方发行版。当前 v0.9.5 的名称与下载文件保持不变；后续更名将以兼容旧版设置、缓存和更新通道为目标。
+> **品牌更名预告：** 从 v1.0.0 起，本项目将正式更名为 **ChasePaw（原 CatCursor Rust）**。这只是独立社区 Rust 移植项目的品牌过渡，不是一个新项目，也不是 CatCursor 的官方发行版。当前 v0.9.5 仍可正常下载使用；新版正在进行旧版自动更新、设置、缓存及 Windows x64 / ARM64 安装兼容性测试。
 
 轻量原生 Windows 桌面宠物，使用 **Rust + Win32 + Direct2D**。15 款动物实时生成动作及绘制命令，不依赖 Electron、WebView2、Node.js 或预制动画帧。
 
@@ -60,7 +60,7 @@ v0.9.1 历史 x64 同机数字：5,520 帧冷烘焙 21.26 → 9.78 秒（约 −
 
 ## English
 
-> **Name transition:** Starting with the next release, this project will be named **PawCursor (formerly CatCursor Rust)**. It continues the same independent community Rust port and is not an official CatCursor release. The current v0.9.5 name and downloads remain unchanged; the transition is intended to preserve compatibility with existing settings, caches, and the update channel.
+> **Name transition:** Starting with v1.0.0, this project will officially be called **ChasePaw (formerly CatCursor Rust)**. It is a continuation of the independent community Rust port, not a new project or an official CatCursor release. The current v0.9.5 remains available; the new version is undergoing compatibility testing for upgrades, settings, caches, and Windows x64 / ARM64 installations.
 
 Native Windows desktop pet in **Rust + Win32 + Direct2D**, with 15 live-generated animals. Available for x64 and native ARM64 as standalone EXE, portable ZIP and per-user Setup. See the download table above.
 
