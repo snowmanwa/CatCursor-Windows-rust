@@ -6,7 +6,7 @@ use std::{cell::RefCell,ffi::c_void,io,ptr::{null,null_mut},sync::atomic::{Atomi
 use windows::Win32::{Foundation::{HINSTANCE,HWND},UI::WindowsAndMessaging::MSG};
 type H=*mut c_void;
 const APP:u32=SETTINGS_MESSAGE;
-pub const PREVIEW_SOUND:usize=15;pub const APPLY_MODERN:usize=16;pub const LIVE_MODERN:usize=24;
+pub const PREVIEW_SOUND:usize=15;pub const APPLY_MODERN:usize=16;pub const LIVE_MODERN:usize=24;pub const RETRY_SAVE:usize=25;
 // Appearance posts carry only bounded scalars, never window pointers. A process-wide
 // non-reused serial keeps an old dialog's queued ACK from affecting a new dialog.
 const LIVE_SERIAL_MAX:u32=(1<<22)-1;
@@ -74,7 +74,27 @@ const WM_SETICON:u32=0x0080;
 const WM_PAINT:u32=0xf;const WM_ERASEBKGND:u32=0x14;const WM_NCCREATE:u32=0x81;const WM_NCDESTROY:u32=0x82;const WM_COMMAND:u32=0x111;const WM_DRAWITEM:u32=0x2b;const WM_HSCROLL:u32=0x114;const WM_VSCROLL:u32=0x115;const WM_MOUSEWHEEL:u32=0x20a;const WM_SIZE:u32=5;
 #[repr(C)]#[derive(Clone,Copy,Default)]struct Rect{l:i32,t:i32,r:i32,b:i32}
 impl Rect{fn new(x:i32,y:i32,w:i32,h:i32)->Self{Self{l:x,t:y,r:x+w.max(0),b:y+h.max(0)}}fn w(self)->i32{self.r-self.l}fn h(self)->i32{self.b-self.t}fn inset(self,n:i32)->Self{Self{l:self.l+n,t:self.t+n,r:self.r-n,b:self.b-n}}}
+// DIP layout independent of HWND and physical monitor scale. Footer controls
+// never share a row in the compact layout, even at 200% on a small monitor.
+const COMPACT_WIDTH:i32=700;const MIN_CLIENT_WIDTH:i32=320;const MIN_CLIENT_HEIGHT:i32=260;
+fn compact_width(w:i32)->bool{w<COMPACT_WIDTH}
+fn footer_layout(w:i32,h:i32,left:i32,compact:bool)->[Rect;3]{
+ if compact{let lang=(w-28).clamp(70,126);[Rect::new(12,h-77,lang,132),Rect::new(12,h-38,92,30),Rect::new(w-94,h-38,82,30)]}
+ else{let fy=(h-46).max(0);[Rect::new(left+16,fy,142,132),Rect::new(w-180,fy,92,32),Rect::new(w-78,fy,64,32)]}
+}
+fn compact_rows(w:i32)->bool{w<440}
+fn display_offsets(compact:bool)->[i32;6]{if compact{[35,60,95,120,155,180]}else{[43,43,86,86,128,128]}}
+fn rate_offsets(compact:bool)->[i32;3]{if compact{[35,60,105]}else{[39,39,84]}}
+fn footer_height(compact:bool)->i32{if compact{86}else{58}}
+fn focus_scroll_delta(top:i32,bottom:i32,view:i32,dpi:u32)->i32{
+ if view<=0{return 0}
+ let delta=if top<0||bottom-top>view{top}else if bottom>view{bottom-view}else{0};
+ if delta==0{return 0}
+ let dpi=i64::from(dpi.max(1));let n=(i64::from(delta).abs()*96+dpi-1)/dpi;
+ if delta<0{-(n.min(i64::from(i32::MAX))as i32)}else{n.min(i64::from(i32::MAX))as i32}
+}
 #[repr(C)]#[derive(Clone,Copy,Default)]struct Point{x:i32,y:i32}
+#[repr(C)]struct MinMaxInfo{reserved:Point,max_size:Point,max_position:Point,min_track:Point,max_track:Point}
 #[repr(C)]struct PaintStruct{dc:H,erase:i32,rect:Rect,restore:i32,inc_update:i32,reserved:[u8;32]}
 #[repr(C)]struct WndClass{style:u32,proc:Option<unsafe extern "system" fn(H,u32,usize,isize)->isize>,cls_extra:i32,wnd_extra:i32,instance:H,icon:H,cursor:H,background:H,menu:*const u16,class:*const u16}
 #[repr(C)]#[derive(Clone,Copy)]struct DrawItem{ctl_type:u32,id:u32,item_id:u32,action:u32,state:u32,hwnd:H,dc:H,rect:Rect,data:usize}
@@ -94,7 +114,7 @@ impl Rect{fn new(x:i32,y:i32,w:i32,h:i32)->Self{Self{l:x,t:y,r:x+w.max(0),b:y+h.
 #[link(name="user32")]extern "system"{
  fn RegisterClassW(c:*const WndClass)->u16;fn CreateWindowExW(ex:u32,c:*const u16,title:*const u16,style:u32,x:i32,y:i32,w:i32,h:i32,parent:H,menu:H,i:H,p:H)->H;
  fn DefWindowProcW(w:H,m:u32,a:usize,b:isize)->isize;fn DestroyWindow(w:H)->i32;fn IsWindow(w:H)->i32;fn GetWindowLongPtrW(w:H,index:i32)->isize;fn SetWindowLongPtrW(w:H,index:i32,value:isize)->isize;
- fn GetFocus()->H;fn IsChild(parent:H,child:H)->i32;fn GetComboBoxInfo(w:H,info:*mut ComboInfo)->i32;fn GetClientRect(w:H,r:*mut Rect)->i32;fn GetDpiForWindow(w:H)->u32;fn SetWindowPos(w:H,after:H,x:i32,y:i32,cx:i32,cy:i32,flags:u32)->i32;
+ fn GetFocus()->H;fn GetParent(w:H)->H;fn GetWindowRect(w:H,r:*mut Rect)->i32;fn ScreenToClient(w:H,p:*mut Point)->i32;fn GetSysColor(i:i32)->u32;fn IsChild(parent:H,child:H)->i32;fn GetComboBoxInfo(w:H,info:*mut ComboInfo)->i32;fn GetClientRect(w:H,r:*mut Rect)->i32;fn GetDpiForWindow(w:H)->u32;fn SetWindowPos(w:H,after:H,x:i32,y:i32,cx:i32,cy:i32,flags:u32)->i32;
  fn ShowWindow(w:H,cmd:i32)->i32;fn SetForegroundWindow(w:H)->i32;fn EnableWindow(w:H,on:i32)->i32;fn SetWindowTextW(w:H,t:*const u16)->i32;fn SendMessageW(w:H,m:u32,a:usize,b:isize)->isize;fn PostMessageW(w:H,m:u32,a:usize,b:isize)->i32;
  fn InvalidateRect(w:H,r:*const Rect,erase:i32)->i32;fn RedrawWindow(w:H,r:*const Rect,region:H,flags:u32)->i32;fn BeginPaint(w:H,p:*mut PaintStruct)->H;fn EndPaint(w:H,p:*const PaintStruct)->i32;fn FillRect(dc:H,r:*const Rect,b:H)->i32;fn DrawTextW(dc:H,s:*const u16,n:i32,r:*mut Rect,flags:u32)->i32;
  fn LoadCursorW(i:H,name:*const u16)->H;fn LoadIconW(i:H,name:*const u16)->H;fn LoadImageW(i:H,name:*const u16,kind:u32,cx:i32,cy:i32,flags:u32)->H;fn DestroyIcon(icon:H)->i32;fn IsDialogMessageW(w:H,m:*mut MSG)->i32;fn SetScrollInfo(w:H,bar:i32,s:*const ScrollInfo,redraw:i32)->i32;fn GetScrollInfo(w:H,bar:i32,s:*mut ScrollInfo)->i32;
@@ -120,6 +140,7 @@ unsafe fn control_theme(w:H,dark:bool,class:&str){
  if w.is_null(){return}if dark{if SetWindowTheme(w,wide(class).as_ptr(),null())<0{let _=SetWindowTheme(w,null(),null());}}else{let _=SetWindowTheme(w,null(),null());}
 }
 fn rgb(r:u8,g:u8,b:u8)->u32{u32::from(r)|(u32::from(g)<<8)|(u32::from(b)<<16)}
+fn system_high_contrast()->bool{unsafe{let mut hc=HighContrast{size:std::mem::size_of::<HighContrast>()as u32,flags:0,scheme:null_mut()};SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)!=0&&hc.flags&1!=0}}
 fn light_system()->bool{unsafe{let mut v=1u32;let mut n=4u32;let key=0x80000001u32 as i32 as isize as H;let r=RegGetValueW(key,wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize").as_ptr(),wide("AppsUseLightTheme").as_ptr(),0x10,null_mut(),(&mut v as *mut u32).cast(),&mut n);r!=0||v!=0}}
 // Windows 11 Desktop Acrylic is a compositor-owned backdrop, not a screenshot
 // or a process-maintained blur texture. Respect user transparency/high contrast.
@@ -129,8 +150,7 @@ fn allow_system_glass()->bool{unsafe{
  // backdrop attribute but produce an unreadable or opaque composition fallback.
  if RtlGetVersion(&mut ver)<0||ver.major!=10||ver.build<22621||ver.product!=1||GetSystemMetrics(0x1000)!=0||GetSystemMetrics(0x2001)!=0{return false}
  let mut comp=0i32;if DwmIsCompositionEnabled(&mut comp)<0||comp==0{return false}
- let mut hc=HighContrast{size:std::mem::size_of::<HighContrast>()as u32,flags:0,scheme:null_mut()};
- if SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)!=0&&hc.flags&1!=0{return false}
+ if system_high_contrast(){return false}
  let mut v=1u32;let mut n=4u32;let key=0x80000001u32 as i32 as isize as H;
  let rc=RegGetValueW(key,wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize").as_ptr(),wide("EnableTransparency").as_ptr(),0x10,null_mut(),(&mut v as *mut u32).cast(),&mut n);
  rc!=0||v!=0
@@ -148,7 +168,7 @@ unsafe fn system_backdrop(w:H,requested:bool)->bool{
 // Semantic alpha is rendered independently of RGB. No color key; white
 // fur, white glyphs and black paint keep their native coverage. Both passes
 // traverse the actual GDI paint path and are premultiplied before BitBlt.
-const GLASS_FALLBACK:u32=0x8185;
+const GLASS_FALLBACK:u32=0x8185;const REVEAL_FOCUS:u32=0x8186;
 const A_BASE:u32=0;const A_SURFACE:u32=114;const A_CARD:u32=152;
 const A_BORDER:u32=132;const A_SELECTED:u32=180;const A_STATUS:u32=152;
 fn alpha_color(a:u32)->u32{a|(a<<8)|(a<<16)}
@@ -206,6 +226,12 @@ unsafe fn paint_glass(st:&State,dst:H,client:Rect,dirty:Rect,main:bool)->bool{
 // nested WM_DRAWITEM inside WM_PRINTCLIENT sees the same alpha mask pass.
 unsafe extern "system" fn glass_child(w:H,m:u32,a:usize,b:isize,id:usize,data:usize)->isize{
  if m==WM_NCDESTROY{RemoveWindowSubclass(w,Some(glass_child),id);return DefSubclassProc(w,m,a,b)}
+ if m==0x7||m==0x8{
+  let result=DefSubclassProc(w,m,a,b);
+  InvalidateRect(w,null(),0);
+  if m==0x7{let parent=GetParent(w);if !parent.is_null(){PostMessageW(parent,REVEAL_FOCUS,0,0);}}
+  return result
+ }
  if m!=WM_PAINT||data==0{return DefSubclassProc(w,m,a,b)}
  let cell=&*(data as *const RefCell<State>);
  let Ok(st)=cell.try_borrow()else{
@@ -224,6 +250,7 @@ unsafe extern "system" fn glass_child(w:H,m:u32,a:usize,b:isize,id:usize,data:us
 }
 #[derive(Clone,Copy)]struct Palette{base:u32,base2:u32,surface:u32,card:u32,border:u32,text:u32,muted:u32,accent:u32,selected:u32,pill:u32,pill_text:u32,disabled:u32}
 impl Palette{fn get(dark:bool)->Self{if dark{Self{base:rgb(28,31,38),base2:rgb(35,42,52),surface:rgb(39,45,56),card:rgb(47,54,67),border:rgb(67,76,91),text:rgb(240,243,248),muted:rgb(170,180,197),accent:rgb(241,129,103),selected:rgb(74,53,52),pill:rgb(46,69,63),pill_text:rgb(133,220,175),disabled:rgb(100,111,130)}}else{Self{base:rgb(240,243,247),base2:rgb(231,237,244),surface:rgb(251,252,254),card:rgb(247,249,252),border:rgb(216,222,231),text:rgb(35,42,52),muted:rgb(91,105,122),accent:rgb(235,121,93),selected:rgb(255,240,234),pill:rgb(221,244,231),pill_text:rgb(31,121,78),disabled:rgb(157,168,181)}}}}
+impl Palette{fn high_contrast()->Self{unsafe{let window=GetSysColor(5);let text=GetSysColor(8);let border=GetSysColor(18);Self{base:window,base2:window,surface:window,card:window,border,text,muted:text,accent:GetSysColor(13),selected:window,pill:window,pill_text:text,disabled:GetSysColor(17)}}}}
 impl Palette{fn paint(self)->Self{if !mask_pass(){return self}let a=alpha_color;
  Self{base:a(A_BASE),base2:a(72),surface:a(A_SURFACE),card:a(A_CARD),border:a(A_BORDER),text:a(255),muted:a(255),accent:a(255),selected:a(A_SELECTED),pill:a(A_STATUS),pill_text:a(255),disabled:a(255)}
 }}
@@ -234,12 +261,12 @@ unsafe fn write(dc:H,s:&str,mut r:Rect,font:H,c:u32,flags:u32){if r.w()<=0||r.h(
 const CENTER:u32=1|4|0x20|0x8000;const LEFT:u32=4|0x20|0x8000;const WRAP:u32=0x10;
 unsafe fn gradient(dc:H,r:Rect,a:u32,b:u32){let strips=32;for i in 0..strips{let c=|sh:u32|{let x=((a>>sh)&255)as i32;let y=((b>>sh)&255)as i32;(x+(y-x)*i/(strips-1))as u32};let t=r.t+r.h()*i/strips;let bot=r.t+r.h()*(i+1)/strips;solid(dc,Rect{l:r.l,t,r:r.r,b:bot},c(0)|(c(8)<<8)|(c(16)<<16));}}
 struct State{
- main:H,panel:H,owner:H,instance:H,controls:Vec<(i32,H)>,applied:Settings,draft:Settings,live:LiveDraft,pref_pending:Option<Settings>,startup_pending:Option<bool>,action_failed:bool,startup:bool,startup_draft:bool,paused:bool,quiet:bool,hint:String,fps:Option<f64>,elapsed:f64,
- dpi:u32,icon_dpi:u32,title_icons:[H;2],dark:bool,theme_override:Option<bool>,glass:bool,glass_wanted:bool,glass_fault:bool,glass_controls:bool,glass_override:Option<bool>,pal:Palette,font:H,small:H,bold:H,large:H,panel_brush:H,images:Vec<H>,image_bits:Vec<*const u32>,image_dc:H,mask_pet:Option<Scratch>,
- left:i32,preview:i32,scroll:i32,scroll_max:i32,total:i32,sections:[Rect;4],panel_w:i32,view_h:i32,cols:i32,card_y:i32,row_display:i32,row_pref:i32
+ main:H,panel:H,owner:H,instance:H,controls:Vec<(i32,H)>,applied:Settings,draft:Settings,live:LiveDraft,pref_pending:Option<Settings>,startup_pending:Option<bool>,action_failed:bool,save_failed:bool,retry_pending:bool,startup:bool,startup_draft:bool,paused:bool,quiet:bool,hint:String,fps:Option<f64>,elapsed:f64,
+ dpi:u32,icon_dpi:u32,title_icons:[H;2],dark:bool,high_contrast:bool,theme_override:Option<bool>,glass:bool,glass_wanted:bool,glass_fault:bool,glass_controls:bool,glass_override:Option<bool>,pal:Palette,font:H,small:H,bold:H,large:H,panel_brush:H,images:Vec<H>,image_bits:Vec<*const u32>,image_dc:H,mask_pet:Option<Scratch>,
+ left:i32,preview:i32,compact:bool,scroll:i32,scroll_max:i32,total:i32,sections:[Rect;4],panel_w:i32,view_h:i32,cols:i32,card_y:i32,row_display:i32,row_pref:i32
 }
 impl State{
- fn new(owner:H,instance:H,s:&Settings,paused:bool,startup:bool,hint:&str)->Self{let dark=!light_system();Self{main:null_mut(),panel:null_mut(),owner,instance,controls:vec![],applied:*s,draft:*s,live:LiveDraft::default(),pref_pending:None,startup_pending:None,action_failed:false,startup,startup_draft:startup,paused,quiet:false,hint:hint.into(),fps:None,elapsed:0.,dpi:96,icon_dpi:0,title_icons:[null_mut();2],dark,theme_override:None,glass:false,glass_wanted:false,glass_fault:false,glass_controls:true,glass_override:None,pal:Palette::get(dark),font:null_mut(),small:null_mut(),bold:null_mut(),large:null_mut(),panel_brush:null_mut(),images:vec![],image_bits:vec![],image_dc:null_mut(),mask_pet:None,left:240,preview:200,scroll:0,scroll_max:0,total:0,sections:[Rect::default();4],panel_w:772,view_h:600,cols:4,card_y:42,row_display:0,row_pref:0}}
+ fn new(owner:H,instance:H,s:&Settings,paused:bool,startup:bool,hint:&str)->Self{let dark=!light_system();Self{main:null_mut(),panel:null_mut(),owner,instance,controls:vec![],applied:*s,draft:*s,live:LiveDraft::default(),pref_pending:None,startup_pending:None,action_failed:false,save_failed:false,retry_pending:false,startup,startup_draft:startup,paused,quiet:false,hint:hint.into(),fps:None,elapsed:0.,dpi:96,icon_dpi:0,title_icons:[null_mut();2],dark,high_contrast:false,theme_override:None,glass:false,glass_wanted:false,glass_fault:false,glass_controls:true,glass_override:None,pal:Palette::get(dark),font:null_mut(),small:null_mut(),bold:null_mut(),large:null_mut(),panel_brush:null_mut(),images:vec![],image_bits:vec![],image_dc:null_mut(),mask_pet:None,left:240,preview:200,compact:false,scroll:0,scroll_max:0,total:0,sections:[Rect::default();4],panel_w:772,view_h:600,cols:4,card_y:42,row_display:0,row_pref:0}}
  // Load exact small/large raster sizes from the existing multi-resolution ICO.
  // These LoadImageW handles are owned, not LR_SHARED; replace only after the
  // HWND accepts the new icon, and release them when the settings window closes.
@@ -263,8 +290,8 @@ impl State{
  fn pr(&self,r:Rect)->Rect{Rect{l:self.px(r.l),t:self.px(r.t),r:self.px(r.r),b:self.px(r.b)}}
  fn panel_rect(&self,r:Rect)->Rect{self.pr(Rect{l:r.l,t:r.t-self.scroll,r:r.r,b:r.b-self.scroll})}
  fn child(&self,id:i32)->H{self.controls.iter().find(|(i,_)|*i==id).map(|(_,h)|*h).unwrap_or(null_mut())}
- fn dirty(&self)->bool{!preferences_equal(&self.draft,&self.applied)||self.startup!=self.startup_draft}
- fn apply_ready(&self)->bool{(self.pref_pending.is_none()&&!preferences_equal(&self.draft,&self.applied))||(self.startup_pending.is_none()&&self.startup!=self.startup_draft)}
+ fn dirty(&self)->bool{!preferences_equal(&self.draft,&self.applied)||self.startup!=self.startup_draft||self.save_failed}
+ fn apply_ready(&self)->bool{(self.pref_pending.is_none()&&!preferences_equal(&self.draft,&self.applied))||(self.startup_pending.is_none()&&self.startup!=self.startup_draft)||(self.save_failed&&!self.retry_pending&&self.pref_pending.is_none())}
  unsafe fn post(&self,id:usize,val:isize)->bool{PostMessageW(self.owner,APP,id,val)!=0}
  unsafe fn image_init(&mut self)->io::Result<()>{
   self.image_dc=CreateCompatibleDC(null_mut());if self.image_dc.is_null(){return Err(io::Error::last_os_error())}
@@ -314,7 +341,9 @@ impl State{
   let bar=self.child(OPACITY_ID);SendMessageW(bar,0x406,1,(100<<16)|10);SendMessageW(bar,0x404,0,10);
   let lang=self.child(LANGUAGE_ID);for t in ["简体中文","English"]{SendMessageW(lang,0x143,0,wide(t).as_ptr()as isize);}
   for (_,h) in &self.controls{if SetWindowSubclass(*h,Some(glass_child),1,ptr as usize)==0{self.glass_controls=false;}}
-  if !self.glass_controls{for (_,h) in &self.controls{RemoveWindowSubclass(*h,Some(glass_child),1);}}
+  // Retain any successful subclasses even in the opaque fallback; they still
+  // provide focus-driven scrolling and focus repaint.
+  
   self.image_init()?;self.dpi=GetDpiForWindow(self.main).max(96);self.sync_title_icons();self.fonts();self.theme(true);self.sync();self.layout();SetTimer(self.main,2,1000,null_mut());Ok(())
  }
  fn label(&self,id:i32)->String{match id{
@@ -332,10 +361,19 @@ impl State{
    self.tr("眩晕转圈时继续跟随","Keep Following While Dizzy"),
    self.tr("三花德文加快下板","Devon Leaves the Board Faster")
   ][(id-TIGHT_FIRST) as usize].into(),
-  UPDATES_ID=>self.tr("更新提醒","Update notifications").into(),RESET_ID=>self.tr("恢复默认","Reset defaults").into(),APPLY_ID=>self.tr("应用","Apply").into(),PREVIEW_ID=>self.tr("试听音效","Test sound").into(),PAUSE_ID=>if self.paused{self.tr("恢复","Resume").into()}else{self.tr("暂停","Pause").into()},_=>String::new()}}
+  UPDATES_ID=>self.tr("更新提醒","Update notifications").into(),RESET_ID=>self.tr("恢复默认","Reset defaults").into(),APPLY_ID=>if self.save_failed&&preferences_equal(&self.draft,&self.applied){self.tr("重试保存","Retry save").into()}else{self.tr("应用","Apply").into()},PREVIEW_ID=>self.tr("试听音效","Test sound").into(),PAUSE_ID=>if self.paused{self.tr("恢复","Resume").into()}else{self.tr("暂停","Pause").into()},_=>String::new()}}
  fn on(&self,id:i32)->bool{match id{CARD_FIRST..=CARD_LAST=>self.draft.coat as i32==id-CARD_FIRST,POINTER_FIRST..=2122=>self.draft.pointer as i32==id-POINTER_FIRST,SIZE_FIRST..=2132=>id==SIZE_FIRST+match self.draft.size{55=>0,116=>2,_=>1},RATE_FIRST..=2142=>self.draft.rate as i32==id-RATE_FIRST,SHAPES_ID=>self.draft.shapes,SOUNDS_ID=>self.draft.sounds,BAKED_ID=>self.draft.baked,QUIET_ID=>self.draft.auto_quiet,STARTUP_ID=>self.startup_draft,UPDATES_ID=>self.draft.updates,TIGHT_FIRST..=TIGHT_LAST=>self.draft.tight_options()[(id-TIGHT_FIRST)as usize],_=>false}}
+ fn access_name(&self,id:i32)->String{
+  let label=if id==OPACITY_ID{self.tr("透明度","Opacity").into()}else{self.label(id)};
+  // The owner's painted text remains unchanged. Supply the native control name
+  // with its current state instead of leaving an owner-drawn switch ambiguous.
+  if TOGGLES.contains(&id)||(TIGHT_FIRST..=TIGHT_LAST).contains(&id){format!("{}: {}",label,if self.on(id){self.tr("开启","On")}else{self.tr("关闭","Off")})}
+  else if (CARD_FIRST..=CARD_LAST).contains(&id)||(POINTER_FIRST..=POINTER_FIRST+2).contains(&id)||(SIZE_FIRST..=SIZE_FIRST+2).contains(&id)||(RATE_FIRST..=RATE_FIRST+2).contains(&id){if self.on(id){format!("{}: {}",label,self.tr("已选","Selected"))}else{label}}
+  else{label}
+ }
+ unsafe fn sync_name(&self,id:i32){let h=self.child(id);if !h.is_null(){SetWindowTextW(h,wide(&self.access_name(id)).as_ptr());}}
  unsafe fn sync(&mut self){
-  for(id,c)in &self.controls{if *id!=LANGUAGE_ID&&*id!=OPACITY_ID{let l=self.label(*id);SetWindowTextW(*c,wide(&l).as_ptr());}}
+  for(id,_)in &self.controls{if *id!=LANGUAGE_ID{self.sync_name(*id);}}
   SendMessageW(self.child(LANGUAGE_ID),0x14e,self.draft.english as usize,0);SendMessageW(self.child(OPACITY_ID),0x405,1,self.draft.opacity as isize);
   EnableWindow(self.child(SHAPES_ID),(self.draft.pointer==PointerMode::Laser)as i32);
   for id in TIGHT_FIRST..=TIGHT_LAST{EnableWindow(self.child(id),(self.draft.tight_available()&&(id==TIGHT_FIRST||self.draft.tight_follow)) as i32);}EnableWindow(self.child(PREVIEW_ID),(!self.quiet&&!self.paused&&self.applied.sounds&&self.draft.sounds)as i32);EnableWindow(self.child(APPLY_ID),self.apply_ready()as i32);
@@ -346,13 +384,13 @@ impl State{
  // label, combo, or the entire scrollbar subtree on each WM_HSCROLL.
  unsafe fn sync_appearance(&self,w:usize,old:&Settings){
   match w{
-   1=>{for i in [old.coat,self.draft.coat]{InvalidateRect(self.child(CARD_FIRST+i as i32),null(),0);}
+   1=>{for i in [old.coat,self.draft.coat]{self.sync_name(CARD_FIRST+i as i32);InvalidateRect(self.child(CARD_FIRST+i as i32),null(),0);}
     for id in TIGHT_FIRST..=TIGHT_LAST{EnableWindow(self.child(id),(self.draft.tight_available()&&(id==TIGHT_FIRST||self.draft.tight_follow))as i32);}
     InvalidateRect(self.main,null(),0);
    },
-   2=>{for id in SIZE_FIRST..=SIZE_FIRST+2{InvalidateRect(self.child(id),null(),0);}},
-   3=>{let h=self.child(OPACITY_ID);if SendMessageW(h,0x400,0,0)!=self.draft.opacity as isize{SendMessageW(h,0x405,1,self.draft.opacity as isize);}let q=self.panel_rect(Rect::new(self.panel_w-60,self.row_display+128,50,33));InvalidateRect(self.panel,&q,0);},
-   4=>{for id in POINTER_FIRST..=POINTER_FIRST+2{InvalidateRect(self.child(id),null(),0);}EnableWindow(self.child(SHAPES_ID),(self.draft.pointer==PointerMode::Laser)as i32);InvalidateRect(self.main,null(),0);},
+   2=>{for id in SIZE_FIRST..=SIZE_FIRST+2{self.sync_name(id);InvalidateRect(self.child(id),null(),0);}},
+   3=>{let h=self.child(OPACITY_ID);if SendMessageW(h,0x400,0,0)!=self.draft.opacity as isize{SendMessageW(h,0x405,1,self.draft.opacity as isize);}let q=self.panel_rect(Rect::new(self.panel_w-60,self.row_display+display_offsets(compact_rows(self.panel_w))[5],50,33));InvalidateRect(self.panel,&q,0);},
+   4=>{for id in POINTER_FIRST..=POINTER_FIRST+2{self.sync_name(id);InvalidateRect(self.child(id),null(),0);}EnableWindow(self.child(SHAPES_ID),(self.draft.pointer==PointerMode::Laser)as i32);InvalidateRect(self.main,null(),0);},
    _=>{}
   }
  }
@@ -372,39 +410,61 @@ impl State{
   }
  }
  unsafe fn ack_preferences(&mut self,s:&Settings){if let Some(sent)=self.pref_pending.take(){let ok=preferences_equal(&sent,s);copy_preferences(&mut self.applied,s);if !ok{self.action_failed=true;}self.sync();}}
+ unsafe fn update_save(&mut self,failed:bool,ack:bool){let old_ready=self.apply_ready();let old=self.save_failed;if ack{self.retry_pending=false;}self.save_failed=failed;if old!=failed||old_ready!=self.apply_ready(){let h=self.child(APPLY_ID);SetWindowTextW(h,wide(&self.label(APPLY_ID)).as_ptr());EnableWindow(h,self.apply_ready()as i32);InvalidateRect(h,null(),0);InvalidateRect(self.main,null(),0);}}
  unsafe fn ack_startup(&mut self,value:bool){if let Some(sent)=self.startup_pending.take(){self.startup=value;if sent!=value{self.action_failed=true;}self.sync();}}
- unsafe fn theme(&mut self,force:bool){let dark=self.theme_override.unwrap_or_else(||!light_system());let wanted=self.glass_controls&&!self.glass_fault&&self.glass_override.unwrap_or_else(allow_system_glass);if !force&&dark==self.dark&&wanted==self.glass_wanted{return}self.glass_wanted=wanted;
-  self.dark=dark;self.pal=Palette::get(dark);let b=CreateSolidBrush(self.pal.surface);if !b.is_null(){let old=self.panel_brush;self.panel_brush=b;if !old.is_null(){DeleteObject(old);}}
+ unsafe fn theme(&mut self,force:bool){let dark=self.theme_override.unwrap_or_else(||!light_system());let hc=system_high_contrast();let wanted=!hc&&self.glass_controls&&!self.glass_fault&&self.glass_override.unwrap_or_else(allow_system_glass);if !force&&dark==self.dark&&wanted==self.glass_wanted&&hc==self.high_contrast{return}self.glass_wanted=wanted;self.high_contrast=hc;
+  self.dark=dark;self.pal=if hc{Palette::high_contrast()}else{Palette::get(dark)};let b=CreateSolidBrush(self.pal.surface);if !b.is_null(){let old=self.panel_brush;self.panel_brush=b;if !old.is_null(){DeleteObject(old);}}
   let d=dark as i32;let p=(&d as *const i32).cast();if DwmSetWindowAttribute(self.main,20,p,4)<0{DwmSetWindowAttribute(self.main,19,p,4);}self.glass=system_backdrop(self.main,wanted);
-  control_theme(self.panel,dark,"DarkMode_Explorer");
-  control_theme(self.child(OPACITY_ID),dark,"DarkMode_Explorer");
-  let lang=self.child(LANGUAGE_ID);control_theme(lang,dark,"DarkMode_CFD");
+  let dark_controls=dark&&!hc;control_theme(self.panel,dark_controls,"DarkMode_Explorer");
+  control_theme(self.child(OPACITY_ID),dark_controls,"DarkMode_Explorer");
+  let lang=self.child(LANGUAGE_ID);control_theme(lang,dark_controls,"DarkMode_CFD");
   let mut ci:ComboInfo=std::mem::zeroed();ci.size=std::mem::size_of::<ComboInfo>()as u32;
-  if !lang.is_null()&&GetComboBoxInfo(lang,&mut ci)!=0{control_theme(ci.item,dark,"DarkMode_CFD");control_theme(ci.list,dark,"DarkMode_Explorer");}
+  if !lang.is_null()&&GetComboBoxInfo(lang,&mut ci)!=0{control_theme(ci.item,dark_controls,"DarkMode_CFD");control_theme(ci.list,dark_controls,"DarkMode_Explorer");}
   self.repaint();
  }
  unsafe fn move_child(&self,id:i32,r:Rect,panel:bool){let q=if panel{self.panel_rect(r)}else{self.pr(r)};let h=self.child(id);if !h.is_null(){SetWindowPos(h,null_mut(),q.l,q.t,q.w(),q.h(),LAYOUT_MOVE_FLAGS);}}
  unsafe fn layout(&mut self){let mut r=Rect::default();if GetClientRect(self.main,&mut r)==0{return}let w=self.dip(r.w());let h=self.dip(r.h());if w<1||h<1{return}
-  self.left=(w*26/100).clamp(170,252).min((w-180).max(80));self.preview=(self.left-38).min((h-230).max(85)).max(70).min(224);
-  let vw=(w-self.left-22).max(80);let vh=(h-76).max(60);SetWindowPos(self.panel,null_mut(),self.px(self.left+10),self.px(12),self.px(vw),self.px(vh),LAYOUT_MOVE_FLAGS);
-  let y=20+self.preview+64;let bw=(self.left-48)/2;self.move_child(PREVIEW_ID,Rect::new(18,y,bw,32),false);self.move_child(PAUSE_ID,Rect::new(26+bw,y,bw,32),false);
-  let fy=(h-46).max(0);self.move_child(LANGUAGE_ID,Rect::new(self.left+16,fy,142.min((w-self.left-120).max(45)),132),false);self.move_child(RESET_ID,Rect::new((w-180).max(self.left),fy,92,32),false);self.move_child(APPLY_ID,Rect::new((w-78).max(self.left),fy,64,32),false);
+  self.compact=compact_width(w)||h<380;
+  if self.compact{
+   // Narrow work area: retain the avatar, live status and quick actions in a
+   // short header. The same genuine scrollable panel uses the full width.
+   self.left=0;self.preview=70;
+   let vw=(w-24).max(80);let vh=(h-96-footer_height(true)-6).max(24);
+   SetWindowPos(self.panel,null_mut(),self.px(12),self.px(96),self.px(vw),self.px(vh),LAYOUT_MOVE_FLAGS);
+   let bw=((w-114)/2).max(44);self.move_child(PREVIEW_ID,Rect::new(92,54,bw,32),false);self.move_child(PAUSE_ID,Rect::new(100+bw,54,bw,32),false);
+  }else{
+   self.left=(w*26/100).clamp(170,252);self.preview=(self.left-38).min((h-230).max(85)).max(70).min(224);
+   let vw=(w-self.left-22).max(80);let vh=(h-76).max(60);SetWindowPos(self.panel,null_mut(),self.px(self.left+10),self.px(12),self.px(vw),self.px(vh),LAYOUT_MOVE_FLAGS);
+   let y=20+self.preview+64;let bw=(self.left-48)/2;self.move_child(PREVIEW_ID,Rect::new(18,y,bw,32),false);self.move_child(PAUSE_ID,Rect::new(26+bw,y,bw,32),false);
+  }
+  for (id,q) in [LANGUAGE_ID,RESET_ID,APPLY_ID].into_iter().zip(footer_layout(w,h,self.left,self.compact)){self.move_child(id,q,false);}
   self.layout_panel();queue_layout_repaint(self.main);
  }
  unsafe fn layout_panel(&mut self){let mut r=Rect::default();if GetClientRect(self.panel,&mut r)==0{return}let w=self.dip(r.w()).max(80);self.view_h=self.dip(r.h()).max(1);self.panel_w=w;self.cols=if w>=420{4}else{2};
-  let rows=(COAT_COUNT as i32+self.cols-1)/self.cols;let sy=8;let first_h=42+rows*76+10;let display_y=sy+first_h+12;let display_h=179;let pref_y=display_y+display_h+12;let pref_h=44+36+TOGGLES.len()as i32*40+8;let tight_y=pref_y+pref_h+12;let tight_h=42+7*40+10;
+  let compact=compact_rows(w);let rows=(COAT_COUNT as i32+self.cols-1)/self.cols;let card_stride=if compact{88}else{76};let sy=8;let first_h=42+rows*card_stride+10;let display_y=sy+first_h+12;let display_h=if compact{229}else{179};let pref_y=display_y+display_h+12;let ro=rate_offsets(compact);let pref_h=ro[2]+TOGGLES.len()as i32*40+8;let tight_y=pref_y+pref_h+12;let tight_h=42+7*40+10;
   self.sections=[Rect::new(0,sy,w-2,first_h),Rect::new(0,display_y,w-2,display_h),Rect::new(0,pref_y,w-2,pref_h),Rect::new(0,tight_y,w-2,tight_h)];self.card_y=sy+40;self.row_display=display_y;self.row_pref=pref_y;self.total=tight_y+tight_h+12;self.scroll_max=(self.total-self.view_h).max(0);self.scroll=self.scroll.clamp(0,self.scroll_max);
   let sc=ScrollInfo{size:std::mem::size_of::<ScrollInfo>()as u32,mask:0x7,min:0,max:self.total-1,page:self.view_h as u32,pos:self.scroll,track:0};SetScrollInfo(self.panel,1,&sc,0);
-  let gap=8;let card_w=((w-22-(self.cols-1)*gap)/self.cols).max(38);for i in 0..COAT_COUNT as i32{self.move_child(CARD_FIRST+i,Rect::new(10+(i%self.cols)*(card_w+gap),self.card_y+(i/self.cols)*76,card_w,68),true);}
-  let start=(w*34/100).max(100).min((w-100).max(45));let sw=((w-start-18-2*5)/3).max(25);
-  for i in 0..3{self.move_child(POINTER_FIRST+i,Rect::new(start+i*(sw+5),display_y+43,sw,30),true);self.move_child(SIZE_FIRST+i,Rect::new(start+i*(sw+5),display_y+86,sw,30),true);self.move_child(RATE_FIRST+i,Rect::new(start+i*(sw+5),pref_y+39,sw,31),true);}
-  self.move_child(OPACITY_ID,Rect::new(start,display_y+128,(w-start-64).max(30),33),true);
-  for(i,id)in TOGGLES.iter().enumerate(){self.move_child(*id,Rect::new(10,pref_y+84+i as i32*40,w-22,35),true);}
+  let gap=8;let card_w=((w-22-(self.cols-1)*gap)/self.cols).max(38);for i in 0..COAT_COUNT as i32{self.move_child(CARD_FIRST+i,Rect::new(10+(i%self.cols)*(card_w+gap),self.card_y+(i/self.cols)*card_stride,card_w,card_stride-8),true);}
+  let start=if compact{10}else{(w*34/100).max(100)};let sw=((w-start-18-2*5)/3).max(25);let [_,ptr,_,size,_,opacity]=display_offsets(compact);
+  for i in 0..3{self.move_child(POINTER_FIRST+i,Rect::new(start+i*(sw+5),display_y+ptr,sw,30),true);self.move_child(SIZE_FIRST+i,Rect::new(start+i*(sw+5),display_y+size,sw,30),true);self.move_child(RATE_FIRST+i,Rect::new(start+i*(sw+5),pref_y+ro[1],sw,31),true);}
+  self.move_child(OPACITY_ID,Rect::new(start,display_y+opacity,(w-start-64).max(30),33),true);
+  for(i,id)in TOGGLES.iter().enumerate(){self.move_child(*id,Rect::new(10,pref_y+ro[2]+i as i32*40,w-22,35),true);}
   for id in TIGHT_FIRST..=TIGHT_LAST{let x=if id==TIGHT_FIRST{10}else{22};self.move_child(id,Rect::new(x,tight_y+42+(id-TIGHT_FIRST)*40,w-x-12,35),true);}
-  // Repaint the complete subtree including owner-drawn children excluded by WS_CLIPCHILDREN and scrollbar frame.
+  // Preserve the delayed, full subtree repaint including the nonclient scroll bar.
   queue_layout_repaint(self.panel);
  }
  unsafe fn scroll_to(&mut self,y:i32){let v=y.clamp(0,self.scroll_max);if v!=self.scroll{self.scroll=v;self.layout_panel();}}
+ unsafe fn reveal_focused_child(&mut self){
+  // Query actual focus here, never trust a stale HWND posted by an earlier
+  // keyboard event. This executes after the native dialog focus transition.
+  let h=GetFocus();if h.is_null()||IsChild(self.panel,h)==0{return}
+  let mut r=Rect::default();let mut viewport=Rect::default();
+  if GetWindowRect(h,&mut r)==0||GetClientRect(self.panel,&mut viewport)==0{return}
+  let mut top=Point{x:r.l,y:r.t};let mut bottom=Point{x:r.r,y:r.b};
+  if ScreenToClient(self.panel,&mut top)==0||ScreenToClient(self.panel,&mut bottom)==0{return}
+  let d=focus_scroll_delta(top.y,bottom.y,viewport.h(),self.dpi);
+  if d!=0{self.scroll_to(self.scroll.saturating_add(d))}
+ }
  unsafe fn scroll_msg(&mut self,code:usize){let old=self.scroll;let mut s=ScrollInfo{size:std::mem::size_of::<ScrollInfo>()as u32,mask:0x10,min:0,max:0,page:0,pos:0,track:0};GetScrollInfo(self.panel,1,&mut s);let n=match code&0xffff{0=>old-28,1=>old+28,2=>old-self.view_h+32,3=>old+self.view_h-32,4|5=>s.track,6=>0,7=>self.scroll_max,_=>old};self.scroll_to(n);}
  unsafe fn button(&mut self,id:i32,notify:u16){if id==LANGUAGE_ID&&notify==1{self.draft.english=SendMessageW(self.child(id),0x147,0,0)==1;self.sync();return}if notify!=0{return}
   match id{CARD_FIRST..=CARD_LAST=>{self.live_change(1,(id-CARD_FIRST)as isize);return},POINTER_FIRST..=2122=>{self.live_change(4,(id-POINTER_FIRST)as isize);return},SIZE_FIRST..=2132=>{self.live_change(2,[55,78,116][(id-SIZE_FIRST)as usize]);return},RATE_FIRST..=2142=>self.draft.rate=RateMode::from_index(id-RATE_FIRST),
@@ -415,6 +475,8 @@ impl State{
    self.action_failed=false;
    if self.pref_pending.is_none()&&!preferences_equal(&self.draft,&self.applied){
     let sent=self.draft;if self.post(APPLY_MODERN,encode_apply(&sent)){self.pref_pending=Some(sent);}else{self.action_failed=true;}
+   }else if self.save_failed&&!self.retry_pending&&self.pref_pending.is_none(){
+    if self.post(RETRY_SAVE,0){self.retry_pending=true;}else{self.action_failed=true;}
    }
    if self.startup_pending.is_none()&&self.startup!=self.startup_draft{
     let sent=self.startup_draft;if self.post(8,sent as isize){self.startup_pending=Some(sent);}else{self.action_failed=true;}
@@ -436,23 +498,38 @@ impl State{
 }
 impl Drop for State{fn drop(&mut self){unsafe{for h in self.title_icons{if !h.is_null(){DestroyIcon(h);}}for h in self.images.drain(..){DeleteObject(h);}if !self.image_dc.is_null(){DeleteDC(self.image_dc);}for h in [self.font,self.small,self.bold,self.large,self.panel_brush]{if !h.is_null(){DeleteObject(h);}}}}}
 impl State{
- unsafe fn main_paint(&self,dc:H,r:Rect,glass:bool){if !glass{gradient(dc,r,self.pal.base,self.pal.base2);}let h=self.dip(r.h());let p=self.pal.paint();let footer=(h-58).max(0);
+ unsafe fn main_paint(&self,dc:H,r:Rect,glass:bool){if !glass{gradient(dc,r,self.pal.base,self.pal.base2);}let h=self.dip(r.h());let p=self.pal.paint();let footer=(h-footer_height(self.compact)).max(0);
+  if self.compact{self.compact_paint(dc,r,glass,h,footer,p);return}
+
   solid(dc,self.pr(Rect::new(self.left,0,1,footer)),p.border);
-  let card=self.pr(Rect::new(18,20,(self.left-36).max(60),self.preview));rounded(dc,card,p.surface,p.border,self.px(14),self.px(1));let q=card.inset(self.px(10));let n=self.px(16).max(4);let dc_dot=if mask_pass(){alpha_color(90)}else if self.dark{rgb(58,66,81)}else{rgb(230,234,240)};let mut y=q.t+n/2;while y<q.b{let mut x=q.l+n/2;while x<q.r{dot(dc,Rect::new(x,y,2,2),dc_dot);x+=n;}y+=n;}
+  let card=self.pr(Rect::new(18,20,(self.left-36).max(60),self.preview));rounded(dc,card,p.surface,p.border,self.px(14),self.px(1));let q=card.inset(self.px(10));let n=self.px(16).max(4);let dc_dot=if self.high_contrast{self.pal.base}else if mask_pass(){alpha_color(90)}else if self.dark{rgb(58,66,81)}else{rgb(230,234,240)};let mut y=q.t+n/2;while y<q.b{let mut x=q.l+n/2;while x<q.r{dot(dc,Rect::new(x,y,2,2),dc_dot);x+=n;}y+=n;}
   self.paint_pet(dc,self.draft.coat as usize,card.inset(self.px(10)));
   let bh=29;let by=20+self.preview+12;let badge=self.pr(Rect::new(30,by,(self.left-60).max(70),bh));rounded(dc,badge,p.pill,p.pill,self.px(22),1);let status=if self.quiet{self.tr("全屏静默中","Fullscreen quiet").into()}else if self.paused{self.tr("已暂停","Paused").into()}else if let Some(f)=self.fps{format!("{} · {:.0} FPS",if self.applied.baked{self.tr("运行中","Running")}else{self.tr("实时渲染","Live render")},f)}else{format!("{} · — FPS",self.tr("实时渲染","Live render"))};write(dc,&status,badge.inset(self.px(4)),self.small,p.pill_text,CENTER);
   let ty=20+self.preview+110;let name=format!("{}  {}",self.tr("当前宠物","Current pet"),self.coat_name(self.applied.coat as usize));let name_rect=self.pr(Rect::new(18,ty,self.left-36,24));if glass{rounded(dc,name_rect,p.surface,p.surface,self.px(4),1);}write(dc,&name,name_rect,self.bold,p.text,LEFT);
-  if self.action_failed||self.live.waiting(1){let text=if self.action_failed{self.tr("设置未完全应用，请重试","Change not fully applied").to_owned()}else{format!("{}  {}",self.tr("正在切换","Switching"),self.coat_name(self.draft.coat as usize))};let q=self.pr(Rect::new(18,ty+24,self.left-36,23));if glass{rounded(dc,q,p.surface,p.surface,self.px(4),1);}write(dc,&text,q,self.small,p.accent,LEFT);}
+  if self.action_failed||self.save_failed||self.live.waiting(1){let text=if self.save_failed{self.tr("保存失败，请重试保存","Not saved. Retry save.").to_owned()}else if self.action_failed{self.tr("设置未完全应用，请重试","Change not fully applied").to_owned()}else{format!("{}  {}",self.tr("正在切换","Switching"),self.coat_name(self.draft.coat as usize))};let q=self.pr(Rect::new(18,ty+24,self.left-36,23));if glass{rounded(dc,q,p.surface,p.surface,self.px(4),1);}write(dc,&text,q,self.small,p.accent,LEFT);}
   let runtime=if self.elapsed.is_finite()&&self.elapsed>0.{let secs=self.elapsed as u64;format!("{}  {:02}:{:02}:{:02}",self.tr("运行时间","Uptime"),secs/3600,(secs/60)%60,secs%60)}else{format!("{}  —",self.tr("运行时间","Uptime"))};let pointer=format!("{}  {}",self.tr("当前指针","Pointer"),[self.tr("激光光标","Laser cursor"),self.tr("系统指针","System pointer"),self.tr("系统+红点","Pointer + dot")][self.applied.pointer as usize]);
   let rty=ty+52;if rty+68<footer{let info=self.pr(Rect::new(18,rty,self.left-36,64));rounded(dc,info,p.surface,p.border,self.px(10),1);write(dc,&runtime,self.pr(Rect::new(29,rty+8,self.left-58,22)),self.small,p.text,LEFT);write(dc,&pointer,self.pr(Rect::new(29,rty+31,self.left-58,22)),self.small,p.muted,LEFT);}
   if !self.hint.is_empty()&&rty+120<footer{let q=self.pr(Rect::new(18,rty+74,self.left-36,42));if glass{rounded(dc,q,p.surface,p.surface,self.px(4),1);}write(dc,&self.hint,q,self.small,p.muted,WRAP);}
-  let fw=self.dip(r.w());solid(dc,self.pr(Rect::new(0,footer,fw,58)),p.surface);write(dc,concat!("v",env!("CARGO_PKG_VERSION")),self.pr(Rect::new((fw-170).max(0),footer+44,156.min(fw),14)),self.small,p.muted,LEFT|2);solid(dc,self.pr(Rect::new(0,footer,fw,1)),p.border);if self.dirty()&&fw-self.left>520{write(dc,self.tr("有未应用更改","Unapplied changes"),self.pr(Rect::new(self.left+174,footer+9,188,37)),self.small,p.accent,LEFT);}
+  let fw=self.dip(r.w());solid(dc,self.pr(Rect::new(0,footer,fw,58)),p.surface);write(dc,concat!("v",env!("CARGO_PKG_VERSION")),self.pr(Rect::new((fw-170).max(0),footer+44,156.min(fw),14)),self.small,p.muted,LEFT|2);solid(dc,self.pr(Rect::new(0,footer,fw,1)),p.border);if self.dirty(){let gap=(fw-180-(self.left+174)-8).max(0);let hint=if self.save_failed{self.tr("保存失败","Not saved")}else{self.tr("有未应用更改","Unapplied changes")};write(dc,hint,self.pr(Rect::new(self.left+174,footer+9,gap.min(188),37)),self.small,p.accent,LEFT);}
+ }
+ unsafe fn compact_paint(&self,dc:H,r:Rect,glass:bool,h:i32,footer:i32,p:Palette){
+  let w=self.dip(r.w());let card=self.pr(Rect::new(12,8,70,78));rounded(dc,card,p.surface,p.border,self.px(12),1);self.paint_pet(dc,self.draft.coat as usize,card.inset(self.px(5)));
+  let name=format!("{}  {}",self.tr("当前宠物","Current pet"),self.coat_name(self.applied.coat as usize));
+  write(dc,&name,self.pr(Rect::new(92,8,w-104,22)),self.bold,p.text,LEFT);
+  let status=if self.quiet{self.tr("全屏静默中","Fullscreen quiet").to_owned()}else if self.paused{self.tr("已暂停","Paused").to_owned()}else if let Some(f)=self.fps{format!("{} · {:.0} FPS",self.tr("运行中","Running"),f)}else{self.tr("实时渲染","Live render").to_owned()};
+  let info=if self.hint.is_empty(){status}else{format!("{} · {}",status,self.hint)};
+  write(dc,&info,self.pr(Rect::new(92,30,w-104,24)),self.small,p.muted,LEFT);
+  solid(dc,self.pr(Rect::new(0,footer,w,footer_height(true))),p.surface);solid(dc,self.pr(Rect::new(0,footer,w,1)),p.border);
+  let hint=if self.save_failed{self.tr("未保存，请重试","Not saved. Retry.")}else if self.action_failed{self.tr("更改失败，请重试","Change failed.")}else if self.dirty(){self.tr("有未应用更改","Unapplied changes")}else{""};
+  write(dc,hint,self.pr(Rect::new(144,h-77,(w-156).max(0),24)),self.small,p.accent,LEFT);
+  write(dc,concat!("v",env!("CARGO_PKG_VERSION")),self.pr(Rect::new(110,h-36,(w-214).max(0),26)),self.small,p.muted,CENTER);
+  let _=glass;
  }
  unsafe fn panel_paint(&self,dc:H,r:Rect,glass:bool){if !glass{solid(dc,r,self.pal.base);}let p=self.pal.paint();for q in self.sections{rounded(dc,self.panel_rect(q),p.surface,p.border,self.px(13),1)}
-  let w=self.panel_w;let a=self.sections[0].t;let b=self.row_display;let c=self.row_pref;
+  let w=self.panel_w;let a=self.sections[0].t;let b=self.row_display;let c=self.row_pref;let narrow=compact_rows(w);let off=display_offsets(narrow);let rate=rate_offsets(narrow);
   for (yy,t) in [(a+6,self.tr("动物外观","Animal appearance")),(b+6,self.tr("指针与显示","Pointer and display")),(c+6,self.tr("偏好设置","Preferences")),(self.sections[3].t+6,self.tr("跟随行为","Follow Behavior"))]{dot(dc,self.panel_rect(Rect::new(14,yy+12,8,8)),p.accent);write(dc,t,self.panel_rect(Rect::new(29,yy,w-46,29)),self.bold,p.text,LEFT);}
-  for(yy,t)in[(b+43,self.tr("指针模式","Pointer mode")),(b+86,self.tr("尺寸","Size")),(b+128,self.tr("透明度","Opacity")),(c+39,self.tr("帧率上限","Frame rate"))]{write(dc,t,self.panel_rect(Rect::new(14,yy,104,33)),self.font,p.text,LEFT);}
-  write(dc,&format!("{}%",self.draft.opacity),self.panel_rect(Rect::new(w-60,b+128,50,33)),self.font,p.text,CENTER);
+  for(yy,t)in[(b+off[0],self.tr("指针模式","Pointer mode")),(b+off[2],self.tr("尺寸","Size")),(b+off[4],self.tr("透明度","Opacity")),(c+rate[0],self.tr("帧率上限","Frame rate"))]{write(dc,t,self.panel_rect(Rect::new(14,yy,if narrow{w-28}else{104},if narrow{24}else{33})),self.font,p.text,LEFT);}
+  write(dc,&format!("{}%",self.draft.opacity),self.panel_rect(Rect::new(w-60,b+off[5],50,33)),self.font,p.text,CENTER);
  }
  // NM_CUSTOMDRAW only paints the native opacity trackbar. Drag, keyboard,
  // actual value and hit areas still belong entirely to the real Win32 control.
@@ -465,7 +542,7 @@ impl State{
   write(dc,"▾",Rect::new(r.r-arrow,r.t,arrow,r.h()),self.font,p.muted,CENTER);
  }
  unsafe fn dark_trackbar(&self,n:&NmCustomDraw)->bool{
-  if !(self.dark||self.glass)||n.header.from!=self.child(OPACITY_ID)||n.header.code!=(-12i32)as u32||n.stage!=1||n.dc.is_null(){return false}
+  if !(self.dark||self.glass||self.high_contrast)||n.header.from!=self.child(OPACITY_ID)||n.header.code!=(-12i32)as u32||n.stage!=1||n.dc.is_null(){return false}
   self.trackbar_paint(n.dc,n.header.from)
  }
  unsafe fn trackbar_paint(&self,dc:H,w:H)->bool{
@@ -488,13 +565,13 @@ impl State{
    write(d.dc,if i==1{"English"}else{"简体中文"},Rect::new(r.l+self.px(5),r.t,r.w()-self.px(10),r.h()),self.font,p.text,LEFT);return
   }let selected=self.on(id);let disabled=d.state&4!=0;let focus=d.state&0x10!=0;let pressed=d.state&1!=0;let focus_color=if focus{p.accent}else{p.border};
   if (CARD_FIRST..=CARD_LAST).contains(&id){solid(d.dc,r,p.surface);let inner=r.inset(self.px(1));rounded(d.dc,inner,if selected{p.selected}else{p.card},if selected||focus{p.accent}else{p.border},self.px(11),if selected{self.px(2)}else{1});
-   let nr=self.px(16);let image=Rect::new(inner.l+self.px(4),inner.t+self.px(4),inner.w()-self.px(8),(inner.h()-self.px(24)).max(self.px(22)));self.paint_pet(d.dc,(id-CARD_FIRST)as usize,image);
-   write(d.dc,&self.label(id),Rect::new(inner.l+2,inner.b-self.px(21),inner.w()-4,self.px(19)),self.small,p.text,CENTER);if selected{dot(d.dc,Rect::new(inner.r-nr-5,inner.t+4,nr,nr),p.accent);write(d.dc,"✓",Rect::new(inner.r-nr-5,inner.t+3,nr,nr),self.small,rgb(255,255,255),CENTER);}return
+   let nr=self.px(16);let wrap=compact_rows(self.panel_w)&&self.draft.english;let label_h=if wrap{30}else{19};let image=Rect::new(inner.l+self.px(4),inner.t+self.px(4),inner.w()-self.px(8),(inner.h()-self.px(label_h+5)).max(self.px(19)));self.paint_pet(d.dc,(id-CARD_FIRST)as usize,image);
+   write(d.dc,&self.label(id),Rect::new(inner.l+2,inner.b-self.px(label_h+2),inner.w()-4,self.px(label_h)),self.small,p.text,if wrap{WRAP|1|0x8000}else{CENTER});if selected{dot(d.dc,Rect::new(inner.r-nr-5,inner.t+4,nr,nr),p.accent);write(d.dc,"✓",Rect::new(inner.r-nr-5,inner.t+3,nr,nr),self.small,if self.high_contrast{GetSysColor(14)}else{rgb(255,255,255)},CENTER);}return
   }
   if TOGGLES.contains(&id)||(TIGHT_FIRST..=TIGHT_LAST).contains(&id){solid(d.dc,r,p.surface);rounded(d.dc,r.inset(1),if pressed{p.card}else{p.surface},if focus{p.accent}else{p.surface},self.px(7),1);let tcol=if disabled{p.disabled}else{p.text};write(d.dc,&self.label(id),Rect::new(r.l+self.px(8),r.t,r.w()-self.px(62),r.h()),self.font,tcol,LEFT);
-   let ww=self.px(40);let hh=self.px(20);let q=Rect::new(r.r-ww-self.px(9),r.t+(r.h()-hh)/2,ww,hh);let switch=if selected&&!disabled{p.accent}else{p.border};rounded(d.dc,q,switch,switch,hh,1);let n=hh-self.px(6);let xx=if selected{q.r-n-self.px(3)}else{q.l+self.px(3)};dot(d.dc,Rect::new(xx,q.t+self.px(3),n,n),if disabled{p.disabled}else{rgb(255,255,255)});return
+   let ww=self.px(40);let hh=self.px(20);let q=Rect::new(r.r-ww-self.px(9),r.t+(r.h()-hh)/2,ww,hh);let switch=if selected&&!disabled{p.accent}else{p.border};rounded(d.dc,q,switch,switch,hh,1);let n=hh-self.px(6);let xx=if selected{q.r-n-self.px(3)}else{q.l+self.px(3)};dot(d.dc,Rect::new(xx,q.t+self.px(3),n,n),if disabled{p.disabled}else if self.high_contrast{if selected{GetSysColor(14)}else{p.base}}else{rgb(255,255,255)});return
   }
-  let prim=id==APPLY_ID&&!disabled;let b=if prim{p.accent}else if selected{p.selected}else if pressed{p.base2}else{p.card};solid(d.dc,r,if self.glass&&(id==RESET_ID||id==APPLY_ID){p.surface}else if id>=RESET_ID||id==PREVIEW_ID||id==PAUSE_ID{p.base}else{p.surface});rounded(d.dc,r.inset(1),b,if selected||prim{p.accent}else{focus_color},self.px(9),1);let c=if prim&&!mask_pass(){rgb(32,35,40)}else if disabled{p.disabled}else{p.text};write(d.dc,&self.label(id),r.inset(self.px(3)),self.small,c,CENTER);
+  let prim=id==APPLY_ID&&!disabled;let b=if prim{p.accent}else if selected{p.selected}else if pressed{p.base2}else{p.card};solid(d.dc,r,if self.glass&&(id==RESET_ID||id==APPLY_ID){p.surface}else if id>=RESET_ID||id==PREVIEW_ID||id==PAUSE_ID{p.base}else{p.surface});rounded(d.dc,r.inset(1),b,if selected||prim{p.accent}else{focus_color},self.px(9),1);let c=if prim&&!mask_pass(){if self.high_contrast{GetSysColor(14)}else{rgb(32,35,40)}}else if disabled{p.disabled}else{p.text};write(d.dc,&self.label(id),r.inset(self.px(3)),self.small,c,CENTER);
  }
 }
 // Isolated native QA: inspect production premultiplied pixels after transfer
@@ -545,8 +622,22 @@ unsafe fn common(w:H,m:u32,a:usize,b:isize,main:bool)->Option<isize>{
  if m==WM_NCCREATE{return Some(set_on_create(w,b))}
  if m==WM_NCDESTROY{SetWindowLongPtrW(w,GWLP_USERDATA,0);return None}
  if m==WM_ERASEBKGND{return Some(1)}
+ if main&&m==0x24&&b!=0{
+  // Refuse manually resized windows smaller than a usable compact layout,
+  // bounded by the actual nearest monitor work area.
+  let dpi=GetDpiForWindow(w).max(96);
+  let scale=|n:i32|((i64::from(n)*i64::from(dpi)+95)/96)as i32;
+  let mut outer=Rect::default();let mut client=Rect::default();
+  let (x,y)=if GetWindowRect(w,&mut outer)!=0&&GetClientRect(w,&mut client)!=0{((outer.w()-client.w()).max(0),(outer.h()-client.h()).max(0))}else{(scale(16),scale(42))};
+  let mut min_w=scale(MIN_CLIENT_WIDTH)+x;let mut min_h=scale(MIN_CLIENT_HEIGHT)+y;
+  let mut mi=MonitorInfo{size:std::mem::size_of::<MonitorInfo>()as u32,monitor:Rect::default(),work:Rect::default(),flags:0};
+  if GetMonitorInfoW(MonitorFromWindow(w,2),&mut mi)!=0{min_w=min_w.min((mi.work.w()-8).max(1));min_h=min_h.min((mi.work.h()-8).max(1));}
+  let mm=&mut*(b as *mut MinMaxInfo);mm.min_track.x=mm.min_track.x.max(min_w);mm.min_track.y=mm.min_track.y.max(min_h);
+  return Some(0)
+ }
  if m==WM_PAINT{paint_proc(w,main);return Some(0)}
  let cell=state_of(w)?;
+ if m==REVEAL_FOCUS{if !main{if let Ok(mut st)=cell.try_borrow_mut(){st.reveal_focused_child();}}return Some(0)}
  if main&&m==GLASS_FALLBACK{if let Ok(mut st)=cell.try_borrow_mut(){st.glass_fault=true;st.theme(true);}return Some(0)}
  // PrintWindow/WM_PRINT uses the very same real native client-paint handlers.
  if m==0x318&&a!=0{if let Ok(st)=cell.try_borrow(){let mut r=Rect::default();GetClientRect(w,&mut r);if main{st.main_paint(a as H,r,false)}else{st.panel_paint(a as H,r,false)}}return Some(0)}
@@ -600,6 +691,7 @@ impl ModernWindow{
  fn refresh(&mut self,s:&Settings,paused:bool,startup:bool,hint:&str){if self.is_open(){unsafe{self.state.borrow_mut().refresh(s,paused,startup,hint);}}}
  fn ack_live(&mut self,serial:u32,w:usize,s:&Settings,success:bool){if self.is_open(){unsafe{self.state.borrow_mut().ack_live(serial,w,s,success);}}}
  fn ack_preferences(&mut self,s:&Settings){if self.is_open(){unsafe{self.state.borrow_mut().ack_preferences(s);}}}
+ fn update_save(&mut self,failed:bool,ack:bool){if self.is_open(){unsafe{self.state.borrow_mut().update_save(failed,ack)}}}
  fn ack_startup(&mut self,value:bool){if self.is_open(){unsafe{self.state.borrow_mut().ack_startup(value);}}}
  fn status(&mut self,fps:Option<f64>,elapsed:f64,quiet:bool){if self.is_open(){let mut s=self.state.borrow_mut();let old=s.quiet;s.fps=fps.filter(|v|v.is_finite()&&*v>=0.&&*v<=1000.);s.elapsed=if elapsed.is_finite(){elapsed.max(0.)}else{0.};s.quiet=quiet;unsafe{if old!=quiet{s.sync()}else{InvalidateRect(s.main,null(),0);}}}}
  fn theme_override(&mut self,dark:bool){if self.is_open(){let mut s=self.state.borrow_mut();s.theme_override=Some(dark);unsafe{s.theme(true);}}}
@@ -619,6 +711,8 @@ impl SettingsWindow{
  pub fn refresh(&mut self,s:&Settings,paused:bool,startup:bool,hint:&str){match &mut self.inner{Inner::Modern(w)=>w.refresh(s,paused,startup,hint),Inner::Legacy(w)=>w.refresh(s,paused,startup,hint)}}
  pub fn ack_live(&mut self,serial:u32,field_w:usize,s:&Settings,success:bool){if let Inner::Modern(w)=&mut self.inner{w.ack_live(serial,field_w,s,success);}}
  pub fn ack_preferences(&mut self,s:&Settings){if let Inner::Modern(w)=&mut self.inner{w.ack_preferences(s);}}
+ pub fn set_save_failed(&mut self,failed:bool){if let Inner::Modern(w)=&mut self.inner{w.update_save(failed,false);}}
+ pub fn ack_save(&mut self,failed:bool){if let Inner::Modern(w)=&mut self.inner{w.update_save(failed,true);}}
  pub fn ack_startup(&mut self,value:bool){if let Inner::Modern(w)=&mut self.inner{w.ack_startup(value);}}
  pub fn set_status(&mut self,fps:Option<f64>,elapsed:f64,quiet:bool){if let Inner::Modern(w)=&mut self.inner{w.status(fps,elapsed,quiet)}}
  /// Isolated screenshot QA only; changes no global OS theme preference.
@@ -673,5 +767,36 @@ impl SettingsWindow{
   copy_preferences(&mut draft,&Settings::default());assert_eq!((draft.size,draft.opacity),(116,42));
   // Closing the dialog discards this local draft; committed state remains.
   let reopened=applied;assert_eq!(reopened.coat,7);assert!(!reopened.sounds);
+ }
+}
+
+#[cfg(test)]mod v101_settings_tests{
+ use super::*;
+ #[test]fn footer_is_disjoint_in_logical_and_scaled_client_bounds(){
+  for dpi in [96,120,144,168,192]{
+   for w in [320,360,400,480,500,699,700,760,1020]{
+    for h in [260,340,480,780]{
+     let compact=compact_width(w)||h<380;
+     let left=if compact{0}else{(w*26/100).clamp(170,252)};
+     let [l,r,a]=footer_layout(w,h,left,compact);
+     // The native dropdown's extended height is popup capacity, not its
+     // closed field. Use its actual row height for nonintersection here.
+     let l=Rect::new(l.l,l.t,l.w(),30);
+     let scale=|v:i32|((i64::from(v)*dpi+48)/96)as i32;
+     let rects=[l,r,a].map(|q|Rect{l:scale(q.l),t:scale(q.t),r:scale(q.r),b:scale(q.b)});
+     for q in rects {assert!(q.l>=0&&q.t>=0&&q.r<=scale(w)&&q.b<=scale(h));}
+     for i in 0..3{for j in i+1..3{let a=rects[i];let b=rects[j];assert!(a.r<=b.l||b.r<=a.l||a.b<=b.t||b.b<=a.t,"overlap at {w}x{h} DPI={dpi}");}}
+    }
+   }
+  }
+ }
+ #[test]fn focus_reveal_rounds_away_from_clipping(){
+  for dpi in [96,120,144,168,192]{
+   assert_eq!(focus_scroll_delta(0,40,100,dpi),0);
+   assert_eq!(focus_scroll_delta(40,100,100,dpi),0);
+   let below=focus_scroll_delta(82,111,100,dpi);assert!(i64::from(below)*i64::from(dpi)>=11*96);
+   let above=focus_scroll_delta(-11,29,100,dpi);assert!(i64::from(above)*i64::from(dpi)<=-11*96);
+  }
+  assert_eq!(focus_scroll_delta(12,90,70,96),12);
  }
 }
