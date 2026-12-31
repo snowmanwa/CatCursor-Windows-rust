@@ -1,0 +1,123 @@
+{
+  "repository": "snowmanwa/CatCursor-Windows-rust",
+  "historical_run": 52889737026,
+  "candidate_run": 52903310095,
+  "groups": {
+    "old": [
+      {
+        "id": 18298507566,
+        "name": "v09-strict-shard-0",
+        "sha256": "45cad12bc6d09dccc5a42b9e9216348f414c9cdfe864a24688b7aecb809da22e",
+        "bytes": 2004111,
+        "commit": "a10341b26ecb7ed0cf2c7d4b24a341e53d29470d"
+      },
+      {
+        "id": 18298189232,
+        "name": "v09-strict-shard-1",
+        "sha256": "c121407544bacab86e08ce1e687870999b43ce4e2e46791ee86dcf0bb4563fad",
+        "bytes": 2246175,
+        "commit": "a10341b26ecb7ed0cf2c7d4b24a341e53d29470d"
+      },
+      {
+        "id": 18298393062,
+        "name": "v09-strict-shard-2",
+        "sha256": "38db36ea1631516db45a72c9fb6c62ce3445b16049724dc86815a92ba39e0f31",
+        "bytes": 2601594,
+        "commit": "a10341b26ecb7ed0cf2c7d4b24a341e53d29470d"
+      },
+      {
+        "id": 18299340985,
+        "name": "v09-strict-shard-3",
+        "sha256": "b4221056c9338283b4bf0f7f5c3e39303bfb06c339bb6d079d23ed2aa22fae97",
+        "bytes": 2918119,
+        "commit": "a10341b26ecb7ed0cf2c7d4b24a341e53d29470d"
+      },
+      {
+        "id": 18298878948,
+        "name": "v09-strict-shard-4",
+        "sha256": "cf62f2197ed372876fa71a418b9f272dffdc4121eb43eed00f8f279facdbd114",
+        "bytes": 2904545,
+        "commit": "a10341b26ecb7ed0cf2c7d4b24a341e53d29470d"
+      },
+      {
+        "id": 18299640666,
+        "name": "v09-strict-shard-5",
+        "sha256": "7d51663afa7c4a6340d329dcda5b3afb3d177b9af56ee74e0706e216124d83fc",
+        "bytes": 2403337,
+        "commit": "a10341b26ecb7ed0cf2c7d4b24a341e53d29470d"
+      },
+      {
+        "id": 18298628021,
+        "name": "v09-strict-shard-6",
+        "sha256": "f747f70dd4c716784136c829c7a307857d6492a3736d2139f6c0a45ba9af635a",
+        "bytes": 2467190,
+        "commit": "a10341b26ecb7ed0cf2c7d4b24a341e53d29470d"
+      },
+      {
+        "id": 18299355848,
+        "name": "v09-strict-shard-7",
+        "sha256": "c6c78c670edeb4c37ab673c39e9a95ce5e8ac8684bf81414d60d2c9ec8d72885",
+        "bytes": 3392998,
+        "commit": "a10341b26ecb7ed0cf2c7d4b24a341e53d29470d"
+      }
+    ],
+    "new": [
+      {
+        "id": 18304464205,
+        "name": "v091-strict-shard-0",
+        "sha256": "bdb36415cb0ceb052398c3163036de16ec1ec4b44636774c056082a35030de09",
+        "bytes": 2004116,
+        "commit": "0a5dd7812338c5eef736ac0130c4144288c88b01"
+      },
+      {
+        "id": 18305170925,
+        "name": "v091-strict-shard-1",
+        "sha256": "fa9cdaa081363e29077fcf26d0a84015a59f37fe92b241d8fb034ecae7934813",
+        "bytes": 2246176,
+        "commit": "0a5dd7812338c5eef736ac0130c4144288c88b01"
+      },
+      {
+        "id": 18304786121,
+        "name": "v091-strict-shard-2",
+        "sha256": "c8abcb5c59f36f0b2f948fe86ea58a398a8a5912265392d32570b1380bffa475",
+        "bytes": 2601589,
+        "commit": "0a5dd7812338c5eef736ac0130c4144288c88b01"
+      },
+      {
+        "id": 18304442529,
+        "name": "v091-strict-shard-3",
+        "sha256": "6dffb4774a099d176eb84248ce5f835303ffa52d036fa5f053607d03f4e42e53",
+        "bytes": 2918124,
+        "commit": "0a5dd7812338c5eef736ac0130c4144288c88b01"
+      },
+      {
+        "id": 18305016793,
+        "name": "v091-strict-shard-4",
+        "sha256": "b918b387801dea0f1911271519cd0726358361d18d08acea97b5d5905d44c341",
+        "bytes": 2904541,
+        "commit": "0a5dd7812338c5eef736ac0130c4144288c88b01"
+      },
+      {
+        "id": 18304442592,
+        "name": "v091-strict-shard-5",
+        "sha256": "748f708ceeac4be1156b0e04ed5d2e2b4d01fab5e5bdc8fbe4401a89d451497d",
+        "bytes": 2403332,
+        "commit": "0a5dd7812338c5eef736ac0130c4144288c88b01"
+      },
+      {
+        "id": 18304636810,
+        "name": "v091-strict-shard-6",
+        "sha256": "c8996c5b2ef62c6f08966d7f78170f1b908ed1cdadcd0a8c549f249985d562f5",
+        "bytes": 2467189,
+        "commit": "0a5dd7812338c5eef736ac0130c4144288c88b01"
+      },
+      {
+        "id": 18304313799,
+        "name": "v091-strict-shard-7",
+        "sha256": "97f47ccf2c80511394bd53a0c1691b781d13e15dab30241f81e57a2d4f166c32",
+        "bytes": 3393000,
+        "commit": "0a5dd7812338c5eef736ac0130c4144288c88b01"
+      }
+    ]
+  }
+}

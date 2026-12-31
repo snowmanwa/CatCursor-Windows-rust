@@ -1,0 +1,59 @@
+name: v0.9.1 aggregate exact ledger retry (no rerender, no release)
+on:
+  push:
+    branches: ['dev/v0.9.1-perf']
+    paths: ['qa/v091/AGGREGATE-RETRY.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify-fixed-public-oracle:
+    if: github.ref == 'refs/heads/dev/v0.9.1-perf'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download and verify exact historical and candidate Actions ZIPs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p provenance archives/old archives/new
+          python - <<'PY'
+          import json
+          p=json.load(open('qa/v091/aggregate-artifact-pins.json'))
+          with open('provenance/download-plan.tsv','w') as f:
+              for key,entries in p['groups'].items():
+                  for i,x in enumerate(entries):
+                      print(key,i,x['id'],x['sha256'],sep='\t',file=f)
+          PY
+          while IFS=$'\t' read -r group index id digest; do
+            curl -fLsS --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/snowmanwa/CatCursor-Windows-rust/actions/artifacts/$id/zip" -o "archives/$group/shard$index.zip"
+            echo "$digest  archives/$group/shard$index.zip" | sha256sum --check
+          done < provenance/download-plan.tsv
+          curl -fLsS --retry 3 https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.0/v09-exact-3630.csv.gz -o released.csv.gz
+          curl -fLsS --retry 3 https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.0/SHA256SUMS.txt -o provenance/public-SHA256SUMS.txt
+          echo 'a32fb52d3b9afa6833087876aa5bb38565a29d04d3fe15e1cd4384b22d69a825  provenance/public-SHA256SUMS.txt' | sha256sum --check
+          grep -Fx '2ed831917d117398de73b5fab0903283a9789450542250d1bcc792f655531a61  v09-exact-3630.csv.gz' provenance/public-SHA256SUMS.txt
+          echo '2ed831917d117398de73b5fab0903283a9789450542250d1bcc792f655531a61  released.csv.gz' | sha256sum --check
+      - name: Reconstruct both original native run ledgers byte-for-byte
+        run: python qa/v091/reverify-release-ledger.py --pins qa/v091/aggregate-artifact-pins.json --archives archives --released released.csv.gz --out reconstructed
+      - name: Full strict per-sample public/C++/Rust triple SHA validation
+        run: python qa/v091/verify-strict.py --root reconstructed/new --released released.csv.gz --out strict-aggregate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v091-fixed-public-ledger
+          path: |
+            provenance/
+            reconstructed/*-reconstructed.csv
+            reconstructed/reconstruction-summary.json
+            strict-aggregate/
+          retention-days: 14
