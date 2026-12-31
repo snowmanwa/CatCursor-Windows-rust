@@ -1,0 +1,70 @@
+name: ChasePaw v1.0.1 disposable cache phase profile
+on:
+  push:
+    branches: ['qa/v101-cache-profile']
+    paths: ['.github/workflows/qa-v101-cache-profile.yml']
+permissions:
+  contents: read
+jobs:
+  phase-profile:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build two diagnostic-only cache variants
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'disposable test runner required'}
+          $base='8a7ebbd55082d1dd627bdc917dbf86eb40d0a99b'
+          git diff --exit-code $base HEAD -- src assets Cargo.toml Cargo.lock build.rs
+          if($LASTEXITCODE -ne 0){throw 'frozen production tree was modified'}
+          ./qa/v092/init-msvc.ps1 -TargetArch x64
+          New-Item -ItemType Directory profile-evidence | Out-Null
+          rustc -vV | Set-Content profile-evidence/rustc.txt
+          Get-CimInstance Win32_Processor | Select Name,NumberOfLogicalProcessors | ConvertTo-Json | Set-Content profile-evidence/cpu.json
+          Copy-Item qa/v101-cache-profile/probe.rs examples/v101_cache_profile.rs
+          foreach($kind in 'old','new'){
+            python qa/v101-cache-profile/instrument.py $kind profile-evidence
+            if($LASTEXITCODE -ne 0){throw 'instrumentation anchor changed'}
+            cargo build --locked --release --target x86_64-pc-windows-msvc --target-dir "profile-target-$kind" --example v101_cache_profile 2>&1 | Tee-Object "profile-evidence/build-$kind.log"
+            if($LASTEXITCODE -ne 0){throw "profile build failed $kind"}
+            $probe="profile-target-$kind/x86_64-pc-windows-msvc/release/examples/v101_cache_profile.exe"
+            Get-FileHash -Algorithm SHA256 $probe | ConvertTo-Json | Set-Content "profile-evidence/$kind-exe.json"
+          }
+      - name: Real native paired module profile on the same runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:CHASEPAW_CACHE_QA='v101-profile-disposable'
+          $saved=$env:LOCALAPPDATA
+          try{
+            for($i=1;$i -le 4;$i++){
+              $order=if($i%2 -eq 1){@('old','new')}else{@('new','old')}
+              foreach($kind in $order){
+                $id="pair-$i-$kind"
+                $dir=Join-Path $PWD "profile-evidence/$id"
+                New-Item -ItemType Directory $dir | Out-Null
+                $env:LOCALAPPDATA=Join-Path $env:RUNNER_TEMP "cache-profile-$id"
+                New-Item -ItemType Directory $env:LOCALAPPDATA | Out-Null
+                $probe="profile-target-$kind/x86_64-pc-windows-msvc/release/examples/v101_cache_profile.exe"
+                & $probe (Join-Path $dir 'probe.json') 2>&1 | Tee-Object (Join-Path $dir 'trial.log')
+                if($LASTEXITCODE -ne 0){throw "diagnostic probe failed $id"}
+                Start-Sleep -Seconds 2
+              }
+            }
+          }finally{$env:LOCALAPPDATA=$saved}
+          python qa/v101-cache-profile/summarize.py profile-evidence
+          if($LASTEXITCODE -ne 0){throw 'diagnostic evidence incomplete or bytes differ'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cache-phase-diagnostic-only
+          path: profile-evidence
+          if-no-files-found: warn
