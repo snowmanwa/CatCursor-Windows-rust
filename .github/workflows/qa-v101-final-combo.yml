@@ -1,0 +1,82 @@
+name: v1.0.1 final combined trial same-machine warm QA
+on:
+  push:
+    branches: ['opt/v101-final-combo-qa']
+    paths: ['.github/workflows/qa-v101-final-combo.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: v101-final-combo-qa-only
+  cancel-in-progress: false
+jobs:
+  final-warm:
+    runs-on: windows-2025
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify QA-only diff, exact native product provenance and gate evidence
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $frozen='8a7ebbd55082d1dd627bdc917dbf86eb40d0a99b'
+          $finalSource='7e6babe758d5922876f98814ebe9b030e9f1ea34'
+          $finalWorkflow='e3aa92c5e688c07152d592f3dbe2532f2d24b851'
+          $finalRun=52974747383; $finalId=18333657382
+          $finalDigest='sha256:fb15a31beacafd25a62be6371013ccf82dadb0b0f3804c46b68f169f4212588c'
+          $finalName='chasepaw-v101-finaltest-x64'
+          $finalSha='1ebd57bf7936e5417df43f19280b49b33488c1ddf516951a259152b929ac5a60'; $finalBytes=5424128
+          $permitted=@('qa/v101/warm-final-driver.cs','qa/v101/run-warm-final.ps1','qa/v101/analyze-warm-final.py','.github/workflows/qa-v101-final-combo.yml')
+          $diff=@(git diff --name-only $frozen HEAD)
+          if($diff.Count -ne $permitted.Count -or @($diff|Where-Object{$_ -notin $permitted}).Count -ne 0){throw 'unexpected non-QA source change'}
+          New-Item -ItemType Directory native-bins,provenance|Out-Null
+          $gateRuns=@(52967513758,52974026431,52974171275)
+          foreach($r in $gateRuns){
+            $raw=gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$r"
+            if($LASTEXITCODE -ne 0){throw "independent native gate unavailable: $r"}
+            if(($raw|ConvertFrom-Json).conclusion -ne 'success'){throw "independent native gate incomplete: $r"}
+            Set-Content -LiteralPath "provenance/native-gate-$r.json" -Value $raw
+          }
+          $raw=gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$finalRun"
+          if($LASTEXITCODE -ne 0){throw 'final build run identity unavailable'}
+          $run=$raw|ConvertFrom-Json
+          if($run.head_sha -ne $finalWorkflow -or $run.conclusion -ne 'success'){throw 'native combined build workflow mismatch'}
+          Set-Content -LiteralPath provenance/final-build-run.json -Value $raw
+          $raw=gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$finalRun/artifacts?per_page=100"
+          if($LASTEXITCODE -ne 0){throw 'final artifact lookup failed'}
+          $artifact=@(($raw|ConvertFrom-Json).artifacts|Where-Object{$_.id -eq $finalId -and $_.name -eq $finalName -and $_.digest -eq $finalDigest -and !$_.expired})
+          if($artifact.Count -ne 1){throw 'exact combined trial artifact mismatch'}
+          $folder=Join-Path $env:RUNNER_TEMP 'v101-final-combo-download'
+          gh run download $finalRun --repo $env:GITHUB_REPOSITORY --name $finalName --dir $folder
+          if($LASTEXITCODE -ne 0){throw 'final trial artifact download failed'}
+          $proofs=@(Get-ChildItem -Recurse -File -LiteralPath $folder -Filter 'build-proof.json')
+          $exes=@(Get-ChildItem -Recurse -File -LiteralPath $folder -Filter 'CatCursorRust.exe')
+          if($proofs.Count -ne 1 -or $exes.Count -ne 1){throw 'bad final trial artifact file set'}
+          $p=Get-Content -Raw $proofs[0].FullName|ConvertFrom-Json
+          if($p.scope -ne 'Combined DIB/input/pump/clip-index optimization finaltest only, not a release candidate' -or $p.version -ne '1.0.1' -or $p.architecture -ne 'x64' -or $p.pe_machine -ne '0x8664' -or $p.source_commit -ne $finalSource -or $p.baseline_source_commit -ne $frozen -or $p.workflow_commit -ne $finalWorkflow -or $p.product_parents.dib -ne 'f02fb456fcdb69594ed6f04f665bcbc44fcd7cec' -or $p.product_parents.input -ne '280069033b49619b2ac2d0d5740afe5368496857' -or $p.product_parents.index -ne '75b31d6a6fab4469260ec1e1af3c37872250f0dd' -or $p.independent_validation_runs.dib -ne $gateRuns[0] -or $p.independent_validation_runs.input -ne $gateRuns[1] -or $p.independent_validation_runs.clip_index -ne $gateRuns[2] -or $p.native_tests_passed -lt 192 -or $p.dynamic_msvc_runtime -ne $false -or $p.published -ne $false -or $p.exe.name -ne 'CatCursorRust.exe' -or $p.exe.sha256 -ne $finalSha -or [long]$p.exe.bytes -ne $finalBytes){throw 'combined trial scope and build-proof mismatch'}
+          if($exes[0].Length -ne $finalBytes -or (Get-FileHash $exes[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $finalSha){throw 'final trial executable hash/size mismatch'}
+          Copy-Item $exes[0].FullName native-bins/ChasePaw-v1.0.1-FINALTEST-x64.exe
+          Copy-Item $proofs[0].FullName provenance/final-build-proof.json
+          [ordered]@{source_commit=$finalSource;workflow_commit=$finalWorkflow;run=$finalRun;artifact_id=$finalId;artifact_digest=$finalDigest;exe_sha256=$finalSha;exe_bytes=$finalBytes;published=$false}|ConvertTo-Json|Set-Content provenance/final-trial-artifact.json
+      - name: Four predeclared AB/BA actual normal steady-state pairs plus original synthetic warm pairs
+        shell: pwsh
+        run: ./qa/v101/run-warm-final.ps1 -CandidateExe native-bins/ChasePaw-v1.0.1-FINALTEST-x64.exe -CandidateSha 1ebd57bf7936e5417df43f19280b49b33488c1ddf516951a259152b929ac5a60 -OutDir final-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v101-final-combo-warm-evidence
+          path: |
+            provenance/
+            final-evidence/**/*.json
+            final-evidence/**/*.csv
+            final-evidence/**/*.txt
+            final-evidence/seed-and-short-bench.ps1
+            !final-evidence/**/*appdata*/**
