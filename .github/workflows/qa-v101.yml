@@ -5,6 +5,7 @@ on:
     paths: ['qa/v101/QA_READY']
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: chasepaw-v101-long-${{ github.ref }}
   cancel-in-progress: false
@@ -42,7 +43,15 @@ jobs:
           Get-CimInstance Win32_Processor|Select Name,NumberOfCores,NumberOfLogicalProcessors|ConvertTo-Json|Set-Content evidence/cpu.json
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - name: Build fresh native probes and actual candidate
+      - name: Retrieve exact successful frozen native candidate bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory native-bins|Out-Null
+          ./qa/v101/fetch-candidate.ps1 -FrozenSource (Get-Content -Raw qa/v101/QA_READY).Trim() -Arch '${{ matrix.arch }}' -Destination 'native-bins/ChasePaw-v1.0.1-Windows-${{ matrix.arch }}.exe' -Evidence evidence
+      - name: Build fresh independent native probes only
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
@@ -50,16 +59,9 @@ jobs:
           rustc -vV | Set-Content evidence/rust.txt
           Copy-Item qa/v101/render-proof.rs examples/v101_render_proof.rs
           Copy-Item qa/v101/bake-proof.rs examples/v101_bake_proof.rs
-          cargo test --locked --release --target '${{ matrix.target }}' --bin CatCursorRust -- --test-threads=1 2>&1 | Tee-Object evidence/native-tests.log
-          if($LASTEXITCODE -ne 0){throw 'native unit tests failed'}
-          cargo build --locked --release --target '${{ matrix.target }}' --bin CatCursorRust --example v101_render_proof --example v101_bake_proof --example v081_native_live_qa --example v081_scroll_qa --example ui_contract_qa 2>&1 | Tee-Object evidence/build.log
+          cargo build --locked --release --target '${{ matrix.target }}' --example v101_render_proof --example v101_bake_proof --example v081_native_live_qa --example v081_scroll_qa --example ui_contract_qa 2>&1 | Tee-Object evidence/build.log
           if($LASTEXITCODE -ne 0){throw 'native probe build failed'}
           $target="target/${{ matrix.target }}/release"
-          $exe="$target/CatCursorRust.exe"
-          $v=(Get-Item $exe).VersionInfo
-          if($v.FileVersion -ne '1.0.1' -or $v.ProductVersion -ne '1.0.1'){throw 'wrong candidate version'}
-          New-Item -ItemType Directory native-bins|Out-Null
-          Copy-Item $exe native-bins/ChasePaw-v1.0.1-Windows-${{ matrix.arch }}.exe
           Copy-Item "$target/examples/v101_render_proof.exe","$target/examples/v101_bake_proof.exe","$target/examples/v081_native_live_qa.exe","$target/examples/v081_scroll_qa.exe","$target/examples/ui_contract_qa.exe" native-bins/
           Get-ChildItem native-bins -File|Get-FileHash -Algorithm SHA256|ConvertTo-Json|Set-Content evidence/bin-sha256.json
       - uses: actions/upload-artifact@v4
