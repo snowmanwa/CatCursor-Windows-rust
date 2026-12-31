@@ -1,0 +1,82 @@
+name: Actual final ChasePaw bytes against frozen v0.9.5 updater
+on:
+  push:
+    branches: ['qa/v100-old-updater-bridge']
+    paths: ['.github/workflows/qa-v100-old-updater-actual.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  actual-old-parsers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: qa
+          persist-credentials: false
+      - name: Wait for exact package run and verify artifact provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir proof
+          gh run watch 52949438106 --repo snowmanwa/CatCursor-Windows-rust --exit-status --interval 15
+          gh api repos/snowmanwa/CatCursor-Windows-rust/actions/runs/52949438106 > proof/package-run.json
+          gh api repos/snowmanwa/CatCursor-Windows-rust/actions/runs/52949438106/artifacts > proof/package-artifacts.json
+          python - <<'PY'
+          import json
+          r=json.load(open('proof/package-run.json'))
+          assert r['head_sha']=='3cc156ff572a65c5e11c96629b3b56062bb8641d' and r['conclusion']=='success'
+          a=[x for x in json.load(open('proof/package-artifacts.json'))['artifacts'] if x['name']=='chasepaw-v100-release-candidate']
+          assert len(a)==1 and not a[0]['expired'] and a[0]['digest'].startswith('sha256:')
+          assert a[0]['workflow_run']['id']==52949438106 and a[0]['workflow_run']['head_sha']==r['head_sha']
+          print(json.dumps(a[0],indent=2))
+          PY
+      - uses: actions/download-artifact@v4
+        with:
+          repository: snowmanwa/CatCursor-Windows-rust
+          github-token: ${{ github.token }}
+          run-id: 52949438106
+          name: chasepaw-v100-release-candidate
+          path: final-release-candidate
+      - name: Verify every package checksum and exact alias bytes; construct offline API fixture
+        run: |
+          set -euo pipefail
+          python qa/qa/v100/prepare_actual_bridge.py --stage final-release-candidate --source cf15185be2432e7c671750b1d73b64cb0fa041ec --fixture-out actual-fixture | tee proof/actual-fixture.json
+      - uses: actions/checkout@v4
+        with:
+          ref: 2695c9385fdc14c89b99d6fe370166a3336c5b3b
+          path: old
+          persist-credentials: false
+      - name: Compile only test harness additions against frozen parser
+        run: |
+          set -euo pipefail
+          test "$(git -C old rev-parse HEAD)" = 2695c9385fdc14c89b99d6fe370166a3336c5b3b
+          test "$(git -C old hash-object src/update_download.rs)" = 9444c1a079a584ce34a2789659a39d473ed79ecf
+          test "$(git -C old hash-object src/updates.rs)" = b5c357f6347f7bd0d671a334ae27e50ed4a52efb
+          mkdir -p old/qa/v100
+          cp qa/qa/v100/old_updater_bridge.rs old/qa/v100/
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('old/src/update_download.rs')
+          raw=p.read_bytes()
+          suffix=b'\n#[cfg(test)]\n#[path = "../qa/v100/old_updater_bridge.rs"]\nmod pawcursor_bridge_qa;\n'
+          p.write_bytes(raw+suffix)
+          assert p.read_bytes()[:-len(suffix)]==raw
+          PY
+          git -C old diff -- src/update_download.rs | tee proof/test-only-source-diff.txt
+          test "$(git -C old diff --name-only)" = src/update_download.rs
+          git -C old rev-parse HEAD > proof/old-source.txt
+          git -C qa rev-parse HEAD > proof/qa-source.txt
+          export CHASEPAW_BRIDGE_FIXTURE_DIR="$PWD/actual-fixture"
+          cd old
+          cargo test --locked --release --bin CatCursorRust pawcursor_bridge_qa -- --nocapture --test-threads=1 2>&1 | tee ../proof/bridge.log
+          grep -F 'test result: ok. 6 passed; 0 failed' ../proof/bridge.log
+          grep -F 'CANDIDATE_BYTES_AND_METADATA_VERIFIED' ../proof/bridge.log
+          if grep -F 'CANDIDATE_NOT_SUPPLIED' ../proof/bridge.log; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v100-actual-old-updater-bridge-proof
+          path: proof/
