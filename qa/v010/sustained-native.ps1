@@ -14,8 +14,9 @@ param(
 # repeat-warm gates remain separate and are not overridden by this report.
 # No instrumentation, no exclusion/early stop based on performance results.
 $ErrorActionPreference='Stop'
-if($Short){$Pairs=2;$ColdPairs=2}
-if(($Pairs%2) -or ($ColdPairs%2)){throw 'Use even AB/BA pair counts'}
+$runPairs=if($Short){2}else{$Pairs}
+$runColdPairs=if($Short){2}else{$ColdPairs}
+if(($runPairs%2) -or ($runColdPairs%2)){throw 'Use even AB/BA pair counts'}
 $baselineKind=if($SamePackV090){'v090-samepack'}else{'v081-historical'}
 $expectedBaseline=if($SamePackV090){'583fcce6b989572e03d1e06f0de8b5dd80acd4396f616d3f0fdd27aac72295ca'}else{'7d150ec223de1edf87e12266faa4ff184fbe0cd4fa71bc8467a565353e052d5e'}
 if($LegacySha256.ToLowerInvariant() -ne $expectedBaseline){throw 'Exact published baseline EXE SHA required'}
@@ -32,7 +33,7 @@ $harness=Join-Path $PSScriptRoot '../v09/perf-app.ps1'
 $analyzer=Join-Path $PSScriptRoot 'sustained-analyze.py'
 $phases=@('active60','idle','baked-warm')
 $plan=[Collections.Generic.List[object]]::new()
-for($i=1;$i -le $Pairs;$i++){
+for($i=1;$i -le $runPairs;$i++){
  # Rotate modes by round to balance the machine's time drift.
  for($j=0;$j -lt 3;$j++){
   $phase=$phases[(($i-1)+$j)%3]
@@ -40,13 +41,13 @@ for($i=1;$i -le $Pairs;$i++){
   $plan.Add([ordered]@{phase=$phase;pair=$i;order=@($order);dir=('{0}/pair-{1:d2}' -f $phase,$i)})
  }
 }
-for($i=1;$i -le $ColdPairs;$i++){
+for($i=1;$i -le $runColdPairs;$i++){
  $order=if($i%2 -eq 1){@('legacy','candidate')}else{@('candidate','legacy')}
  $plan.Add([ordered]@{phase='normal-cold';pair=$i;order=@($order);dir=('normal-cold/pair-{0:d2}' -f $i)})
 }
 [ordered]@{
  schema='ccr-sustained-native-v2';baselineKind=$baselineKind;shortOnly=[bool]$Short;legacyExeSha=$LegacySha256.ToLowerInvariant();candidateExeSha=$CandidateSha256.ToLowerInvariant()
- pairsPerCpuMode=$Pairs;coldPairs=$ColdPairs;minimumSampledWallSecondsPerVersion=if($Short){14}else{120}
+ pairsPerCpuMode=$runPairs;coldPairs=$runColdPairs;minimumSampledWallSecondsPerVersion=if($Short){14}else{120}
  scope='same Windows runner, exact published baseline and actual default-feature candidate, black/78 controlled benchmarks; longhair/55 actual fresh cold bake'; officialPackSha256='ee308dd4f1e6eba407d1772a8059b5c6f21d306ec557a9655b1f90bc3854894f'
  noOutlierExclusion=$true;plan=@($plan.ToArray())
 }|ConvertTo-Json -Depth 6|Set-Content -LiteralPath (Join-Path $root 'plan.json') -Encoding utf8

@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][string]$DesktopProof,[Parameter(Mandatory=$true)][string]$OutDir,[switch]$Short)
+param([Parameter(Mandatory=$true)][string]$DesktopProof,[Parameter(Mandatory=$true)][string]$OutDir,[switch]$Short,[string]$ExpectedSourceCommit='')
 $ErrorActionPreference='Stop'
 function AssertExit([string]$step){if($LASTEXITCODE -ne 0){throw "$step exited $LASTEXITCODE"}}
 New-Item -Force -ItemType Directory $OutDir|Out-Null;$OutDir=(Resolve-Path $OutDir).Path
@@ -8,7 +8,13 @@ $zip=(Get-ChildItem -LiteralPath $DesktopProof -Recurse -Filter 'CatCursor-Rust-
 $manifest=(Get-ChildItem -LiteralPath $DesktopProof -Recurse -Filter 'build-manifest.json' | Select-Object -First 1).FullName
 if(!$exe -or !$zip -or !$manifest){throw 'actual candidate archive unavailable'}
 $meta=Get-Content $manifest -Raw | ConvertFrom-Json
-if($meta.source_commit -ne (git rev-parse HEAD).Trim() -or $meta.version -ne '0.9.1' -or !$meta.hard_gate_ok){throw 'candidate manifest provenance/asset/size failure'}
+$head=(git rev-parse HEAD).Trim()
+if(!$ExpectedSourceCommit){$ExpectedSourceCommit=$head}
+git merge-base --is-ancestor $ExpectedSourceCommit $head
+if($LASTEXITCODE){throw 'candidate source is not an ancestor'}
+git diff --exit-code $ExpectedSourceCommit $head -- src assets resources Cargo.toml Cargo.lock build.rs
+if($LASTEXITCODE){throw 'candidate product source drift'}
+if($meta.source_commit -ne $ExpectedSourceCommit -or $meta.version -ne '0.9.1' -or !$meta.hard_gate_ok){throw 'candidate manifest provenance/asset/size failure'}
 if((Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $meta.exe.sha256 -or (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne $meta.zip.sha256){throw 'candidate artifact hash mismatch'}
 Copy-Item $manifest (Join-Path $OutDir 'candidate-build.json')
 & (Join-Path $PSScriptRoot 'fetch-baselines.ps1') -OutDir (Join-Path $OutDir 'baselines')

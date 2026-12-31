@@ -1,0 +1,58 @@
+name: v0.9.1 exact candidate short retry (no rebuild)
+on:
+  push:
+    branches: ['dev/v0.9.1-perf']
+    paths: ['qa/v091/SHORT-RETRY.md']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exact-binary-same-host:
+    if: github.ref == 'refs/heads/dev/v0.9.1-perf'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: v091-short-real-native
+          run-id: 52902092108
+          github-token: ${{ github.token }}
+          path: prior-proof
+      - name: Verify unchanged exact tested executable and archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $source='913c66c9ee60d6ece61a5eea7cb721e699df567a'
+          git diff --exit-code $source HEAD -- src assets resources Cargo.toml Cargo.lock build.rs
+          if($LASTEXITCODE){throw 'production source drift'}
+          $exe=(Get-ChildItem prior-proof -Recurse -Filter 'CatCursor-Rust-v0.9.1-candidate-Windows-x64.exe' | Select-Object -First 1).FullName
+          $zip=(Get-ChildItem prior-proof -Recurse -Filter 'CatCursor-Rust-v0.9.1-candidate-Windows-x64.zip' | Select-Object -First 1).FullName
+          $manifest=(Get-ChildItem prior-proof -Recurse -Filter 'build-manifest.json' | Select-Object -First 1).FullName
+          if(!$exe -or !$zip -or !$manifest){throw 'exact candidate artifact unavailable'}
+          $meta=Get-Content $manifest -Raw|ConvertFrom-Json
+          if($meta.source_commit -ne $source -or $meta.version -ne '0.9.1' -or !$meta.hard_gate_ok){throw 'candidate manifest identity mismatch'}
+          if((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'ec3a40cccd5422719baa78fcdae4d0eb1f69de5a7a873ef0d7bd0de794ee7670'){throw 'candidate EXE hash mismatch'}
+          if((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '91fd0215d62746ec81f9192aa3702de379601385783526e524c9d445da15551c'){throw 'candidate ZIP hash mismatch'}
+          $dir=Split-Path -Parent $manifest
+          "DESKTOP_PROOF=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Retry actual uninstrumented short same-machine comparison
+        shell: pwsh
+        run: ./qa/v091/run-comparisons.ps1 -DesktopProof $env:DESKTOP_PROOF -OutDir v091-short-retry -ExpectedSourceCommit 913c66c9ee60d6ece61a5eea7cb721e699df567a -Short
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v091-actual-short-retry
+          path: |
+            v091-short-retry/**/*.json
+            v091-short-retry/**/*.csv
+            v091-short-retry/**/*.txt
+            !v091-short-retry/**/*appdata/**
+            !v091-short-retry/**/*appdata*/**
+          retention-days: 14
