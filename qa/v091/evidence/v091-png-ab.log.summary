@@ -1,0 +1,13 @@
+    Finished `release` profile [optimized] target(s) in 33.22s
+running 2 tests
+test cache::fast_png_cache_qa::fast_png_all_alphas_and_negative_cases ... ok
+pair=1 order=AB tiny_skia_ms=502.871682 direct_ms=389.498780 checksum=102184104
+pair=2 order=BA tiny_skia_ms=575.867758 direct_ms=540.301874 checksum=102184104
+pair=3 order=AB tiny_skia_ms=513.951420 direct_ms=507.436803 checksum=102184104
+pair=4 order=BA tiny_skia_ms=552.647481 direct_ms=484.700842 checksum=102184104
+pair=5 order=AB tiny_skia_ms=540.448894 direct_ms=472.924577 checksum=102184104
+pair=6 order=BA tiny_skia_ms=539.463879 direct_ms=640.455240 checksum=102184104
+pair=7 order=AB tiny_skia_ms=529.895809 direct_ms=529.388122 checksum=102184104
+PNG decode + Frame build only; 45 representative fixtures, median ref_ms=539.463879 cand_ms=507.436803 normalized_wall_saved_ms_per_tick=0.004170192
+test cache::fast_png_cache_qa::fast_png_fixture_bench ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 108 filtered out; finished in 8.40s

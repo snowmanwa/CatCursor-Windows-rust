@@ -164,6 +164,42 @@ impl RigEngine{
  }
  pub fn vq(&mut self,step:usize){assert!(step>0);for Q in 0..self.Z{let y=self.Bq_[Q];let F=self.qsh_[Q];let J=self.xq_[Q];let G=self.kA_[Q];let X=self.PA_[Q];let A=Q*Self::L;for e in (0..Self::L).step_by(step){let a=self.cosL[e];let c=self.sinL[e];let h=y*a+F*c;let p=F*a+J*c;let T=(h*a+p*c).max(0.).sqrt();self.vr[A+e]=G+h/T;self.vg[A+e]=X+p/T;self.vC[A+e]=G*a+X*c+T;}}}
  pub fn hq(&self,x:f64,y:f64,mask:u32)->f64{let mut F=-1e9;for J in 0..self.Z{if (mask>>self.partOf[J])&1!=0{continue}let G=x-self.kA_[J];let X=y-self.PA_[J];if G*G+X*X>self.Pq_[J]{continue}let A=1.-(G*G*self.lV_[J]+2.*G*X*self.RV_[J]+X*X*self.eV_[J]);if A<=0.{continue}let e=self.Uq_[J]+self.MV_[J]*G+self.M_[J]*X+(A*self.min_[J]).max(0.).sqrt();if e>F{F=e;}}F}
+ /// Filter only the provably non-intersecting surfaces for a scanline.
+ /// X is the same subtraction used by hq(); X*X > Pq implies the existing
+ /// G*G + X*X > Pq rejection at every finite x. Keep original index order.
+ pub fn hq_leg_row(&self,y:f64,out:&mut Vec<(usize,f64)>){
+  out.clear();
+  for J in 0..self.Z{let X=y-self.PA_[J];if X*X>self.Pq_[J]{continue}out.push((J,X));}
+ }
+ /// Return exact depth maxima of five disjoint surface groups at x. Leg
+ /// shading previously rescanned all surfaces with masks 30 and
+ /// 511^leg_mask; preserve f64 expressions and strict > per group.
+ pub fn hq_leg_groups(&self,x:f64,row:&[(usize,f64)])->[f64;5]{
+  let mut depths=[-1e9;5];
+  for &(J,X) in row{
+   let G=x-self.kA_[J];
+   if G*G+X*X>self.Pq_[J]{continue}
+   let A=1.-(G*G*self.lV_[J]+2.*G*X*self.RV_[J]+X*X*self.eV_[J]);if A<=0.{continue}
+   let e=self.Uq_[J]+self.MV_[J]*G+self.M_[J]*X+(A*self.min_[J]).max(0.).sqrt();
+   let part=self.partOf[J];let group=if (1..=4).contains(&part){part}else{0};
+   if e>depths[group]{depths[group]=e;}
+  }
+  depths
+ }
+ /// Ear lining requests a surface and all its occluders at the same point.
+ /// One traversal, two independent maxima with the original strict ordering.
+ pub fn hq_split(&self,x:f64,y:f64,part:usize)->(f64,f64){
+  let(mut surface,mut occluder)=(-1e9,-1e9);
+  for J in 0..self.Z{
+   let G=x-self.kA_[J];let X=y-self.PA_[J];
+   if G*G+X*X>self.Pq_[J]{continue}
+   let A=1.-(G*G*self.lV_[J]+2.*G*X*self.RV_[J]+X*X*self.eV_[J]);if A<=0.{continue}
+   let e=self.Uq_[J]+self.MV_[J]*G+self.M_[J]*X+(A*self.min_[J]).max(0.).sqrt();
+   let v=if self.partOf[J]==part{&mut surface}else{&mut occluder};
+   if e>*v{*v=e;}
+  }
+  (surface,occluder)
+ }
  pub fn prepShadow(&mut self,Q:&Pose){self.shadowF=clamp(Q.shadow.alpha,0.,1.)*0.16;self.shadowJ=Q.shadow.scale;if self.shadowF<=0.002{return}let G=8;let e=4;let X=Q.root.x;let A=Q.root.z;
   for a in 0..self.Z{let c=a*Self::L;let h=X+(self.shX_[a]-X)*self.shadowJ;let p=A+(self.shZ_[a]-A)*self.shadowJ;let T=self.shDA_[a]*self.shadowJ*self.shadowJ;let R=self.shN_[a]*self.shadowJ*self.shadowJ;let iA=self.shY_[a]*self.shadowJ*self.shadowJ;for W in (0..Self::L).step_by(e){let b=self.cosL[W];let qA=self.sinL[W];let i=T*b+R*qA;let I=R*b+iA*qA;let E=(i*b+I*qA).max(0.).sqrt();self.vr[c+W]=h+i/E;self.vg[c+W]=p+I/E;self.vC[c+W]=h*b+p*qA+E;self.vw[c+W]=E*0.95;}}
   let alpha=1.-(1.-self.shadowF).powf(1./G as f64);let alpha=(alpha*1e5).round()/1e5;self.shadowArgb=DrawSink::rgba(0.,0.,0.,alpha);
@@ -237,5 +273,36 @@ impl RigEngine{
    }
   }
   o.fill();
+ }
+}
+
+#[cfg(test)]
+mod depth_group_tests {
+ use super::*;
+ #[test]
+ fn grouped_and_scanline_depths_match_independent_masks_bitwise(){
+  let mut e=RigEngine::new();
+  // Elliptical, overlapping and coincident surfaces, all part numbers.
+  // Multiple equal depths exercise the original strict, first-wins tie.
+  for part in 0..9 {for i in 0..4{
+   let x=(part%3) as f64*4.5+i as f64*0.25;
+   let y=(part/3) as f64*3.25+2.;
+   let z=if i==3{1.25}else{i as f64-1.};
+   e.jq(part,v3(x,y,z),9.+i as f64,0.25,0.5,4.+i as f64,0.2,6.,0.,false);
+  }}
+  let mut row=Vec::new();
+  for j in -36..=36{
+   let y=j as f64*0.5;e.hq_leg_row(y,&mut row);
+   for i in -20..=50{
+    let x=i as f64*0.5;let got=e.hq_leg_groups(x,&row);
+    assert_eq!(got[0].to_bits(),e.hq(x,y,30).to_bits());
+    for part in 1..=4{assert_eq!(got[part].to_bits(),e.hq(x,y,511^(1<<part)).to_bits());}
+    for part in [7,8] {
+     let (on,off)=e.hq_split(x,y,part);
+     assert_eq!(on.to_bits(),e.hq(x,y,511^(1<<part)).to_bits());
+     assert_eq!(off.to_bits(),e.hq(x,y,1<<part).to_bits());
+    }
+   }
+  }
  }
 }

@@ -75,10 +75,14 @@ fn ncShadeLegs(E:&RigEngine,g:&mut DrawSink,cr:u32,cg:u32,cb:u32,strength:f64) {
  let nearFront=feet[0].foot.depth.max(feet[1].foot.depth);let nearBack=feet[2].foot.depth.max(feet[3].foot.depth);
  for f in &mut feet {let nearD=if f.mask<8{nearFront}else{nearBack};f.shadow=strength*ss(nearD-f.foot.depth,2.,14.);}
  let W=(2*w) as usize;let H=(2*h) as usize;let mut alpha=vec![0u8;W*H];
- for row in 0..H {for col in 0..W {
-  let px=x0 as f64+(col as f64+0.5)/2.;let py=y0 as f64+(row as f64+0.5)/2.;
-  let mut closest=E.hq(px,py,30);let mut behind=-1e9;let mut covering=None;
-  for (i,f) in feet.iter().enumerate(){let depth=E.hq(px,py,511^f.mask);if depth>closest{behind=closest;closest=depth;covering=Some(i);}else if depth>behind{behind=depth;}}
+ let mut row_surfaces=Vec::with_capacity(E.Z);
+ for row in 0..H {
+  let py=y0 as f64+(row as f64+0.5)/2.;E.hq_leg_row(py,&mut row_surfaces);
+  for col in 0..W {
+  let px=x0 as f64+(col as f64+0.5)/2.;
+  let depths=E.hq_leg_groups(px,&row_surfaces);
+  let mut closest=depths[0];let mut behind=-1e9;let mut covering=None;
+  for i in 0..4{let depth=depths[i+1];if depth>closest{behind=closest;closest=depth;covering=Some(i);}else if depth>behind{behind=depth;}}
   let Some(i)=covering else{continue;};let f=&feet[i];
   let along=((px-f.hip.x)*f.dx+(py-f.hip.y)*f.dy)*f.inv;
   let visibility=ss(closest-behind,0.,7.);let shadow=ss(along,0.08,0.85)*f.shadow*visibility;
@@ -90,6 +94,14 @@ fn ncShadeLegs(E:&RigEngine,g:&mut DrawSink,cr:u32,cg:u32,cb:u32,strength:f64) {
   let a=(sum as f64/8.).round() as u32;pixels[i]=(a<<24)|(cr<<16)|(cg<<8)|cb;
  }}
  g.drawImageRGBA(&pixels,W as i32,H as i32,x0 as f64,y0 as f64,w as f64,h as f64);
+}
+/// Original even-odd polygon test factored into reusable row intersections.
+fn ncScanlineCrossings(poly:&[(f64,f64)],y:f64,intersections:&mut Vec<f64>){
+ intersections.clear();
+ let mut j=poly.len()-1;for i in 0..poly.len(){let (xi,yi)=poly[i];let (xj,yj)=poly[j];if (yi>y)!=(yj>y){intersections.push((xj-xi)*(y-yi)/(yj-yi)+xi);}j=i;}
+}
+fn ncInsideCrossings(x:f64,intersections:&[f64])->bool{
+ let mut inside=false;for &hit in intersections{if x<hit{inside=!inside;}}inside
 }
 fn ncEarLining(E:&RigEngine,g:&mut DrawSink,pose:&Pose,geom:&NCEarConfig,c0:(u32,u32),c1:(u32,u32)){
  let sk=&E.sk;let localX=v3(1.,0.,0.);let localZ=v3(0.,0.,1.);
@@ -115,23 +127,29 @@ fn ncEarLining(E:&RigEngine,g:&mut DrawSink,pose:&Pose,geom:&NCEarConfig,c0:(u32
   };
   let mut poly=vec![(tip.x,tip.y)];
   flatten(tip,left,lowerLeft,&mut poly);flatten(lowerLeft,Proj{x:bowl.x,y:bowl.y+1.,depth:0.},lowerRight,&mut poly);flatten(lowerRight,right,tip,&mut poly);
-  let inside=|px:f64,py:f64| {
-   let mut inside=false;let mut j=poly.len()-1;for i in 0..poly.len(){let (xi,yi)=poly[i];let (xj,yj)=poly[j];let hit=((yi>py)!=(yj>py))&&(px<(xj-xi)*(py-yi)/(yj-yi)+xi);if hit{inside=!inside;}j=i;}inside
-  };
+  // Scanline intersections depend only on the subpixel y, not x. Use the
+  // exact original half-open edge predicate/expression at each y. Reuse the
+  // two row vectors; evaluate parity with the same strict x comparison.
+  let mut crossings=[Vec::with_capacity(poly.len()),Vec::with_capacity(poly.len())];
   let gx=tip.x-bowl.x;let gy=tip.y-bowl.y;let gden=gx*gx+gy*gy;
-  let W=(2*w) as usize;let H=(2*h) as usize;let mask=1u32<<part;let opacity=ss(facing,0.12,0.58);
+  let W=(2*w) as usize;let H=(2*h) as usize;let opacity=ss(facing,0.12,0.58);
   let mut pixels=vec![0u32;W*H];
-  for row in 0..H {for col in 0..W {
+  for row in 0..H {
+   for (sy,intersections) in crossings.iter_mut().enumerate(){
+    let qy=y0 as f64+(row as f64+0.5+(sy as f64-0.5)*0.5)/2.;
+    ncScanlineCrossings(&poly,qy,intersections);
+   }
+   for col in 0..W {
    let px=x0 as f64+(col as f64+0.5)/2.;let py=y0 as f64+(row as f64+0.5)/2.;
    let mut cov=0;
-   for sy in 0..2 {for sx in 0..2{
-    let qx=x0 as f64+(col as f64+0.5+(sx as f64-0.5)*0.5)/2.;let qy=y0 as f64+(row as f64+0.5+(sy as f64-0.5)*0.5)/2.;
-    if inside(qx,qy){cov+=1;}
+   for intersections in &crossings {for sx in 0..2{
+    let qx=x0 as f64+(col as f64+0.5+(sx as f64-0.5)*0.5)/2.;
+    if ncInsideCrossings(qx,intersections){cov+=1;}
    }}
    if cov==0{continue;}
    let t=if gden>1e-9{c01(((px-bowl.x)*gx+(py-bowl.y)*gy)/gden)}else{0.};
    let mixc=|shift:u32|{let ca=((colors.0>>shift)&255) as f64;let cb=((colors.1>>shift)&255) as f64;lerp(ca,cb,t).round() as u32};
-   let surface=E.hq(px,py,511^mask);let occluder=E.hq(px,py,mask);let vis=opacity*ss(surface-occluder,0.,2.5);let a=cov as f64/4.*vis;
+   let (surface,occluder)=E.hq_split(px,py,part);let vis=opacity*ss(surface-occluder,0.,2.5);let a=cov as f64/4.*vis;
    if a<=0.{continue;}
    pixels[row*W+col]=(((c01(a)*255.).round() as u32)<<24)|(mixc(16)<<16)|(mixc(8)<<8)|mixc(0);
   }}
@@ -172,11 +190,14 @@ fn ncTailPaint(E:&RigEngine,g:&mut DrawSink){
  for (p,radius) in &pts {minX=minX.min(p.x-radius-1.);minY=minY.min(p.y-radius-1.);maxX=maxX.max(p.x+radius+1.);maxY=maxY.max(p.y+radius+1.);}
  let x0=minX.floor() as i32;let y0=minY.floor() as i32;let w=maxX.ceil() as i32-x0;let h=maxY.ceil() as i32-y0;
  if w<=0||h<=0||w>1024||h>1024{return;}
+ // Segment direction and reciprocal squared length depend only on the
+ // current skeleton. Precompute with the original f64 expression once.
+ let segs:Vec<_>=pts.windows(2).map(|pair|{let(a,ar)=pair[0];let(b,br)=pair[1];let dx=b.x-a.x;let dy=b.y-a.y;let inv=1./0.001f64.max(dx*dx+dy*dy);(a,ar,b,br,dx,dy,inv)}).collect();
  let scale=2;let width=(w*scale) as usize;let height=(h*scale) as usize;let mut pixels=vec![0u32;width*height];
  for y in 0..height {for x in 0..width {
   let px=x0 as f64+(x as f64+0.5)/scale as f64;let py=y0 as f64+(y as f64+0.5)/scale as f64;
   let mut nearest=1e300;let mut distanceAlong=0.;let mut depth=-1e300;
-  for j in 0..last{let(a,ar)=pts[j];let(b,br)=pts[j+1];let dx=b.x-a.x;let dy=b.y-a.y;let inv=1./0.001f64.max(dx*dx+dy*dy);let ax=px-a.x;let ay=py-a.y;
+  for (j,&(a,ar,b,br,dx,dy,inv)) in segs.iter().enumerate(){let ax=px-a.x;let ay=py-a.y;
    let t=c01((ax*dx+ay*dy)*inv);let d=(ax-t*dx)*(ax-t*dx)+(ay-t*dy)*(ay-t*dy);let radius=lerp(ar,br,t);
    if d>(radius+1.)*(radius+1.){continue;}let relative=d/(radius*radius);let surface=lerp(a.depth,b.depth,t)+(radius*radius-d).max(0.).sqrt();
    if relative+0.18<nearest||(relative<=nearest+0.18&&surface>depth){nearest=relative;distanceAlong=(j as f64+t)/last as f64;depth=surface;}
@@ -319,4 +340,24 @@ fn longhair_paint(E:&mut RigEngine,g:&mut DrawSink,pose:&Pose,leg:bool,ear:bool)
 #[cfg(test)] mod tests{
  use super::*;use crate::animals_gen::skin_at;
  #[test]fn tail_profiles_and_species_hooks(){let s=skin_at(14).unwrap();let mut p=crate::pose::idleBasePose();LONGHAIR.pose(&mut p,&s.spec);let sk=solveSkeleton(&p,&s.spec,Some(&LONGHAIR));assert_eq!(sk.tr(0.),longhair_radius(0.));assert_eq!(sk.tr(6.),longhair_radius(0.5));assert_eq!(sk.tr(12.),longhair_radius(1.));assert_eq!(LONGHAIR.ears(1,&p.earL,false,&s.spec).unwrap().len(),17);}
+}
+
+#[cfg(test)]
+mod scanline_tests{
+ use super::*;
+ #[test]
+ fn crossing_cache_matches_original_even_odd_predicate(){
+  let polys=[
+   vec![(0.,0.),(3.,0.),(3.,2.),(0.,2.),(0.,0.)],
+   vec![(0.,0.),(3.,3.),(0.,3.),(3.,0.),(0.,0.)],
+   vec![(-0.125,-1.25),(4.875,1.375),(1.125,1.375),(1.125,3.5),(-0.125,-1.25)],
+  ];
+  for poly in polys{let mut crossings=Vec::new();for row in -32..64{
+   let y=row as f64*0.125;ncScanlineCrossings(&poly,y,&mut crossings);
+   for col in -32..64{let x=col as f64*0.125;let mut expected=false;let mut j=poly.len()-1;
+    for i in 0..poly.len(){let(xi,yi)=poly[i];let(xj,yj)=poly[j];let hit=((yi>y)!=(yj>y))&&(x<(xj-xi)*(y-yi)/(yj-yi)+xi);if hit{expected=!expected;}j=i;}
+    assert_eq!(ncInsideCrossings(x,&crossings),expected,"x={x} y={y}");
+   }
+  }}
+ }
 }

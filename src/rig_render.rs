@@ -14,6 +14,7 @@ pub struct LiveRig{
  // Weak global resource owner lives in embedded.rs. Each active renderer
  // holds the shared allocation; warm baked/no-render state holds no pack.
  pack:Option<Arc<Pack>>,
+ prepared:Option<eval::PreparedProduction>,
  capabilities:Vec<String>,
 }
 impl LiveRig{
@@ -21,13 +22,13 @@ impl LiveRig{
   // Desktop has exactly the locked seven-capability renderer. Diagnostic
   // capability disables belong to ccpack-adapter (which has no frame cache);
   // an ambient ENV flag must never poison a production baked cache key.
-  Self{engine:RigEngine::new(),pack:None,capabilities:pack_render::supported_capabilities()}
+  Self{engine:RigEngine::new(),pack:None,prepared:None,capabilities:pack_render::supported_capabilities()}
  }
  fn asset(&mut self)->Result<Arc<Pack>,String>{
   if self.pack.is_none(){self.pack=Some(embedded::embedded_pack()?);}
   Ok(Arc::clone(self.pack.as_ref().expect("verified pack initialized")))
  }
- pub fn release_asset(&mut self){self.pack=None;}
+ pub fn release_asset(&mut self){self.prepared=None;self.pack=None;}
  pub fn draw_params(id:u32,scale:f64)->Result<(usize,u8,u32,f64),String>{
   if !scale.is_finite()||scale<=0.||scale>4.64{return Err("invalid original rig scale".into())}
   let kind=(id>>16)as usize;let coat=((id>>12)&15)as u8;let local=id&4095;
@@ -38,18 +39,20 @@ impl LiveRig{
   if !src_scale.is_finite()||src_scale<=0. {return Err("invalid packed skin scale".into())}
   Ok((kind,coat,local,2.*scale*src_scale))
  }
- fn set_skin(&mut self,coat:u8,skin_key:&str,hook_family:&str,spec:&AnimalSpec,active:&[String])->Result<(),String>{
+ fn set_skin_on(engine:&mut RigEngine,coat:u8,skin_key:&str,hook_family:&str,spec:&AnimalSpec,active:&[String])->Result<(),String>{
   let native=animals_gen::skin_at(coat as usize).ok_or("invalid native skin")?;
   if native.key != skin_key || native.family != hook_family{return Err("packed skin identity/hook family does not match the native rig".into())}
   let hooks=pack_render::native_hooks(native,active)?;
-  self.engine.setSpec(spec,Some(hooks));Ok(())
+  engine.setSpec(spec,Some(hooks));Ok(())
  }
+ fn set_skin(&mut self,coat:u8,skin_key:&str,hook_family:&str,spec:&AnimalSpec,active:&[String])->Result<(),String>{Self::set_skin_on(&mut self.engine,coat,skin_key,hook_family,spec,active)}
  pub fn commands(&mut self,id:u32,scale:f64,sink:&mut DrawSink)->Result<(),String>{
   let(kind,coat,local,k)=Self::draw_params(id,scale)?;
   if matches!(kind,16|17){yarn_draw::draw_yarn(sink,local as i32,32,kind==17);return Ok(())}
   let pack=self.asset()?;
-  let sample=eval::production_frame(&pack,id,&self.capabilities)?;
-  self.set_skin(coat,&sample.frame.skin.key,&sample.frame.skin.hook_family,&sample.spec,&sample.active_capabilities)?;
+  if self.prepared.as_ref().is_none_or(|p|!p.matches(&pack,&self.capabilities)){self.prepared=Some(eval::PreparedProduction::new(Arc::clone(&pack),&self.capabilities)?);}
+  let sample=self.prepared.as_mut().expect("prepared initialized").frame(id)?;
+  Self::set_skin_on(&mut self.engine,coat,&sample.frame.skin.key,&sample.frame.skin.hook_family,&sample.spec,&sample.active_capabilities)?;
   self.engine.adjustTail=None;
   self.engine.frontSeparation=0.;
   if kind>=18{
@@ -195,10 +198,10 @@ mod asset_render_tests{
     assert_eq!((a.w,a.h,&a.pixels),(b.w,b.h,&b.pixels),"coat {coat}");
    }
   }
-  assert!(rig.pack.is_some());
+  assert!(rig.pack.is_some());assert!(rig.prepared.is_some());
   let bad=rig.command_buffer(u32::MAX,1.);
   assert!(bad.is_err());
-  rig.release_asset();assert!(rig.pack.is_none());
+  rig.release_asset();assert!(rig.pack.is_none());assert!(rig.prepared.is_none());
  }
  #[test]
  fn mutating_verified_frame_in_test_changes_actual_desktop_draw(){
@@ -227,7 +230,7 @@ mod asset_render_tests{
  let mut new=LiveRig::new();let actual=new.smoothed_command_buffer(id,&channels,0.275).unwrap();
  assert_eq!(reference.buf.iter().map(|n|n.to_bits()).collect::<Vec<_>>(),actual.buf.iter().map(|n|n.to_bits()).collect::<Vec<_>>(),"coat {coat} kind {kind:?}");
  assert_eq!(reference.images.len(),actual.images.len());for (a,b) in reference.images.iter().zip(&actual.images){assert_eq!((a.w,a.h,&a.pixels),(b.w,b.h,&b.pixels));}
- assert!(new.pack.is_none());
+ assert!(new.pack.is_none());assert!(new.prepared.is_none());
  }}
  }
  #[test]
@@ -239,7 +242,7 @@ mod asset_render_tests{
   let x=rig.smoothed_command_buffer(id,&a,1.).unwrap();
   let y=rig.smoothed_command_buffer(id,&b,1.).unwrap();
   assert_ne!(x.buf,y.buf);
-  assert!(rig.pack.is_none());
+  assert!(rig.pack.is_none());assert!(rig.prepared.is_none());
   let bad=[f64::NAN;70];
   assert!(rig.smoothed_command_buffer(id,&bad,1.).is_err());
  }

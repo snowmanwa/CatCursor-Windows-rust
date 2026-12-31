@@ -3,7 +3,7 @@
 //! matching upstream v1.9.0 host scheduling. Host enum IDs, direction grids,
 //! procedural ball props, and transition policy remain stable. No old rest
 //! frame arrays are compiled into the production binary.
-use std::{f64::consts::TAU,sync::OnceLock,collections::HashMap};
+use std::{f64::consts::TAU,sync::{Arc,OnceLock},collections::HashMap};
 use crate::m2::{embedded::embedded_pack,pack::{Pack,Skin,Frame}};
 
 #[repr(u8)] #[derive(Debug,Clone,Copy,Eq,PartialEq,Hash)]
@@ -201,6 +201,60 @@ pub fn frame_for_id(pack:&Pack,id:u32)->Result<FrameRef<'_>,String>{
  Ok(FrameRef{skin,frame:frame.widen(),meta,kind,coat,local})
 }
 
+/// Dense frame dispatch for an owning production session. The retained Arc
+/// makes these offsets authoritative for this exact immutable Pack object,
+/// not just its hash. The generic selector above remains available for
+/// independently parsed, cloned, mutated, and diagnostic packs.
+#[derive(Clone,Copy)]
+struct FrameSlot{nominal_seconds:f64,frame_start:u32,count:u16,looping:bool}
+impl FrameSlot{
+ fn meta(self,kind:usize)->ClipMeta{
+  ClipMeta{key:if kind<18{META[kind].key}else{clip_contract(kind as u32).name},dirs:host_dirs(kind),count:self.count as u32,nominal_seconds:self.nominal_seconds,looping:self.looping}
+ }
+}
+pub struct ProductionFrameIndex{
+ pack:Arc<Pack>,
+ skin_offsets:[Option<usize>;15],
+ slots:Box<[[Option<FrameSlot>;68];15]>,
+}
+impl ProductionFrameIndex{
+ pub fn new(pack:Arc<Pack>)->Result<Self,String>{
+  let mut skin_offsets=[None;15];
+  let mut slots=Box::new([[None;68];15]);
+  for (coat,key) in SKIN_KEYS.iter().enumerate(){
+   let Some((skin_offset,skin))=pack.skins.iter().enumerate().find(|(_,s)|s.key==*key)else{continue;};
+   if skin.clip_start.checked_add(skin.clip_count).is_none_or(|end|end>pack.clips.len()){
+    return Err("clip range out of bounds".into());
+   }
+   skin_offsets[coat]=Some(skin_offset);
+   for (kind,slot) in slots[coat].iter_mut().enumerate(){
+    if matches!(kind,16|17)||kind>=18&&!supports_rest_cycle(coat as u8){continue;}
+    let Some(c)=pack.clip(skin,clip_contract(kind as u32).name)else{continue;};
+    let meta=packed_meta(kind,c)?;
+    if c.frame_start.checked_add(c.frame_count).is_none_or(|end|end>pack.frames.len()){
+     return Err("frame index out of range".into());
+    }
+    *slot=Some(FrameSlot{frame_start:u32::try_from(c.frame_start).map_err(|_|"frame offset out of range")?,count:u16::try_from(meta.count).map_err(|_|"frame count out of range")?,nominal_seconds:meta.nominal_seconds,looping:meta.looping});
+   }
+  }
+  Ok(Self{pack,skin_offsets,slots})
+ }
+ pub fn pack(&self)->&Pack{&self.pack}
+ pub fn matches(&self,pack:&Arc<Pack>)->bool{Arc::ptr_eq(&self.pack,pack)}
+ pub fn frame_for_id(&self,id:u32)->Result<FrameRef<'_>,String>{
+  let kind=(id>>16)as usize;let coat=((id>>12)&15)as u8;let local=id&4095;
+  let skin_offset=self.skin_offsets.get(coat as usize).ok_or("invalid host coat")?;
+  if kind>=68||matches!(kind,16|17)||kind>=18&&!supports_rest_cycle(coat){return Err("unsupported animal frame kind".into())}
+  let skin=self.pack.skins.get(skin_offset.ok_or("skin missing from asset pack")?).ok_or("skin missing from asset pack")?;
+  let s=self.slots[coat as usize][kind].ok_or("clip missing from asset pack")?;
+  let meta=s.meta(kind);
+  if local>=meta.dirs*meta.count{return Err("local frame out of range".into())}
+  let frame=self.pack.frames.get(s.frame_start as usize+local as usize).ok_or("frame index out of range")?;
+  Ok(FrameRef{skin,frame:frame.widen(),meta,kind,coat,local})
+ }
+ pub fn allocated_index_bytes(&self)->usize{std::mem::size_of_val(self.slots.as_ref())}
+}
+
 #[derive(Clone,Copy,Debug,Eq,PartialEq)] pub enum ClipRole{Unknown,Idle,Locomotion,Push,Rest,Sleep,Wake,Recovery,Gesture,Action,Prop}
 #[derive(Clone,Copy,Debug,Eq,PartialEq)] pub enum PlacementClass{StableEnvelope,ExactSilhouette,Interactive}
 #[derive(Clone,Copy,Debug,Eq,PartialEq)] pub enum GaitFamily{None,FollowGait}
@@ -338,6 +392,29 @@ pub fn advance_gait_pose(smooth:&mut[f64;70],target:&[f64;70],alpha:f64){
    assert_eq!(seen, 2*5192+10*1698+5554+5531+5520-15*64);assert!(stable>10_000);
    assert!(frame_for_id(&p,u32::MAX).is_err());
    assert!(gait_pose(sprite_id(0,Clip::NkSit,0.,0.)).is_err());
+ }
+
+ #[test]fn session_index_matches_every_frame_and_never_trusts_digest(){
+   let p=embedded_pack().unwrap();initialize_runtime(&p).unwrap();
+   let index=ProductionFrameIndex::new(p.clone()).unwrap();assert!(index.matches(&p));
+   let equal=|a:FrameRef<'_>,b:FrameRef<'_>|{
+     assert_eq!((a.kind,a.coat,a.local,a.skin.key.as_str()),(b.kind,b.coat,b.local,b.skin.key.as_str()));
+     assert_eq!((a.meta.key,a.meta.dirs,a.meta.count,a.meta.nominal_seconds.to_bits(),a.meta.looping),(b.meta.key,b.meta.dirs,b.meta.count,b.meta.nominal_seconds.to_bits(),b.meta.looping));
+     assert_eq!(a.frame.pose.map(f64::to_bits),b.frame.pose.map(f64::to_bits));
+     assert_eq!([a.frame.board,a.frame.height,a.frame.fold].map(f64::to_bits),[b.frame.board,b.frame.height,b.frame.fold].map(f64::to_bits));
+     assert_eq!(a.frame.tail_index,b.frame.tail_index);
+   };
+   let mut count=0;for coat in 0..15u8{for id in frame_ids(coat){if matches!(id>>16,16|17){continue;}
+      equal(frame_for_id(&p,id).unwrap(),index.frame_for_id(id).unwrap());count+=1;
+   }}assert_eq!(count,43009);
+   for bad in [u32::MAX,16<<16,15<<12,(Clip::NkIdle as u32)<<16|2<<12,4095]{assert_eq!(frame_for_id(&p,bad).err(),index.frame_for_id(bad).err());}
+   // Same stored digest is not identity; cloned mutable metadata must build
+   // its own independently indexed dispatch rather than reuse these offsets.
+   let mut changed=(*p).clone();let skin=changed.skin("black").unwrap();let start=skin.clip_start;
+   changed.clips.swap(start,start+1);let c=changed.clips.iter_mut().find(|c|c.id=="black.clip.walk").unwrap();c.duration+=0.25;
+   let changed=Arc::new(changed);assert_eq!(changed.sha256,p.sha256);assert!(!index.matches(&changed));
+   let other=ProductionFrameIndex::new(changed.clone()).unwrap();let id=1<<16|7;
+   equal(frame_for_id(&changed,id).unwrap(),other.frame_for_id(id).unwrap());assert_ne!(index.frame_for_id(id).unwrap().meta.nominal_seconds.to_bits(),other.frame_for_id(id).unwrap().meta.nominal_seconds.to_bits());
  }
 
 }

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Package the actual tested desktop EXE as a local CI artifact, never publish."""
-import argparse, hashlib, json, pathlib, subprocess, sys, zipfile, zlib
+import argparse, hashlib, json, pathlib, subprocess, sys, zipfile, zlib, tomllib
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--exe',type=pathlib.Path,required=True);p.add_argument('--root',type=pathlib.Path,required=True);p.add_argument('--out',type=pathlib.Path,required=True)
 a=p.parse_args();root=a.root.resolve();a.out.mkdir(parents=True,exist_ok=True);raw=a.exe.read_bytes();assert raw[:2]==b'MZ','not PE';assert (root/'NOTICE.md').is_file(),'required NOTICE missing'
-sha=lambda b:hashlib.sha256(b).hexdigest();exe_hash=sha(raw);stem='CatCursor-Rust-v0.9.0-candidate-Windows-x64';exe_path=a.out/(stem+'.exe');exe_path.write_bytes(raw)
+version=tomllib.loads((root/'Cargo.toml').read_text(encoding='utf-8'))['package']['version'];assert version in ('0.9.0','0.9.1'),'unexpected candidate version'
+sha=lambda b:hashlib.sha256(b).hexdigest();exe_hash=sha(raw);stem=f'CatCursor-Rust-v{version}-candidate-Windows-x64';exe_path=a.out/(stem+'.exe');exe_path.write_bytes(raw)
 head=subprocess.check_output(['git','-C',str(root),'rev-parse','HEAD'],text=True).strip()
-notes=('CatCursor Rust v0.9.0 CI candidate - NOT RELEASED\r\n'
+notes=(f'CatCursor Rust v{version} CI candidate - NOT RELEASED\r\n'
        'Exit previous instance before trying. Physical Windows 11/DPI acceptance is separate.\r\n'
-       'If needed, exit and roll back to v0.8.1; retain preferences and old cache files.\r\n'
+       'If needed, exit and roll back to v0.9.0 (same asset pack) or v0.8.1; retain preferences and cache files.\r\n'
        'Rollback: https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.8.1\r\n'
        f'Source commit: {head}\r\nPinned CatPack v1.0/1.9 upstream: 1fa709d38b43c91bc812a41a4413201d40fef061.\r\n')
 members={'CatCursorRust.exe':raw,'LICENSE':(root/'LICENSE').read_bytes(),'NOTICE.md':(root/'NOTICE.md').read_bytes(),'README.txt':notes.encode(),'SHA256.txt':(exe_hash+'  CatCursorRust.exe\r\n').encode()}
@@ -34,6 +35,6 @@ for path in paths:
  informative=[x for x in sections if len(set(x))>=8]
  retired.append({'path':path,'bytes':len(old),'sha256':sha(old),'whole_occurrences':raw.count(old),'high_entropy_1k_markers':len(informative),'marker_occurrences':sum(raw.count(x) for x in informative)})
 pack_gate=count==1 and bool(retired) and all(x['whole_occurrences']==0 and x['marker_occurrences']==0 for x in retired)
-report={'embedded_pack':{'sha256':sha(wrapper),'bytes':len(wrapper),'exact_occurrences':count,'retired_blob_checks':retired,'gate_ok':pack_gate},'version' :'0.9.0','candidate_only':True,'published':False,'source_commit':head,'exe':{'name':exe_path.name,'sha256':exe_hash,'bytes':len(raw),'deflate9_bytes':exe_deflate},'zip':{'name':zip_path.name,'sha256':zip_hash,'bytes':len(zip_data),'members':sorted(members)},'zip_contains_same_exact_exe':True,
+report={'embedded_pack':{'sha256':sha(wrapper),'bytes':len(wrapper),'exact_occurrences':count,'retired_blob_checks':retired,'gate_ok':pack_gate},'version':version,'candidate_only':True,'published':False,'source_commit':head,'exe':{'name':exe_path.name,'sha256':exe_hash,'bytes':len(raw),'deflate9_bytes':exe_deflate},'zip':{'name':zip_path.name,'sha256':zip_hash,'bytes':len(zip_data),'members':sorted(members)},'zip_contains_same_exact_exe':True,
  'zip_hard_limit_bytes':3800000,'target_bytes':3500000,'hard_gate_ok':len(zip_data)<=3800000 and pack_gate,'target_ok':len(zip_data)<=3500000,'delta_vs_v081_exe':len(raw)-7922688,'delta_vs_v081_zip':len(zip_data)-3644874}
 (a.out/'build-manifest.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8');(a.out/'SHA256SUMS.txt').write_text(exe_hash+'  '+exe_path.name+'\n'+zip_hash+'  '+zip_path.name+'\n',encoding='ascii');print(json.dumps(report,indent=2));sys.exit(0 if report['hard_gate_ok'] else 1)

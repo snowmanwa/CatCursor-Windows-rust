@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([ValidateSet('app','lifecycle','rabbit-pack','rollback')][string]$Mode='app')
+param([ValidateSet('app','lifecycle','rabbit-pack','rollback')][string]$Mode='app',[ValidateSet('0.9.0','0.9.1')][string]$ExpectedVersion='0.9.0')
 $ErrorActionPreference='Stop'
 $root=$PWD.Path
 $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -39,7 +39,7 @@ if($Mode -eq 'app'){
  cargo build --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust --example v081_native_live_qa --example v081_scroll_qa --example ui_contract_qa 2>&1|Tee-Object "$results/cargo-build.log"
  if($LASTEXITCODE -ne 0){throw 'candidate build failed'}
  $exe="$ex/CatCursorRust.exe";$v=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
- if($v.ProductVersion -ne '0.9.0' -or $v.FileVersion -ne '0.9.0'){throw 'candidate version metadata mismatch'}
+ if($v.ProductVersion -ne $ExpectedVersion -or $v.FileVersion -ne $ExpectedVersion){throw 'candidate version metadata mismatch'}
  $candidate="$results/candidate";New-Item -Force -ItemType Directory $candidate|Out-Null
  $dlls=& dumpbin /dependents $exe;if($LASTEXITCODE -ne 0){throw 'PE dependency inspection failed'}
  $dlls|Set-Content "$candidate/pe-dependents.txt"

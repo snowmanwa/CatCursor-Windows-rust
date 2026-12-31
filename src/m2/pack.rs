@@ -253,8 +253,8 @@ impl Pack {
     }
     pub fn skin(&self,key:&str)->Option<&Skin>{self.skins.iter().find(|s|s.key==key)}
     pub fn clip(&self,s:&Skin,key:&str)->Option<&Clip>{
-        let prefix=format!("{}.",s.key);
-        self.clips[s.clip_start..s.clip_start+s.clip_count].iter().find(|c|c.id==key || c.id.strip_prefix(&prefix).is_some_and(|short|short==key))
+        // Exact original matching order, without allocating a skin-name prefix.
+        self.clips[s.clip_start..s.clip_start+s.clip_count].iter().find(|c|c.id==key || c.id.strip_prefix(s.key.as_str()).and_then(|short|short.strip_prefix('.')).is_some_and(|short|short==key))
     }
     pub fn capabilities_for(&self,s:&Skin)->&[String]{&self.capability_refs[s.capability_start..s.capability_start+s.capability_count]}
     pub fn animal_spec(&self,s:&Skin)->Option<&Value>{

@@ -1,0 +1,13 @@
+    Finished `release` profile [optimized] target(s) in 44.06s
+running 2 tests
+test render::frame_cache_ab::frame_ab_exact_boundaries ... ok
+pair=1 order=AB reference_ms=162.649083 candidate_ms=210.538011 checksum=2296933
+pair=2 order=BA reference_ms=176.957674 candidate_ms=243.323358 checksum=2296933
+pair=3 order=AB reference_ms=269.327497 candidate_ms=205.457330 checksum=2296933
+pair=4 order=BA reference_ms=187.843790 candidate_ms=188.535574 checksum=2296933
+pair=5 order=AB reference_ms=177.796291 candidate_ms=175.563408 checksum=2296933
+pair=6 order=BA reference_ms=217.630120 candidate_ms=195.098277 checksum=2296933
+pair=7 order=AB reference_ms=199.255013 candidate_ms=259.327577 checksum=2296933
+frame-constructor only, 45 representative BGRA fixtures; median ref_ms=187.843790 cand_ms=205.457330 normalized_wall_saved_ms_per_tick=-0.001146715
+test render::frame_cache_ab::frame_ab_fixture_bench ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 108 filtered out; finished in 3.33s

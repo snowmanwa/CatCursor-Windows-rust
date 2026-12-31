@@ -30,38 +30,47 @@ fn norm(v: Vec3)->Vec3{let l=v.x.hypot(v.y).hypot(v.z);if l>1e-12{v/l}else{v3(0.
 fn smooth(a:f64,b:f64,x:f64)->f64 {if a==b {if x<a {0.}else{1.}}else{let t=((x-a)/(b-a)).clamp(0.,1.);t*t*(3.-2.*t)}}
 fn hex(c:u32)->String{format!("#{c:08X}")}
 fn finite(v:f64)->Result<f64,String>{if v.is_finite(){Ok(v)}else{Err("non-finite draw/output argument".into())}}
+/// In production gradient coordinates, radii, indices and offsets are still
+/// checked, but no JSON draw output consumes their serialized values.
 #[derive(Clone, Debug)]
-struct PaintState { fill:u32,stroke:u32,alpha:f64,line_width:f64,gradient:Option<Value> }
+enum Gradient{Captured(Value),ValidationOnly{stops:usize}}
+#[derive(Clone, Debug)]
+struct PaintState { fill:u32,stroke:u32,alpha:f64,line_width:f64,gradient:Option<Gradient> }
 impl Default for PaintState { fn default()->Self {Self{fill:0x000000ff,stroke:0x000000ff,alpha:1.,line_width:1.,gradient:None}}}
 pub struct VmContext<'a> {
     inputs: &'a [Val;INPUT_COUNT+1], caps: &'a [String], skin_caps: &'a [String],
     enabled:&'a [String], requested:Option<&'a [String]>,
     pub commands:Vec<Value>, pub skipped:Vec<String>,
-    pub active_capabilities:Vec<String>, capture_commands:bool,
+    pub active_capabilities:Vec<String>, capture_commands:bool, bound_caps:Option<&'a [bool]>,
     state:PaintState, saves:Vec<PaintState>,
 }
 impl<'a> VmContext<'a> {
     pub fn new(inputs:&'a [Val;INPUT_COUNT+1],caps:&'a [String],skin_caps:&'a [String],enabled:&'a [String],requested:Option<&'a [String]>) -> Self {
-        Self{inputs,caps,skin_caps,enabled,requested,commands:vec![],skipped:vec![],active_capabilities:vec![],capture_commands:true,state:PaintState::default(),saves:vec![]}
+        Self{inputs,caps,skin_caps,enabled,requested,commands:vec![],skipped:vec![],active_capabilities:vec![],capture_commands:true,bound_caps:None,state:PaintState::default(),saves:vec![]}
     }
     /// Production needs the active capability sequence, not adapter draw JSON.
     /// Still execute the same interpreter, all validations and draw state.
     pub fn capabilities_only(mut self)->Self{self.capture_commands=false;self}
+    /// A mask built from this exact immutable asset, skin and enabled set.
+    pub fn bound_capabilities(mut self,mask:&'a [bool])->Self{self.bound_caps=Some(mask);self}
     fn emit(&mut self, v:Value){if self.capture_commands{self.commands.push(v);}}
     fn skip(&mut self,id:String){if !self.skipped.iter().any(|s|s==&id){self.skipped.push(id)}}
     fn call_cap(&mut self, i:u32){
-        let id=self.caps.get(i as usize).cloned().unwrap_or_else(||format!("unknown#{i}"));
-        if self.enabled.contains(&id)&&self.skin_caps.contains(&id)&&self.requested.map_or(true, |r|r.contains(&id)){
-            if !self.active_capabilities.contains(&id){self.active_capabilities.push(id.clone());}
-            if self.capture_commands{self.emit(json!({"op":"capability","capability":id}));}
-        }else{self.skip(id);}
+        let id=self.caps.get(i as usize).map(String::as_str);
+        let id=match id{Some(s)=>std::borrow::Cow::Borrowed(s),None=>std::borrow::Cow::Owned(format!("unknown#{i}"))};
+        let allowed=self.bound_caps.and_then(|b|b.get(i as usize)).copied().unwrap_or_else(||
+            self.enabled.iter().any(|v|v==id.as_ref())&&self.skin_caps.iter().any(|v|v==id.as_ref())&&self.requested.map_or(true,|r|r.iter().any(|v|v==id.as_ref())));
+        if allowed{
+            if !self.active_capabilities.iter().any(|v|v==id.as_ref()){self.active_capabilities.push(id.to_string());}
+            if self.capture_commands{self.emit(json!({"op":"capability","capability":id.as_ref()}));}
+        }else if !self.skipped.iter().any(|v|v==id.as_ref()){self.skipped.push(id.into_owned());}
     }
     fn apply_fill(&self, mut cmd:Value)->Value{
         if !self.capture_commands{return Value::Null;}
-        if let Some(g)=&self.state.gradient {cmd["gradient"]=g.clone()}else{cmd["color"]=json!(hex(self.state.fill))}
+        if let Some(Gradient::Captured(g))=&self.state.gradient {cmd["gradient"]=g.clone()}else{cmd["color"]=json!(hex(self.state.fill))}
         cmd["alpha"]=json!(self.state.alpha);cmd
     }
-    fn draw(&mut self,sub:u32,st:&mut Stack,grads:&mut Vec<Value>)->Result<(),String>{
+    fn draw(&mut self,sub:u32,st:&mut Stack,grads:&mut Vec<Gradient>)->Result<(),String>{
         // This macro omits only JSON serialization, never stack pops,
         // numeric checks, gradient creation/indexing, or paint-state changes.
         macro_rules! draw_json {($($t:tt)*)=>{if self.capture_commands{json!($($t)*)}else{Value::Null}};}
@@ -80,19 +89,27 @@ impl<'a> VmContext<'a> {
             13=>{self.state.stroke=st.pop()?.color()?;draw_json!({"op":"set_stroke","color":hex(self.state.stroke)})},
             14=>{let [w]=st.numbers()?;self.state.line_width=w;draw_json!({"op":"set_line_width","width":w})},
             15=>{let [a]=st.numbers()?;self.state.alpha=a.clamp(0.,1.);draw_json!({"op":"set_alpha","alpha":self.state.alpha})},
-            16=>{let[x0,y0,x1,y1]=st.numbers()?;st.push(Val::Grad(grads.len()));grads.push(json!({"type":"linear","x0":x0,"y0":y0,"x1":x1,"y1":y1,"stops":[]}));return Ok(())},
-            17=>{let[x0,y0,r0,x1,y1,r1]=st.numbers()?;if r0<0.||r1<0. {return Err("negative gradient radius".into())} st.push(Val::Grad(grads.len()));grads.push(json!({"type":"radial","x0":x0,"y0":y0,"r0":r0,"x1":x1,"y1":y1,"r1":r1,"stops":[]}));return Ok(())},
+            16=>{let[x0,y0,x1,y1]=st.numbers()?;st.push(Val::Grad(grads.len()));grads.push(if self.capture_commands{Gradient::Captured(json!({"type":"linear","x0":x0,"y0":y0,"x1":x1,"y1":y1,"stops":[]}))}else{Gradient::ValidationOnly{stops:0}});return Ok(())},
+            17=>{let[x0,y0,r0,x1,y1,r1]=st.numbers()?;if r0<0.||r1<0. {return Err("negative gradient radius".into())} st.push(Val::Grad(grads.len()));grads.push(if self.capture_commands{Gradient::Captured(json!({"type":"radial","x0":x0,"y0":y0,"r0":r0,"x1":x1,"y1":y1,"r1":r1,"stops":[]}))}else{Gradient::ValidationOnly{stops:0}});return Ok(())},
             18=>{let c=st.pop()?.color()?;let[t]=st.numbers()?;let g=st.pop()?.grad()?;
-                grads.get_mut(g).ok_or("gradient index")?["stops"].as_array_mut().ok_or("gradient stops")?.push(json!({"offset":t.clamp(0.,1.),"color":hex(c)}));return Ok(())},
-            19=>{let g=st.pop()?.grad()?;self.state.gradient=Some(grads.get(g).ok_or("gradient index")?.clone());draw_json!({"op":"set_fill_gradient","gradient":self.state.gradient})},
+                match grads.get_mut(g).ok_or("gradient index")?{
+                    Gradient::Captured(v)=>v["stops"].as_array_mut().ok_or("gradient stops")?.push(json!({"offset":t.clamp(0.,1.),"color":hex(c)})),
+                    Gradient::ValidationOnly{stops}=>*stops+=1,
+                }return Ok(())},
+            19=>{let g=st.pop()?.grad()?;self.state.gradient=Some(grads.get(g).ok_or("gradient index")?.clone());
+                if let Some(Gradient::Captured(v))=&self.state.gradient{draw_json!({"op":"set_fill_gradient","gradient":v})}else{Value::Null}},
             _=>return Err(format!("unknown DRAW subop {sub}"))
         };
         self.emit(cmd);Ok(())
     }
     pub fn run(&mut self,program:&HookProgram)->Result<BTreeMap<&'static str,f64>,String>{
-        let mut s=Stack(Vec::new());
-        let mut locals=[Val::Missing;256];
-        let mut gradients=Vec::new();
+        self.run_with_scratch(program,&mut VmScratch::default())
+    }
+    pub fn run_with_scratch(&mut self,program:&HookProgram,scratch:&mut VmScratch)->Result<BTreeMap<&'static str,f64>,String>{
+        // New invocation semantics, but reuse backing Vec allocations. Clear
+        // all locals so no values can survive a failed or prior invocation.
+        scratch.stack.0.clear();scratch.locals.fill(Val::Missing);scratch.gradients.clear();
+        let VmScratch{stack:s,locals,gradients}=scratch;
         let mut outputs=BTreeMap::new();
         let mut pc=0usize;let mut steps=0u32;
         let original_saves=self.saves.len();
@@ -127,7 +144,7 @@ impl<'a> VmContext<'a> {
                     0x43=>s.push(Val::Vec(norm(self.inputs[39].vec()?-self.inputs[18].vec()?))),
                     0x44=>{s.pop()?.num()?;s.push(self.inputs[19])},
                     0x45=>{let z=s.pop()?.num()?;let y=s.pop()?.num()?;let x=s.pop()?.num()?;s.push(Val::Vec(self.inputs[16].vec()?+v3(x,y,z)))},
-                    0x50=>self.draw(ins.operand,&mut s,&mut gradients)?,
+                    0x50=>self.draw(ins.operand,s,gradients)?,
                     0x5f=>self.call_cap(ins.operand),
                     _=>return Err(format!("unsupported opcode {:02x}",ins.opcode))
                 };Ok(false)
@@ -138,6 +155,8 @@ impl<'a> VmContext<'a> {
         Err(format!("{}: program fell off end",program.name))
     }
 }
+pub struct VmScratch{stack:Stack,locals:[Val;256],gradients:Vec<Gradient>}
+impl Default for VmScratch{fn default()->Self{Self{stack:Stack(Vec::new()),locals:[Val::Missing;256],gradients:Vec::new()}}}
 struct Stack(Vec<Val>);
 impl Stack {
     fn pop(&mut self)->Result<Val,String>{self.0.pop().ok_or("stack underflow".into())}

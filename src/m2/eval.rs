@@ -4,7 +4,9 @@
 //! a separate CCIR VM directly from the asset pack's programs.
 #![allow(non_snake_case)]
 #[path="ccir.rs"] mod ccir;
-use ccir::{Val,VmContext,INPUT_COUNT};
+use ccir::{Val,VmContext,VmScratch,INPUT_COUNT};
+use std::sync::Arc;
+use std::cell::RefCell;
 use crate::m2::pack::{Pack,Skin,Frame,HookProgram};
 use crate::pose::{self,Pose,array_to_pose,pose_to_array};
 use crate::clip_index::{self,FrameRef};
@@ -164,35 +166,40 @@ fn build_frame_eval<'a>(pack:&'a Pack,skin:&'a Skin,frame:Frame,
     Ok(FrameEval{skin,frame,raw_pose,modified_pose,spec:render_spec,skeleton,hooks,yaw_index,direction,frame_no})
 }
 
-fn make_inputs(pack:&Pack, x:&FrameEval<'_>,production:bool)->[Val;INPUT_COUNT+1]{
-    let mut vals=[Val::Missing;INPUT_COUNT+1];
-    vals[1]=Val::Num(1.);
-    let coat=pack.coat_spec(x.skin);
+fn palette_values(coat:Option<&Value>)->[u32;14]{
     let palette=[
         ("fur",0x000000ff),("rim",0x000000ff),("light",0xfff3dcff),("pink",0xf2a79bff),
         ("nose",0x17100dff),("cream",0xfff3dcff),("back",0xc4a486ff),("tip",0x927460ff),
         ("ear",0x56331eff),("stripe",0x00000000),("eye",0x000000ff),("lid",0x000000ff),
         ("pupil",0x000000ff),("mouth",0x000000ff),
     ];
-    for (i,(key,fb)) in palette.into_iter().enumerate(){
-        vals[i+2]=Val::Color(coat.and_then(|c|color_rgba(&c[key])).unwrap_or(fb))
-    }
-    let s=&x.skeleton;
+    palette.map(|(key,fb)|coat.and_then(|c|color_rgba(&c[key])).unwrap_or(fb))
+}
+fn dimension_values(dims:&AnimalSpec,skin:&Skin)->[f64;11]{
+    let sc=if skin.animal_scale==0.{1.}else{skin.animal_scale};
+    [dims.skull.x,dims.skull.y,dims.skull.z,dims.tailN,dims.tailLen,dims.tailR0,dims.tailR1,
+        0.374606593415912,0.9271838545667874,std::f64::consts::TAU,sc]
+}
+fn typed_inputs(palette:&[u32;14],numbers:&[f64;11],s:&Skeleton,raw_pose:&Pose)->[Val;INPUT_COUNT+1]{
+    let mut vals=[Val::Missing;INPUT_COUNT+1];vals[1]=Val::Num(1.);
+    for (i,&c) in palette.iter().enumerate(){vals[i+2]=Val::Color(c);}
+
     let points=[s.head,s.pelvis,s.chest,s.spine,s.hx,s.hy,s.hz,s.legFL.foot,s.legFR.foot,s.legBL.foot,s.legBR.foot,
         s.legFL.knee,s.legFR.knee,s.legBL.knee,s.legBR.knee,
         s.legFL.paw,s.legFR.paw,s.legBL.paw,s.legBR.paw,
         s.earL.tip,s.earR.tip,s.earL.base,s.earR.base,s.tail[0],s.tail[3],s.tail[6],s.tail[12]];
     for (i,v) in points.into_iter().enumerate(){vals[16+i]=Val::Vec(v);}
-    let dims=if production{x.spec}else{fill_spec(AnimalSpec::default(),pack.animal_spec(x.skin),None)};
-    let sc=if x.skin.animal_scale==0.{1.}else{x.skin.animal_scale};
-    let numbers=[dims.skull.x,dims.skull.y,dims.skull.z,dims.tailN,dims.tailLen,dims.tailR0,dims.tailR1,
-        0.374606593415912,0.9271838545667874,std::f64::consts::TAU,sc];
-    for (i,v) in numbers.into_iter().enumerate(){vals[43+i]=Val::Num(v);}
+    for (i,&v) in numbers.iter().enumerate(){vals[43+i]=Val::Num(v);}
     let channels=[0,1,2,3,4,5,16,17,18,19,20,21,9,13,22,23,24,25,42,43,44,45,46,47,48,49,
         26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41];
-    let pose_channels=pose_to_array(&x.raw_pose);
+    let pose_channels=pose_to_array(raw_pose);
     for (i,p) in channels.into_iter().enumerate(){vals[54+i]=Val::Num(pose_channels[p]);}
     vals
+}
+fn make_inputs(pack:&Pack,x:&FrameEval<'_>,production:bool)->[Val;INPUT_COUNT+1]{
+    let palette=palette_values(pack.coat_spec(x.skin));
+    let dims=if production{x.spec}else{fill_spec(AnimalSpec::default(),pack.animal_spec(x.skin),None)};
+    typed_inputs(&palette,&dimension_values(&dims,x.skin),&x.skeleton,&x.raw_pose)
 }
 
 fn hooks_for<'a>(pack:&'a Pack,skin:&Skin)->Vec<&'a HookProgram>{
@@ -274,21 +281,28 @@ fn production_impl<'a>(pack:&'a Pack,id:u32,capabilities:&[String],override_pose
     let x=build_frame_eval(pack,f.skin,f.frame,yaw_index,direction,frame_no,override_pose,geometry_required(&programs))?;
     let (active_capabilities,skipped_capabilities)=production_effects(pack,&x,capabilities,&programs)?;
 
+    let raw_pose=classic_aux_pose(&f,x.raw_pose,override_pose.is_some());
+    Ok(ProductionFrame{
+        frame:f,raw_pose,spec:x.spec,active_capabilities,skipped_capabilities,
+    })
+}
+/// Keep the exact native classic-only auxiliary channels specified upstream.
+fn classic_aux_pose(f:&FrameRef<'_>,raw_pose:Pose,smoothed:bool)->Pose{
     // Upstream v1.9 graphics.h seeds classic-only auxiliary channels
     // (reaction, folded-ear gravity and small-animal extras) from its existing
     // native animation formula, then overwrites EVERY documented 70 channel
     // with the official pack values. Reuse only those non-packed fields;
     // there is no fallback to a legacy frame's canonical pose.
-    let raw_pose=if override_pose.is_none()&&f.kind<16{
+    if !smoothed&&f.kind<16{
+        let direction=f.meta.dirs as usize;
+        let yaw_index=(f.local/f.meta.count)as usize;
+        let frame_no=(f.local%f.meta.count)as usize;
         let yaw=if f.meta.dirs==1{-pose::PI/4.}else{pose::TAU*yaw_index as f64/direction as f64};
         let style=if f.skin.hook_family=="canine_upstream"{"retriever"}else{f.skin.coat.as_str()};
         let mut pose=pose::make_frame_pose(f.meta.key,frame_no as u32,f.meta.count,yaw,Some(style));
         array_to_pose(&f.frame.pose,&mut pose);
         pose
-    }else{x.raw_pose};
-    Ok(ProductionFrame{
-        frame:f,raw_pose,spec:x.spec,active_capabilities,skipped_capabilities,
-    })
+    }else{raw_pose}
 }
 pub fn production_frame<'a>(pack:&'a Pack,id:u32,capabilities:&[String])->Result<ProductionFrame<'a>,String>{
     production_impl(pack,id,capabilities,None)
@@ -297,37 +311,145 @@ pub fn production_smoothed_frame<'a>(pack:&'a Pack,id:u32,capabilities:&[String]
     production_impl(pack,id,capabilities,Some(channels))
 }
 
+/// Immutable, typed, per-skin production binding. Every field is derived
+/// from the same owned/verified Pack, not keyed by its public SHA string.
+struct PreparedSkin{
+    skin_index:usize,spec:AnimalSpec,hooks:&'static dyn AnimalHooks,
+    palette:[u32;14],dimensions:[f64;11],programs:Vec<usize>,geometry:bool,
+}
+struct PreparedCatalog{skins:Vec<PreparedSkin>,caps:Vec<String>}
+impl PreparedCatalog{
+    fn new(pack:&Pack)->Result<Self,String>{
+        let mut skins=Vec::with_capacity(clip_index::SKIN_KEYS.len());
+        for key in clip_index::SKIN_KEYS{
+            let skin_index=pack.skins.iter().position(|s|s.key==key).ok_or_else(||format!("production skin {key} is absent"))?;
+            let skin=&pack.skins[skin_index];
+            let hooks=native_skin(skin).and_then(animal_hooks::hooks_for_skin).ok_or_else(||format!("no native engine morphology for {key}"))?;
+            if !has_skin_entry(pack,skin){return Err(format!("production skin {key} missing authoritative SPECS.skinSpecs"));}
+            let base=AnimalSpec{headScale:1.,headPull:1.,earMelt:0.,word:"",kind:"",..AnimalSpec::default()};
+            let mut spec=fill_spec(base,pack.animal_spec(skin),pack.coat_spec(skin));
+            if skin.animal_scale>0.{spec.scale=skin.animal_scale;}
+            let palette=palette_values(pack.coat_spec(skin));
+            let dimensions=dimension_values(&spec,skin);
+            let selected=hooks_for(pack,skin);
+            let geometry=geometry_required(&selected);
+            let programs=selected.iter().map(|h|pack.hooks.iter().position(|p|std::ptr::eq(p,*h)).ok_or("unbound hook")).collect::<Result<Vec<_>,_>>()?;
+            skins.push(PreparedSkin{skin_index,spec,hooks,palette,dimensions,programs,geometry});
+        }
+        Ok(Self{skins,caps:pack.capabilities.iter().map(|c|c.id.clone()).collect()})
+    }
+    fn mask_for(&self,pack:&Pack,skin:&PreparedSkin,enabled:&[String])->Vec<bool>{
+        let allowed=pack.capabilities_for(&pack.skins[skin.skin_index]);
+        self.caps.iter().map(|id|allowed.contains(id)&&enabled.contains(id)).collect()
+    }
+    fn evaluate(&self,pack:&Pack,coat:u8,frame:&Frame,override_pose:Option<&[f64;70]>,
+        capabilities:&[String],mask:Option<&[bool]>,scratch:&mut VmScratch)->Result<(Pose,AnimalSpec,Vec<String>,Vec<String>),String>{
+        let binding=self.skins.get(coat as usize).ok_or("invalid bound skin")?;
+        let skin=pack.skins.get(binding.skin_index).ok_or("bound skin missing")?;
+        let channels=override_pose.unwrap_or(&frame.pose);
+        if channels.iter().any(|x|!x.is_finite()){return Err("non-finite pose channel".into());}
+        let mut raw_pose=Pose::default();array_to_pose(channels,&mut raw_pose);
+        // Preserve tail-reference validation even if no program consumes it.
+        let tail=if override_pose.is_none()&&frame.tail_index>=0{
+            Some(pack.tails.get(frame.tail_index as usize).ok_or("tail reference out of range")?)
+        }else{None};
+        if binding.programs.is_empty(){return Ok((raw_pose,binding.spec,Vec::new(),Vec::new()));}
+        let mut skeleton=if binding.geometry{
+            let mut modified=raw_pose;binding.hooks.pose(&mut modified,&binding.spec);
+            modified.root.squash=modified.root.squash.clamp(0.4,2.0);
+            solveSkeleton(&modified,&binding.spec,Some(binding.hooks))
+        }else{Skeleton::default()};
+        if let Some(t)=tail{skeleton.tail=std::array::from_fn(|i|v3(f64::from(t[3*i]),f64::from(t[3*i+1]),f64::from(t[3*i+2])));}
+        let inputs=typed_inputs(&binding.palette,&binding.dimensions,&skeleton,&raw_pose);
+        let mut vm=VmContext::new(&inputs,&self.caps,pack.capabilities_for(skin),capabilities,None).capabilities_only();
+        if let Some(mask)=mask{vm=vm.bound_capabilities(mask);}
+        for &i in &binding.programs{vm.run_with_scratch(pack.hooks.get(i).ok_or("bound hook missing")?,scratch)?;}
+        Ok((raw_pose,binding.spec,vm.active_capabilities,vm.skipped))
+    }
+}
+/// Production session owns a real immutable Arc. Mutation of a cloned Pack
+/// can never reuse this binding: matches checks Arc identity and exact enabled
+/// capability list, then the caller rebuilds from the changed Pack.
+pub struct PreparedProduction{
+    index:clip_index::ProductionFrameIndex,catalog:PreparedCatalog,capabilities:Vec<String>,masks:Vec<Vec<bool>>,scratch:VmScratch,
+}
+impl PreparedProduction{
+    pub fn new(pack:Arc<Pack>,capabilities:&[String])->Result<Self,String>{
+        let catalog=PreparedCatalog::new(&pack)?;
+        let masks=catalog.skins.iter().map(|s|catalog.mask_for(&pack,s,capabilities)).collect();
+        let index=clip_index::ProductionFrameIndex::new(pack)?;
+        Ok(Self{index,catalog,capabilities:capabilities.to_vec(),masks,scratch:VmScratch::default()})
+    }
+    pub fn matches(&self,pack:&Arc<Pack>,capabilities:&[String])->bool{
+        self.index.matches(pack)&&self.capabilities==capabilities
+    }
+    pub fn frame(&mut self,id:u32)->Result<ProductionFrame<'_>,String>{
+        let f=self.index.frame_for_id(id)?;
+        let m=self.masks.get(f.coat as usize).ok_or("bound capability mask missing")?;
+        let (raw_pose,spec,active_capabilities,skipped_capabilities)=self.catalog.evaluate(self.index.pack(),f.coat,&f.frame,None,&self.capabilities,Some(m),&mut self.scratch)?;
+        let raw_pose=classic_aux_pose(&f,raw_pose,false);
+        Ok(ProductionFrame{frame:f,raw_pose,spec,active_capabilities,skipped_capabilities})
+    }
+}
+thread_local!{static SMOOTH_SCRATCH:RefCell<VmScratch>=RefCell::new(VmScratch::default());}
 /// Startup-owned immutable metadata subset, deliberately no frame/tail pools.
-pub(crate) struct SmoothedMetadata{pack:Pack}
+pub(crate) struct SmoothedMetadata{pack:Pack,catalog:PreparedCatalog}
 impl SmoothedMetadata{
  pub(crate) fn from_verified_pack(pack:&Pack)->Result<Self,String>{
   if pack.sha256!=crate::m2::embedded::EMBEDDED_PACK_SHA256||pack.frames.is_empty(){ return Err("smoothed metadata requires the validated production asset".into()) }
   let data=Pack{minor:pack.minor,skins:pack.skins.clone(),clips:Vec::new(),frames:Vec::new(),tails:Vec::new(),contracts:Vec::new(),capability_refs:pack.capability_refs.clone(),capabilities:pack.capabilities.clone(),hooks:pack.hooks.clone(),specs:pack.specs.clone(),event_slots:Vec::new(),event_candidates:Vec::new(),warnings:Vec::new(),sha256:pack.sha256.clone(),byte_size:pack.byte_size};
-  Ok(Self{pack:data})
+  let catalog=PreparedCatalog::new(&data)?;
+  Ok(Self{pack:data,catalog})
  }
 }
 pub struct SmoothedProductionFrame{pub skin:&'static Skin,pub raw_pose:Pose,pub spec:AnimalSpec,pub active_capabilities:Vec<String>,pub skipped_capabilities:Vec<String>}
 /// Exact f64 override. Compact index verifies stable gait membership and
 /// board/height/fold=0, tail_index=-1; native/CCIR evaluation is unchanged.
 pub fn production_smoothed_from_index(id:u32,capabilities:&[String],channels:&[f64;70])->Result<SmoothedProductionFrame,String>{
- let kind=(id>>16)as usize;let coat=((id>>12)&15)as u8;let local=id&4095;
+ let kind=(id>>16)as usize;let coat=((id>>12)&15)as u8;
  if !clip_index::is_stable_gait(kind as u32){return Err("only stable gait frames can be smoothed".into())}
  let target=clip_index::gait_pose(id)?;
- let meta=clip_index::Clip::from_kind(kind as u32).and_then(|c|c.meta_for(coat)).ok_or("invalid stable gait meta")?;
- let data=&clip_index::smoothed_metadata()?.pack;
+ let _meta=clip_index::Clip::from_kind(kind as u32).and_then(|c|c.meta_for(coat)).ok_or("invalid stable gait meta")?;
+ let metadata=clip_index::smoothed_metadata()?;
+ let data=&metadata.pack;
  let key=clip_index::SKIN_KEYS.get(coat as usize).ok_or("invalid host coat")?;
  let skin=data.skin(key).ok_or("missing verified smoothed skin")?;
  let frame=Frame{pose:target,board:0.,height:0.,fold:0.,tail_index:-1};
- let direction=meta.dirs as usize;let yaw_index=(local/meta.count)as usize;let frame_no=(local%meta.count)as usize;
- let programs=hooks_for(data,skin);
- let x=build_frame_eval(data,skin,frame,yaw_index,direction,frame_no,Some(channels),geometry_required(&programs))?;
- let (active_capabilities,skipped_capabilities)=production_effects(data,&x,capabilities,&programs)?;
- Ok(SmoothedProductionFrame{skin,raw_pose:x.raw_pose,spec:x.spec,active_capabilities,skipped_capabilities})
+ let (raw_pose,spec,active_capabilities,skipped_capabilities)=SMOOTH_SCRATCH.with(|s|
+    metadata.catalog.evaluate(data,coat,&frame,Some(channels),capabilities,None,&mut s.borrow_mut()))?;
+ Ok(SmoothedProductionFrame{skin,raw_pose,spec,active_capabilities,skipped_capabilities})
 }
 
 #[cfg(test)]
 mod production_tests{
     use super::*;
+    #[test]fn prepared_session_exact_and_rebinds_on_changed_arc(){
+        let p=crate::m2::embedded::embedded_pack().unwrap();
+        let caps=p.capabilities.iter().map(|c|c.id.clone()).collect::<Vec<_>>();
+        clip_index::initialize_runtime(&p).unwrap();
+        for enabled in [&caps[..],&[][..]]{
+            let mut prepared=PreparedProduction::new(Arc::clone(&p),enabled).unwrap();
+            assert!(prepared.matches(&p,enabled));
+            for coat in 0..15u8{for kind in [0u32,1,4,8,14,18,19,32,67]{
+                let c=clip_index::Clip::from_kind(kind).unwrap();
+                if c.meta_for(coat).is_none(){continue;}
+                let id=clip_index::sprite_id(coat,c,0.6,0.21);
+                let a=production_frame(&p,id,enabled).unwrap();let b=prepared.frame(id).unwrap();
+                assert_eq!(pose_to_array(&a.raw_pose).map(f64::to_bits),pose_to_array(&b.raw_pose).map(f64::to_bits));
+                assert_eq!(a.active_capabilities,b.active_capabilities);assert_eq!(a.skipped_capabilities,b.skipped_capabilities);
+                assert_eq!(format!("{:?}",a.spec),format!("{:?}",b.spec));
+            }}
+            let mut changed=(*p).clone();
+            let skin=changed.skin("black").unwrap();
+            let offset=changed.clip(skin,"clip.idle").unwrap().frame_start;
+            changed.frames[offset].pose[1]+=3.;
+            let changed=Arc::new(changed);
+            assert!(!prepared.matches(&changed,enabled));
+            let mut rebound=PreparedProduction::new(Arc::clone(&changed),enabled).unwrap();
+            let b=rebound.frame(0).unwrap();
+            assert_eq!(b.frame.frame.pose[1],f64::from(changed.frames[offset].pose[1]));
+        }
+    }
     #[test]fn native_production_all_coat_smoke_and_override(){
         let p=crate::m2::embedded::embedded_pack().unwrap();
         let caps=p.capabilities.iter().map(|c|c.id.clone()).collect::<Vec<_>>();
