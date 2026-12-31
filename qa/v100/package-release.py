@@ -34,6 +34,11 @@ for arch,machine in [('x64',0x8664),('arm64',0xaa64)]:
  assert u['source_commit']==SOURCE and u['architecture']==arch and u['candidate_setup_sha256']==sha(setup) and u['candidate_exe_sha256']==exe_hash and u['third_party_sha256']==sha(license)
  assert all(u[k] is True for k in ('default_in_place_upgrade','custom_path_and_group_preserved','same_appid_one_registration','exact_payload_native_smoke','owned_startup_unchanged_then_removed','foreign_startup_preserved','old_owned_shortcuts_migrated_without_duplicates','foreign_new_display_link_preserved','wrong_arch_rejected','downgrade_rejected','different_install_path_rejected','mutex_failed_preflight_preserved_old_install','uninstall_preserved_prefs_and_actual_cache'))
  assert u['actual_old_cache']['count']>1000 and u['actual_old_cache']['bytes']>88 and len(u['actual_old_cache']['sha256'])==64
+ if arch=='arm64':
+  assert u['old_native_smoke_verified'] and u['old_source_cache_probe_verified'] and u['new_warm_cache_read_verified'] and not u['old_normal_auto_bake_verified']
+  assert u['actual_old_cache']['count']==1698 and u['new_warm_cache']['frames']==1698 and u['new_warm_cache']['pack_sha256']==u['actual_old_cache']['sha256']
+  assert u['new_warm_cache']['frames_bgra_crop_sha256']==u['actual_old_cache']['frames_bgra_crop_sha256'] and not u['new_warm_cache']['native_renderer_fallback']
+ else: assert u['old_normal_auto_bake_verified']
  oldzip=(d/m['zip']['name']).read_bytes();assert sha(oldzip)==m['zip']['sha256'] and len(oldzip)==m['zip']['bytes']
  with zipfile.ZipFile(io.BytesIO(oldzip)) as z:
   assert z.testzip() is None and len(z.namelist())==len(set(z.namelist()))

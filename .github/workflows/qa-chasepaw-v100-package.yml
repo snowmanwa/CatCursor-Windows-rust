@@ -1,4 +1,4 @@
-name: ChasePaw v1.0.0 installer startup diagnostics (no publication)
+name: ChasePaw v1.0.0 final compatibility verification (no publication)
 on:
   push:
     branches: ['candidate/chasepaw-v1.0.0']
@@ -101,22 +101,50 @@ jobs:
             arch: arm64
             other: x64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: v100-setup-bundle
           path: setup-bundle
+      - name: Build native ARM64 old-source cache producer and new-source consumer
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $old='aae45d1154ea324f9d89910f8c88baf9c7a4ffcc';$new='cf15185be2432e7c671750b1d73b64cb0fa041ec'
+          ./qa/v092/init-msvc.ps1 -TargetArch arm64
+          $origin=$PWD.Path;$dir="$env:RUNNER_TEMP/chasepaw-cache-fixture";New-Item -ItemType Directory $dir|Out-Null
+          $env:CARGO_TARGET_DIR="$dir/target"
+          foreach($label in @('old','new')){
+            $commit=if($label -eq 'old'){$old}else{$new}
+            $checkout="$dir/$label-source";git worktree add --detach $checkout $commit
+            if($LASTEXITCODE -ne 0){throw 'Frozen source worktree failed'}
+            if((git -C $checkout rev-parse HEAD).Trim() -ne $commit){throw 'Wrong fixture source'}
+            Copy-Item "$origin/qa/v100/upgrade-cache.rs" "$checkout/examples/v100_upgrade_cache_fixture.rs"
+            Push-Location $checkout
+            try{
+              cargo build --locked --release --target aarch64-pc-windows-msvc --example v100_upgrade_cache_fixture
+              if($LASTEXITCODE -ne 0){throw 'Frozen native cache probe build failed'}
+              Copy-Item "$env:CARGO_TARGET_DIR/aarch64-pc-windows-msvc/release/examples/v100_upgrade_cache_fixture.exe" "$dir/$label-probe.exe"
+            }finally{Pop-Location}
+          }
       - name: Actual official v0.9.5 to ChasePaw v1.0.0 in-place upgrade
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
           $arch='${{ matrix.arch }}';$other='${{ matrix.other }}'
           $d="setup-bundle/$arch";$m=Get-Content -Raw "$d/build-manifest.json"|ConvertFrom-Json
-          ./installer/Test-Upgrade-095.ps1 -Arch $arch -Setup "$d/ChasePaw-v1.0.0-Windows-$arch-Setup.exe" -Exe "$d/$($m.exe.name)" -ThirdPartyLicenses "$d/$($m.third_party_licenses.name)" -WrongArchSetup "setup-bundle/$other/ChasePaw-v1.0.0-Windows-$other-Setup.exe" -SourceCommit 'cf15185be2432e7c671750b1d73b64cb0fa041ec' -OutDir proof
+          $extra=@{}
+          if($arch -eq 'arm64'){
+            $dir="$env:RUNNER_TEMP/chasepaw-cache-fixture"
+            $extra=@{OldCacheProbe="$dir/old-probe.exe";NewCacheProbe="$dir/new-probe.exe";OldCacheSourceCommit='aae45d1154ea324f9d89910f8c88baf9c7a4ffcc';NewCacheSourceCommit='cf15185be2432e7c671750b1d73b64cb0fa041ec'}
+          }
+          ./installer/Test-Upgrade-095.ps1 @extra -Arch $arch -Setup "$d/ChasePaw-v1.0.0-Windows-$arch-Setup.exe" -Exe "$d/$($m.exe.name)" -ThirdPartyLicenses "$d/$($m.third_party_licenses.name)" -WrongArchSetup "setup-bundle/$other/ChasePaw-v1.0.0-Windows-$other-Setup.exe" -SourceCommit 'cf15185be2432e7c671750b1d73b64cb0fa041ec' -OutDir proof
           if(!(Test-Path proof/upgrade-v095-v100/upgrade-proof.json)){throw 'Native upgrade proof missing'}
       - uses: actions/upload-artifact@v4
         if: always()
