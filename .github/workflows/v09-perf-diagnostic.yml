@@ -2,7 +2,7 @@ name: v0.9 isolated warm-cache performance diagnostics (candidate only)
 on:
   push:
     branches: ['dev/v0.9-ccpack']
-    paths: ['qa/v09/instrument-perf.py']
+    paths: ['qa/v09/instrument-perf.py', '.github/workflows/v09-perf-diagnostic.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,6 +23,275 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs=(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+          if(!$vs){throw 'MSVC tools unavailable'}
+          $vcvars=Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          $batch=Join-Path $env:RUNNER_TEMP 'catcursor-v09-diagnostic-msvc.cmd'
+          @('@echo off', ('call "'+$vcvars+'" >nul'), 'if errorlevel 1 exit /b 1', 'set') | Set-Content -Encoding ascii $batch
+          $lines=& cmd.exe /d /c $batch
+          if($LASTEXITCODE -ne 0){throw 'MSVC initialization failed'}
+          foreach($line in $lines){if($line -match '^([^=]+)=(.*)
+          cargo build --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust
+          if($LASTEXITCODE){throw 'Candidate build failed'}
+          New-Item -ItemType Directory diag-bin | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/CatCursorRust.exe diag-bin/candidate.exe
+          Invoke-WebRequest 'https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.1/CatCursor-Rust-v0.8.1-Windows-x64.exe' -OutFile diag-bin/legacy.exe
+          $old='7d150ec223de1edf87e12266faa4ff184fbe0cd4fa71bc8467a565353e052d5e'
+          if((Get-FileHash diag-bin/legacy.exe -Algorithm SHA256).Hash.ToLower() -ne $old){throw 'Legacy hash mismatch'}
+          $new=(Get-FileHash diag-bin/candidate.exe -Algorithm SHA256).Hash.ToLower()
+          "OLD_SHA=$old" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "NEW_SHA=$new" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          New-Item -ItemType Directory perf-source | Out-Null
+          git rev-parse HEAD | Set-Content perf-source/commit.txt
+          rustc -vV | Set-Content perf-source/rustc.txt
+          "$old $new" | Set-Content perf-source/binary-sha.txt
+      - name: Full paired native preservation regression
+        id: full
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          python qa/v09/package-candidate.py --exe diag-bin/candidate.exe --root . --out diag-package
+          if($LASTEXITCODE){throw 'Package gate failed'}
+          $zip=(Get-ChildItem diag-package -Filter '*.zip' | Select-Object -First 1).FullName
+          Copy-Item diag-package/build-manifest.json perf-source/build-manifest.json
+          ./qa/v09/compare-native.ps1 -LegacyExe diag-bin/legacy.exe -LegacySha256 $env:OLD_SHA -CandidateExe diag-bin/candidate.exe -CandidateSha256 $env:NEW_SHA -CandidateZip $zip -OutDir "$PWD/full-pair" -MonitorSeconds 60 -Coat 14 -Size 55 -RequirePerformanceGate
+      - name: Three independent warm-cache pairs alternating execution order
+        if: always() && steps.full.outcome != 'skipped'
+        shell: pwsh
+        run: |
+          ./qa/v09/repeat-warm.ps1 -LegacyExe diag-bin/legacy.exe -LegacySha256 $env:OLD_SHA -CandidateExe diag-bin/candidate.exe -CandidateSha256 $env:NEW_SHA -OutDir "$PWD/warm-repeats" -Pairs 3
+      - name: Preserve all native evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v09-uninstrumented-perf-diagnostic
+          path: |
+            perf-source/**
+            full-pair/**/*.txt
+            full-pair/**/*.csv
+            full-pair/**/*.json
+            full-pair/**/*.md
+            warm-repeats/**/*.txt
+            warm-repeats/**/*.csv
+            warm-repeats/**/*.json
+            !full-pair/**/*appdata/**
+            !warm-repeats/**/*appdata/**
+          if-no-files-found: warn
+  instrumented-diagnostic:
+    if: github.ref == 'refs/heads/dev/v0.9-ccpack'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          ref: '4120db11dc42670e74b23b9c87e46509a257d326'
+          path: legacy-probe
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build diagnostic-only source copies and record provenance
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs=(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+          if(!$vs){throw 'MSVC tools unavailable'}
+          $vcvars=Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          $batch=Join-Path $env:RUNNER_TEMP 'catcursor-v09-diagnostic-msvc.cmd'
+          @('@echo off', ('call "'+$vcvars+'" >nul'), 'if errorlevel 1 exit /b 1', 'set') | Set-Content -Encoding ascii $batch
+          $lines=& cmd.exe /d /c $batch
+          if($LASTEXITCODE -ne 0){throw 'MSVC initialization failed'}
+          foreach($line in $lines){if($line -match '^([^=]+)=(.*)
+          if($LASTEXITCODE){throw 'Candidate worktree failed'}
+          if((git -C legacy-probe rev-parse HEAD).Trim() -ne '4120db11dc42670e74b23b9c87e46509a257d326'){throw 'Wrong legacy source'}
+          New-Item -ItemType Directory probe-evidence,diag-bin | Out-Null
+          python qa/v09/instrument-perf.py candidate-probe candidate
+          if($LASTEXITCODE){throw 'Candidate probe anchor mismatch'}
+          python qa/v09/instrument-perf.py legacy-probe legacy
+          if($LASTEXITCODE){throw 'Legacy probe anchor mismatch'}
+          foreach($kind in @('legacy','candidate')){
+            git -C "$kind-probe" diff --check
+            if($LASTEXITCODE){throw 'Diagnostic patch formatting failed'}
+            git -C "$kind-probe" rev-parse HEAD | Set-Content "probe-evidence/$kind-commit.txt"
+            git -C "$kind-probe" diff | Set-Content "probe-evidence/$kind-patch.diff"
+            cargo build --manifest-path "$kind-probe/Cargo.toml" --target-dir "$PWD/$kind-target" --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust --features qa-perf-probe
+            if($LASTEXITCODE){throw "$kind instrumentation build failed"}
+            Copy-Item "$kind-target/x86_64-pc-windows-msvc/release/CatCursorRust.exe" "diag-bin/$kind.exe"
+          }
+          rustc -vV | Set-Content probe-evidence/rustc.txt
+          "OLD_PROBE_SHA=$((Get-FileHash diag-bin/legacy.exe -Algorithm SHA256).Hash.ToLower())" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "NEW_PROBE_SHA=$((Get-FileHash diag-bin/candidate.exe -Algorithm SHA256).Hash.ToLower())" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Compare instrumented warm-cache counters, not strict timings
+        shell: pwsh
+        run: |
+          ./qa/v09/repeat-warm.ps1 -LegacyExe diag-bin/legacy.exe -LegacySha256 $env:OLD_PROBE_SHA -CandidateExe diag-bin/candidate.exe -CandidateSha256 $env:NEW_PROBE_SHA -OutDir "$PWD/probe-runs" -Pairs 1 -Diagnostic
+      - name: Diagnostic raw output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v09-instrumented-warm-probe
+          path: |
+            probe-evidence/**
+            probe-runs/**/*.json
+            probe-runs/**/*.txt
+            probe-runs/**/*.csv
+            !probe-runs/**/*appdata/**
+          if-no-files-found: warn
+){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')}}
+          $env:RUSTFLAGS='-C target-feature=+crt-static'
+          git rev-parse HEAD
+          rustc -vV; cargo -V
+          cargo build --locked --release --bin CatCursorRust
+          if($LASTEXITCODE){throw 'Candidate build failed'}
+          New-Item -ItemType Directory diag-bin | Out-Null
+          Copy-Item target/release/CatCursorRust.exe diag-bin/candidate.exe
+          Invoke-WebRequest 'https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.1/CatCursor-Rust-v0.8.1-Windows-x64.exe' -OutFile diag-bin/legacy.exe
+          $old='7d150ec223de1edf87e12266faa4ff184fbe0cd4fa71bc8467a565353e052d5e'
+          if((Get-FileHash diag-bin/legacy.exe -Algorithm SHA256).Hash.ToLower() -ne $old){throw 'Legacy hash mismatch'}
+          $new=(Get-FileHash diag-bin/candidate.exe -Algorithm SHA256).Hash.ToLower()
+          "OLD_SHA=$old" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "NEW_SHA=$new" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          New-Item -ItemType Directory perf-source | Out-Null
+          git rev-parse HEAD | Set-Content perf-source/commit.txt
+          rustc -vV | Set-Content perf-source/rustc.txt
+          "$old $new" | Set-Content perf-source/binary-sha.txt
+      - name: Full paired native preservation regression
+        id: full
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          python qa/v09/package-candidate.py --exe diag-bin/candidate.exe --root . --out diag-package
+          if($LASTEXITCODE){throw 'Package gate failed'}
+          $zip=(Get-ChildItem diag-package -Filter '*.zip' | Select-Object -First 1).FullName
+          Copy-Item diag-package/build-manifest.json perf-source/build-manifest.json
+          ./qa/v09/compare-native.ps1 -LegacyExe diag-bin/legacy.exe -LegacySha256 $env:OLD_SHA -CandidateExe diag-bin/candidate.exe -CandidateSha256 $env:NEW_SHA -CandidateZip $zip -OutDir "$PWD/full-pair" -MonitorSeconds 60 -Coat 14 -Size 55 -RequirePerformanceGate
+      - name: Three independent warm-cache pairs alternating execution order
+        if: always() && steps.full.outcome != 'skipped'
+        shell: pwsh
+        run: |
+          ./qa/v09/repeat-warm.ps1 -LegacyExe diag-bin/legacy.exe -LegacySha256 $env:OLD_SHA -CandidateExe diag-bin/candidate.exe -CandidateSha256 $env:NEW_SHA -OutDir "$PWD/warm-repeats" -Pairs 3
+      - name: Preserve all native evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v09-uninstrumented-perf-diagnostic
+          path: |
+            perf-source/**
+            full-pair/**/*.txt
+            full-pair/**/*.csv
+            full-pair/**/*.json
+            full-pair/**/*.md
+            warm-repeats/**/*.txt
+            warm-repeats/**/*.csv
+            warm-repeats/**/*.json
+            !full-pair/**/*appdata/**
+            !warm-repeats/**/*appdata/**
+          if-no-files-found: warn
+  instrumented-diagnostic:
+    if: github.ref == 'refs/heads/dev/v0.9-ccpack'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          ref: '4120db11dc42670e74b23b9c87e46509a257d326'
+          path: legacy-probe
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build diagnostic-only source copies and record provenance
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git worktree add --detach candidate-probe HEAD
+          if($LASTEXITCODE){throw 'Candidate worktree failed'}
+          if((git -C legacy-probe rev-parse HEAD).Trim() -ne '4120db11dc42670e74b23b9c87e46509a257d326'){throw 'Wrong legacy source'}
+          New-Item -ItemType Directory probe-evidence,diag-bin | Out-Null
+          python qa/v09/instrument-perf.py candidate-probe candidate
+          if($LASTEXITCODE){throw 'Candidate probe anchor mismatch'}
+          python qa/v09/instrument-perf.py legacy-probe legacy
+          if($LASTEXITCODE){throw 'Legacy probe anchor mismatch'}
+          foreach($kind in @('legacy','candidate')){
+            git -C "$kind-probe" diff --check
+            if($LASTEXITCODE){throw 'Diagnostic patch formatting failed'}
+            git -C "$kind-probe" rev-parse HEAD | Set-Content "probe-evidence/$kind-commit.txt"
+            git -C "$kind-probe" diff | Set-Content "probe-evidence/$kind-patch.diff"
+            cargo build --manifest-path "$kind-probe/Cargo.toml" --target-dir "$PWD/$kind-target" --locked --release --bin CatCursorRust --features qa-perf-probe
+            if($LASTEXITCODE){throw "$kind instrumentation build failed"}
+            Copy-Item "$kind-target/release/CatCursorRust.exe" "diag-bin/$kind.exe"
+          }
+          rustc -vV | Set-Content probe-evidence/rustc.txt
+          "OLD_PROBE_SHA=$((Get-FileHash diag-bin/legacy.exe -Algorithm SHA256).Hash.ToLower())" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "NEW_PROBE_SHA=$((Get-FileHash diag-bin/candidate.exe -Algorithm SHA256).Hash.ToLower())" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Compare instrumented warm-cache counters, not strict timings
+        shell: pwsh
+        run: |
+          ./qa/v09/repeat-warm.ps1 -LegacyExe diag-bin/legacy.exe -LegacySha256 $env:OLD_PROBE_SHA -CandidateExe diag-bin/candidate.exe -CandidateSha256 $env:NEW_PROBE_SHA -OutDir "$PWD/probe-runs" -Pairs 1 -Diagnostic
+      - name: Diagnostic raw output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v09-instrumented-warm-probe
+          path: |
+            probe-evidence/**
+            probe-runs/**/*.json
+            probe-runs/**/*.txt
+            probe-runs/**/*.csv
+            !probe-runs/**/*appdata/**
+          if-no-files-found: warn
+){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')}}
+          $env:RUSTFLAGS='-C target-feature=+crt-static'
+          git worktree add --detach candidate-probe HEAD
+          if($LASTEXITCODE){throw 'Candidate worktree failed'}
+          if((git -C legacy-probe rev-parse HEAD).Trim() -ne '4120db11dc42670e74b23b9c87e46509a257d326'){throw 'Wrong legacy source'}
+          New-Item -ItemType Directory probe-evidence,diag-bin | Out-Null
+          python qa/v09/instrument-perf.py candidate-probe candidate
+          if($LASTEXITCODE){throw 'Candidate probe anchor mismatch'}
+          python qa/v09/instrument-perf.py legacy-probe legacy
+          if($LASTEXITCODE){throw 'Legacy probe anchor mismatch'}
+          foreach($kind in @('legacy','candidate')){
+            git -C "$kind-probe" diff --check
+            if($LASTEXITCODE){throw 'Diagnostic patch formatting failed'}
+            git -C "$kind-probe" rev-parse HEAD | Set-Content "probe-evidence/$kind-commit.txt"
+            git -C "$kind-probe" diff | Set-Content "probe-evidence/$kind-patch.diff"
+            cargo build --manifest-path "$kind-probe/Cargo.toml" --target-dir "$PWD/$kind-target" --locked --release --bin CatCursorRust --features qa-perf-probe
+            if($LASTEXITCODE){throw "$kind instrumentation build failed"}
+            Copy-Item "$kind-target/release/CatCursorRust.exe" "diag-bin/$kind.exe"
+          }
+          rustc -vV | Set-Content probe-evidence/rustc.txt
+          "OLD_PROBE_SHA=$((Get-FileHash diag-bin/legacy.exe -Algorithm SHA256).Hash.ToLower())" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "NEW_PROBE_SHA=$((Get-FileHash diag-bin/candidate.exe -Algorithm SHA256).Hash.ToLower())" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Compare instrumented warm-cache counters, not strict timings
+        shell: pwsh
+        run: |
+          ./qa/v09/repeat-warm.ps1 -LegacyExe diag-bin/legacy.exe -LegacySha256 $env:OLD_PROBE_SHA -CandidateExe diag-bin/candidate.exe -CandidateSha256 $env:NEW_PROBE_SHA -OutDir "$PWD/probe-runs" -Pairs 1 -Diagnostic
+      - name: Diagnostic raw output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v09-instrumented-warm-probe
+          path: |
+            probe-evidence/**
+            probe-runs/**/*.json
+            probe-runs/**/*.txt
+            probe-runs/**/*.csv
+            !probe-runs/**/*appdata/**
+          if-no-files-found: warn
+){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')}}
+          $env:RUSTFLAGS='-C target-feature=+crt-static'
           git rev-parse HEAD
           rustc -vV; cargo -V
           cargo build --locked --release --bin CatCursorRust
