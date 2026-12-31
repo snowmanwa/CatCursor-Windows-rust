@@ -123,8 +123,9 @@ function Owned-Link([string]$path,[string]$target,[string]$args=''){
  return ((SamePath $l.target $target) -and $l.args -ceq $args)
 }
 function Menu-Link([string]$group,[string]$label){return Join-Path (Join-Path $programs $group) ($label+'.lnk')}
-function Write-Link([string]$p,[string]$target,[string]$args){
- $l=$ws.CreateShortcut($p);$l.TargetPath=$target;$l.Arguments=$args;$l.Save()
+function Write-Link([string]$p,[string]$target,[string]$argumentsValue){
+ $l=$ws.CreateShortcut($p);$l.TargetPath=$target;$l.Arguments=$argumentsValue;$l.Save()
+ $readBack=$ws.CreateShortcut($p);Check ((SamePath $readBack.TargetPath $target) -and $readBack.Arguments -ceq $argumentsValue) 'Startup/display shortcut fixture did not preserve the requested arguments and path'
 }
 function Startup-Fixture([string]$target){
  $script:startupCommand='"'+$target+'" --startup'
