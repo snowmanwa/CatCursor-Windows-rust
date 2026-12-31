@@ -1,0 +1,75 @@
+name: v1.0.1 DIB trial three-version warm A/B/C
+on:
+  push:
+    branches: ['opt/v101-dib-three-way-qa']
+    paths: ['.github/workflows/qa-v101-dib-three-way.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: v101-dib-three-way-qa-only
+  cancel-in-progress: false
+jobs:
+  trial:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prove QA-only branch and verify all exact native binary identities
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $frozen='8a7ebbd55082d1dd627bdc917dbf86eb40d0a99b'
+          $trialSource='f02fb456fcdb69594ed6f04f665bcbc44fcd7cec'
+          $trialWorkflow='e0d90f8751f62e88a11b2d6313ce0382eff5edbd'
+          $trialRun=52968282731; $trialId=18331555846
+          $trialDigest='sha256:3e8b47a522bc594bdf0936506cb8a2c1532aafe97c7231fea82cf6603063aa76'
+          $trialName='chasepaw-v101-dib-trial-x64'
+          $trialSha='fede51dad58347a092213f23c8ce484ad01a2ea1a4c4e63d8d209ac8211ae6c5'
+          $permitted=@('qa/v101/warm-long-driver.cs','qa/v101/run-warm-long.ps1','qa/v101/analyze-warm-long.py','.github/workflows/qa-v101-warm-long.yml','qa/v101/run-warm-trial.ps1','qa/v101/analyze-warm-trial.py','.github/workflows/qa-v101-dib-three-way.yml')
+          $diff=@(git diff --name-only $frozen HEAD)
+          if($diff.Count -ne 7 -or @($diff|Where-Object{$_ -notin $permitted}).Count -ne 0){throw 'unexpected non-QA source change'}
+          New-Item -ItemType Directory native-bins,provenance|Out-Null
+          ./qa/v101/fetch-candidate.ps1 -FrozenSource $frozen -Arch x64 -Destination 'native-bins/ChasePaw-v1.0.1-Windows-x64.exe' -Evidence provenance
+          $raw=gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$trialRun"
+          if($LASTEXITCODE -ne 0){throw 'trial build run identity unavailable'}
+          $run=$raw|ConvertFrom-Json
+          if($run.head_sha -ne $trialWorkflow -or $run.conclusion -ne 'success'){throw 'trial build source workflow mismatch'}
+          $raw=gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$trialRun/artifacts?per_page=100"
+          if($LASTEXITCODE -ne 0){throw 'trial artifact lookup failed'}
+          $artifact=@(($raw|ConvertFrom-Json).artifacts|Where-Object{$_.id -eq $trialId -and $_.name -eq $trialName -and $_.digest -eq $trialDigest -and !$_.expired})
+          if($artifact.Count -ne 1){throw 'exact DIB trial artifact mismatch'}
+          $folder=Join-Path $env:RUNNER_TEMP 'v101-dib-trial-download'
+          gh run download $trialRun --repo $env:GITHUB_REPOSITORY --name $trialName --dir $folder
+          if($LASTEXITCODE -ne 0){throw 'trial artifact download failed'}
+          $proofs=@(Get-ChildItem -Recurse -File -LiteralPath $folder -Filter 'build-proof.json')
+          $exes=@(Get-ChildItem -Recurse -File -LiteralPath $folder -Filter 'CatCursorRust.exe')
+          if($proofs.Count -ne 1 -or $exes.Count -ne 1){throw 'bad DIB trial artifact file set'}
+          $p=Get-Content -Raw $proofs[0].FullName|ConvertFrom-Json
+          if($p.scope -ne 'DIB capacity reuse A/B experiment only, not a release candidate' -or $p.version -ne '1.0.1' -or $p.architecture -ne 'x64' -or $p.pe_machine -ne '0x8664' -or $p.source_commit -ne $trialSource -or $p.baseline_source_commit -ne $frozen -or $p.workflow_commit -ne $trialWorkflow -or $p.independent_dib_validation_run -ne 52967513758 -or $p.dynamic_msvc_runtime -ne $false -or $p.published -ne $false -or $p.exe.name -ne 'CatCursorRust.exe' -or $p.exe.sha256 -ne $trialSha -or [long]$p.exe.bytes -ne 5416960){throw 'DIB trial scope and source build-proof mismatch'}
+          if($exes[0].Length -ne 5416960 -or (Get-FileHash $exes[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $trialSha){throw 'trial executable hash/size mismatch'}
+          Copy-Item $exes[0].FullName native-bins/ChasePaw-v1.0.1-DIB-TRIAL-x64.exe
+          Copy-Item $proofs[0].FullName provenance/trial-build-proof.json
+          [ordered]@{source_commit=$trialSource;workflow_commit=$trialWorkflow;run=$trialRun;artifact_id=$trialId;artifact_digest=$trialDigest;exe_sha256=$trialSha;exe_bytes=5416960;published=$false}|ConvertTo-Json|Set-Content provenance/trial-artifact.json
+      - name: Four predeclared pair-order-balanced same-machine groups; 96s actual normal warm
+        shell: pwsh
+        run: ./qa/v101/run-warm-trial.ps1 -CandidateExe native-bins/ChasePaw-v1.0.1-Windows-x64.exe -TrialExe native-bins/ChasePaw-v1.0.1-DIB-TRIAL-x64.exe -TrialSha fede51dad58347a092213f23c8ce484ad01a2ea1a4c4e63d8d209ac8211ae6c5 -OutDir trial-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v101-dib-three-way-evidence
+          path: |
+            provenance/
+            trial-evidence/**/*.json
+            trial-evidence/**/*.csv
+            trial-evidence/**/*.txt
+            trial-evidence/seed-and-short-bench.ps1
+            !trial-evidence/**/*appdata*/**
