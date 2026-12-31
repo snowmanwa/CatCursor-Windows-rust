@@ -73,17 +73,33 @@ patch('src/d2d.rs',[
  ('let mut crop=Vec::with_capacity((cw*ch*4)as usize);','let _copy=crate::cache::perf_probe::span("d2d.crop_copy");let mut crop=Vec::with_capacity((cw*ch*4)as usize);')
 ])
 if candidate:
- patch('src/rig_render.rs',[
-  ('  let pack=self.asset()?;\n  let sample=eval::production_frame(&pack,id,&self.capabilities)?;','  let pack={let _s=crate::cache::perf_probe::span("asset.acquire");self.asset()?};\n  let sample={let _s=crate::cache::perf_probe::span("eval.production.inclusive");eval::production_frame(&pack,id,&self.capabilities)?};'),
+ # v0.9 baseline dispatches the frozen reader/evaluator. v0.9.1 candidate
+ # prepares a typed catalog/index and reuses scratch. Measure the actual
+ # selected path, never the compatibility evaluator alone.
+ prepared='prepared:Option<eval::PreparedProduction>' in (a.root/'src/rig_render.rs').read_text()
+ common_rig=[
   ('  let sample=eval::production_smoothed_from_index(target_id,&self.capabilities,channels)?;','  let sample={let _s=crate::cache::perf_probe::span("eval.smoothed.inclusive");eval::production_smoothed_from_index(target_id,&self.capabilities,channels)?};'),
   ('self.engine.draw(sink,q,k);','{let _s=crate::cache::perf_probe::span("rig.engine_draw");self.engine.draw(sink,q,k);}'),
-  ('self.engine.draw(sink,sample.raw_pose,k);','{let _s=crate::cache::perf_probe::span("rig.engine_draw");self.engine.draw(sink,sample.raw_pose,k);}',2)])
- patch('src/m2/eval.rs',[
+  ('self.engine.draw(sink,sample.raw_pose,k);','{let _s=crate::cache::perf_probe::span("rig.engine_draw");self.engine.draw(sink,sample.raw_pose,k);}',2)]
+ if prepared:
+  common_rig += [
+   ('  let pack=self.asset()?;\n  if self.prepared.as_ref().is_none_or(|p|!p.matches(&pack,&self.capabilities)){self.prepared=Some(eval::PreparedProduction::new(Arc::clone(&pack),&self.capabilities)?);}', '  let pack={let _s=crate::cache::perf_probe::span("asset.acquire");self.asset()?};\n  if self.prepared.as_ref().is_none_or(|p|!p.matches(&pack,&self.capabilities)){let _s=crate::cache::perf_probe::span("eval.prepared_build");self.prepared=Some(eval::PreparedProduction::new(Arc::clone(&pack),&self.capabilities)?);}'),
+   ('  let sample=self.prepared.as_mut().expect("prepared initialized").frame(id)?;','  let sample={let _s=crate::cache::perf_probe::span("eval.production.inclusive");self.prepared.as_mut().expect("prepared initialized").frame(id)?};')]
+ else:
+  common_rig += [('  let pack=self.asset()?;\n  let sample=eval::production_frame(&pack,id,&self.capabilities)?;','  let pack={let _s=crate::cache::perf_probe::span("asset.acquire");self.asset()?};\n  let sample={let _s=crate::cache::perf_probe::span("eval.production.inclusive");eval::production_frame(&pack,id,&self.capabilities)?};')]
+ patch('src/rig_render.rs',common_rig)
+ common_eval=[
   ('    let f=clip_index::frame_for_id(pack,id)?;','    let f={let _s=crate::cache::perf_probe::span("eval.frame_lookup");clip_index::frame_for_id(pack,id)?};',1),
   ('    let programs=hooks_for(pack,f.skin);','    let programs={let _s=crate::cache::perf_probe::span("eval.hook_lookup");hooks_for(pack,f.skin)};'),
   ('    let x=build_frame_eval(pack,f.skin,f.frame,yaw_index,direction,frame_no,override_pose,geometry_required(&programs))?;','    let x={let _s=crate::cache::perf_probe::span("eval.pose_spec_geometry");build_frame_eval(pack,f.skin,f.frame,yaw_index,direction,frame_no,override_pose,geometry_required(&programs))?};'),
   ('    let (active_capabilities,skipped_capabilities)=production_effects(pack,&x,capabilities,&programs)?;','    let (active_capabilities,skipped_capabilities)={let _s=crate::cache::perf_probe::span("eval.ccir_effects");production_effects(pack,&x,capabilities,&programs)?};'),
-  ('        let mut pose=pose::make_frame_pose(f.meta.key,frame_no as u32,f.meta.count,yaw,Some(style));','        let _s=crate::cache::perf_probe::span("eval.classic_aux_pose");let mut pose=pose::make_frame_pose(f.meta.key,frame_no as u32,f.meta.count,yaw,Some(style));')])
+  ('        let mut pose=pose::make_frame_pose(f.meta.key,frame_no as u32,f.meta.count,yaw,Some(style));','        let _s=crate::cache::perf_probe::span("eval.classic_aux_pose");let mut pose=pose::make_frame_pose(f.meta.key,frame_no as u32,f.meta.count,yaw,Some(style));')]
+ if prepared:
+  common_eval += [
+   ('        let f=self.index.frame_for_id(id)?;', '        let f={let _s=crate::cache::perf_probe::span("eval.frame_lookup");self.index.frame_for_id(id)?};'),
+   ('        let binding=self.skins.get(coat as usize).ok_or("invalid bound skin")?;', '        let pose_span=crate::cache::perf_probe::span("eval.pose_spec_geometry");let binding=self.skins.get(coat as usize).ok_or("invalid bound skin")?;'),
+   ('        let inputs=typed_inputs(&binding.palette,&binding.dimensions,&skeleton,&raw_pose);','        drop(pose_span);let _ccir=crate::cache::perf_probe::span("eval.ccir_effects");let inputs=typed_inputs(&binding.palette,&binding.dimensions,&skeleton,&raw_pose);')]
+ patch('src/m2/eval.rs',common_eval)
 else:
  patch('src/rig_render.rs',[
   ('  let q=Self::legacy_pose(kind,coat,local)?;','  let q={let _s=crate::cache::perf_probe::span("eval.legacy_pose");Self::legacy_pose(kind,coat,local)?};',2),
