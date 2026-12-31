@@ -1,0 +1,96 @@
+name: v0.9.4 x64 and ARM64 exact Setup QA
+on:
+  push:
+    branches: ['dev/v0.9.4-title-icon']
+    paths: ['.github/workflows/qa-v094-installers.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Wait for and verify exact native candidate artifacts
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          git diff --exit-code 29035a38b40c80079365504631257c638f52bea6 HEAD -- src assets resources Cargo.toml Cargo.lock build.rs
+          if($LASTEXITCODE -ne 0){throw 'Production source changed'}
+          $end=(Get-Date).AddMinutes(20)
+          do{
+            $run=gh api repos/$env:GITHUB_REPOSITORY/actions/runs/52938389762 | ConvertFrom-Json
+            if($LASTEXITCODE -ne 0){throw 'Native QA lookup failed'}
+            if($run.head_sha -ne '29035a38b40c80079365504631257c638f52bea6'){throw 'Wrong source commit'}
+            if($run.status -eq 'completed'){if($run.conclusion -ne 'success'){throw "Native QA did not pass: $($run.conclusion)"};break}
+            if((Get-Date) -gt $end){throw 'Native QA timeout'}
+            Start-Sleep -Seconds 15
+          }while($true)
+          python installer/prepare-candidates.py 52938389762 29035a38b40c80079365504631257c638f52bea6 setup-bundle
+          if($LASTEXITCODE -ne 0){throw 'Candidate artifact verification failed'}
+      - name: Compile both installer architectures from exact candidate EXE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($arch in @('x64','arm64')){
+            $dir=Join-Path (Resolve-Path setup-bundle) $arch
+            $m=Get-Content -Raw (Join-Path $dir 'build-manifest.json')|ConvertFrom-Json
+            $exe=Join-Path $dir $m.exe.name
+            $license=Join-Path $dir $m.third_party_licenses.name
+            ./installer/Build-Setup.ps1 -Arch $arch -Exe $exe -OutDir $dir -ThirdPartyLicenses $license
+            $setup=Join-Path $dir "CatCursor-Rust-v0.9.4-Windows-$arch-Setup.exe"
+            $proof=[ordered]@{source_commit='29035a38b40c80079365504631257c638f52bea6';architecture=$arch;exe_sha256=$m.exe.sha256;third_party_sha256=$m.third_party_licenses.sha256;setup_sha256=(Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant();setup_bytes=(Get-Item $setup).Length;compiler_version='6.7.4'}
+            $proof|ConvertTo-Json|Set-Content -Encoding utf8 (Join-Path $dir 'setup-build-proof.json')
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v094-setup-bundle
+          path: setup-bundle/
+  native-install:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+            wrong: arm64
+          - runner: windows-11-arm
+            arch: arm64
+            wrong: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: v094-setup-bundle
+          path: setup-bundle
+      - name: Verify exact setup bytes, install launch reinstall uninstall and reject wrong architecture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $arch='${{ matrix.arch }}';$wrong='${{ matrix.wrong }}'
+          $dir="setup-bundle/$arch";$m=Get-Content -Raw "$dir/build-manifest.json"|ConvertFrom-Json
+          $p=Get-Content -Raw "$dir/setup-build-proof.json"|ConvertFrom-Json
+          $other=Get-Content -Raw "setup-bundle/$wrong/setup-build-proof.json"|ConvertFrom-Json
+          $exe="$dir/$($m.exe.name)";$setup="$dir/CatCursor-Rust-v0.9.4-Windows-$arch-Setup.exe";$license="$dir/$($m.third_party_licenses.name)";$bad="setup-bundle/$wrong/CatCursor-Rust-v0.9.4-Windows-$wrong-Setup.exe"
+          if((Get-FileHash $exe).Hash.ToLowerInvariant() -ne $p.exe_sha256 -or (Get-FileHash $setup).Hash.ToLowerInvariant() -ne $p.setup_sha256 -or (Get-FileHash $license).Hash.ToLowerInvariant() -ne $p.third_party_sha256 -or (Get-FileHash $bad).Hash.ToLowerInvariant() -ne $other.setup_sha256){throw 'Setup bundle hash mismatch'}
+          ./installer/Test-Setup.ps1 -Arch $arch -Setup $setup -Exe $exe -WrongArchSetup $bad -ThirdPartyLicenses $license -SourceCommit '29035a38b40c80079365504631257c638f52bea6' -OutDir setup-evidence
+          if(!(Test-Path setup-evidence/setup-proof.json)){throw 'Setup proof missing'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v094-setup-proof-${{ matrix.arch }}
+          path: setup-evidence/
