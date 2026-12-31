@@ -186,7 +186,7 @@ mod tests {
         let mut code=vec![
             num(1.),num(1.),op(0x21),num(2.),num(1.),op(0x23),op(0x26),
             num(2.),num(3.),op(0x25),op(0x27),op(0x28),op(0x28),
-            instr(0x2b,16,0.),num(0.),out(1),instr(0x29,18,0.),
+            instr(0x2b,17,0.),num(0.),out(1),instr(0x29,19,0.),
             num(1.),out(1),
         ];
         // Radial gradient with clipped stops, explicit fill gradient, canonical JSON.
