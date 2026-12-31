@@ -92,6 +92,7 @@ struct RuntimeIndex{
     clips:[[Option<IndexedClip>;68];15],
     scales:[f64;15],
     gait_rows:Box<[[f32;70]]>,
+    smoothed_metadata:crate::m2::eval::SmoothedMetadata,
 }
 static RUNTIME_INDEX:OnceLock<Result<RuntimeIndex,String>>=OnceLock::new();
 
@@ -116,7 +117,7 @@ impl RuntimeIndex{
             return Err(format!("host contract mismatch {}",host.name));
         }
     }
-    let mut index=Self{clips:[[None;68];15],scales:[0.;15],gait_rows:Vec::new().into_boxed_slice()};
+    let mut index=Self{clips:[[None;68];15],scales:[0.;15],gait_rows:Vec::new().into_boxed_slice(),smoothed_metadata:crate::m2::eval::SmoothedMetadata::from_verified_pack(pack)?};
     let mut gait_rows=Vec::<[f32;70]>::new();
     let mut seen=HashMap::<(usize,usize),usize>::new();
     let mut skin_count=0usize;
@@ -162,6 +163,9 @@ pub fn initialize_runtime(pack:&Pack)->Result<(),String>{
 }
 fn runtime_index()->Result<&'static RuntimeIndex,String>{
  RUNTIME_INDEX.get_or_init(||embedded_pack().and_then(|p|RuntimeIndex::from_pack(&p))).as_ref().map_err(Clone::clone)
+}
+pub(crate) fn smoothed_metadata()->Result<&'static crate::m2::eval::SmoothedMetadata,String>{
+ Ok(&runtime_index()?.smoothed_metadata)
 }
 pub fn skin_scale(coat:u8)->Result<f64,String>{
  runtime_index()?.scales.get(coat as usize).copied().ok_or("invalid host coat".into())

@@ -245,6 +245,20 @@ pub struct ProductionFrame<'a>{
     pub skipped_capabilities:Vec<String>,
 }
 
+fn production_effects(pack:&Pack,x:&FrameEval<'_>,capabilities:&[String])->Result<(Vec<String>,Vec<String>),String>{
+    if x.hooks.is_none(){return Err(format!("no native engine morphology for {}",x.skin.key));}
+    if !has_skin_entry(pack,x.skin){return Err(format!("production skin {} missing authoritative SPECS.skinSpecs",x.skin.key));}
+    let inputs=make_inputs(pack,x);
+    let caps:Vec<String>=pack.capabilities.iter().map(|c|c.id.clone()).collect();
+    let mut vm=VmContext::new(&inputs,&caps,pack.capabilities_for(x.skin),capabilities,None);
+    for h in hooks_for(pack,x.skin){vm.run(h)?;}
+    let mut active_capabilities=Vec::<String>::new();
+    for cmd in &vm.commands{
+      if cmd["op"]=="capability"{if let Some(id)=cmd["capability"].as_str(){if !active_capabilities.iter().any(|x|x==id){active_capabilities.push(id.to_owned());}}}
+    }
+    Ok((active_capabilities,vm.skipped))
+}
+
 fn production_impl<'a>(pack:&'a Pack,id:u32,capabilities:&[String],override_pose:Option<&[f64;70]>)->Result<ProductionFrame<'a>,String>{
     let f=clip_index::frame_for_id(pack,id)?;
     if override_pose.is_some()&&!clip_index::is_stable_gait(f.kind as u32){
@@ -254,20 +268,7 @@ fn production_impl<'a>(pack:&'a Pack,id:u32,capabilities:&[String],override_pose
     let yaw_index=(f.local/f.meta.count)as usize;
     let frame_no=(f.local%f.meta.count)as usize;
     let x=build_frame_eval(pack,f.skin,f.frame,yaw_index,direction,frame_no,override_pose)?;
-    if x.hooks.is_none(){return Err(format!("no native engine morphology for {}",f.skin.key));}
-    if !has_skin_entry(pack,f.skin){return Err(format!("production skin {} missing authoritative SPECS.skinSpecs",f.skin.key));}
-    let inputs=make_inputs(pack,&x);
-    let caps:Vec<String>=pack.capabilities.iter().map(|c|c.id.clone()).collect();
-    let mut vm=VmContext::new(&inputs,&caps,pack.capabilities_for(f.skin),capabilities,None);
-    for h in hooks_for(pack,f.skin){vm.run(h)?;}
-    let mut active_capabilities=Vec::<String>::new();
-    for cmd in &vm.commands{
-        if cmd["op"]=="capability"{
-            if let Some(id)=cmd["capability"].as_str(){
-                if !active_capabilities.iter().any(|x|x==id){active_capabilities.push(id.to_owned());}
-            }
-        }
-    }
+    let (active_capabilities,skipped_capabilities)=production_effects(pack,&x,capabilities)?;
 
     // Upstream v1.9 graphics.h seeds classic-only auxiliary channels
     // (reaction, folded-ear gravity and small-animal extras) from its existing
@@ -282,7 +283,7 @@ fn production_impl<'a>(pack:&'a Pack,id:u32,capabilities:&[String],override_pose
         pose
     }else{x.raw_pose};
     Ok(ProductionFrame{
-        frame:f,raw_pose,spec:x.spec,active_capabilities,skipped_capabilities:vm.skipped,
+        frame:f,raw_pose,spec:x.spec,active_capabilities,skipped_capabilities,
     })
 }
 pub fn production_frame<'a>(pack:&'a Pack,id:u32,capabilities:&[String])->Result<ProductionFrame<'a>,String>{
@@ -290,6 +291,33 @@ pub fn production_frame<'a>(pack:&'a Pack,id:u32,capabilities:&[String])->Result
 }
 pub fn production_smoothed_frame<'a>(pack:&'a Pack,id:u32,capabilities:&[String],channels:&[f64;70])->Result<ProductionFrame<'a>,String>{
     production_impl(pack,id,capabilities,Some(channels))
+}
+
+/// Startup-owned immutable metadata subset, deliberately no frame/tail pools.
+pub(crate) struct SmoothedMetadata{pack:Pack}
+impl SmoothedMetadata{
+ pub(crate) fn from_verified_pack(pack:&Pack)->Result<Self,String>{
+  if pack.sha256!=crate::m2::embedded::EMBEDDED_PACK_SHA256||pack.frames.is_empty(){ return Err("smoothed metadata requires the validated production asset".into()) }
+  let data=Pack{minor:pack.minor,skins:pack.skins.clone(),clips:Vec::new(),frames:Vec::new(),tails:Vec::new(),contracts:Vec::new(),capability_refs:pack.capability_refs.clone(),capabilities:pack.capabilities.clone(),hooks:pack.hooks.clone(),specs:pack.specs.clone(),event_slots:Vec::new(),event_candidates:Vec::new(),warnings:Vec::new(),sha256:pack.sha256.clone(),byte_size:pack.byte_size};
+  Ok(Self{pack:data})
+ }
+}
+pub struct SmoothedProductionFrame{pub skin:&'static Skin,pub raw_pose:Pose,pub spec:AnimalSpec,pub active_capabilities:Vec<String>,pub skipped_capabilities:Vec<String>}
+/// Exact f64 override. Compact index verifies stable gait membership and
+/// board/height/fold=0, tail_index=-1; native/CCIR evaluation is unchanged.
+pub fn production_smoothed_from_index(id:u32,capabilities:&[String],channels:&[f64;70])->Result<SmoothedProductionFrame,String>{
+ let kind=(id>>16)as usize;let coat=((id>>12)&15)as u8;let local=id&4095;
+ if !clip_index::is_stable_gait(kind as u32){return Err("only stable gait frames can be smoothed".into())}
+ let target=clip_index::gait_pose(id)?;
+ let meta=clip_index::Clip::from_kind(kind as u32).and_then(|c|c.meta_for(coat)).ok_or("invalid stable gait meta")?;
+ let data=&clip_index::smoothed_metadata()?.pack;
+ let key=clip_index::SKIN_KEYS.get(coat as usize).ok_or("invalid host coat")?;
+ let skin=data.skin(key).ok_or("missing verified smoothed skin")?;
+ let frame=Frame{pose:target,board:0.,height:0.,fold:0.,tail_index:-1};
+ let direction=meta.dirs as usize;let yaw_index=(local/meta.count)as usize;let frame_no=(local%meta.count)as usize;
+ let x=build_frame_eval(data,skin,&frame,yaw_index,direction,frame_no,Some(channels))?;
+ let (active_capabilities,skipped_capabilities)=production_effects(data,&x,capabilities)?;
+ Ok(SmoothedProductionFrame{skin,raw_pose:x.raw_pose,spec:x.spec,active_capabilities,skipped_capabilities})
 }
 
 #[cfg(test)]

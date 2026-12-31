@@ -84,9 +84,8 @@ impl LiveRig{
   let(kind,coat,_,k)=Self::draw_params(target_id,scale)?;
   if matches!(kind,16|17){return Err("prop cannot be smoothed".into());}
   if !channels.iter().all(|v|v.is_finite()){return Err("non-finite interpolated pose".into())}
-  let pack=self.asset()?;
-  let sample=eval::production_smoothed_frame(&pack,target_id,&self.capabilities,channels)?;
-  self.set_skin(coat,&sample.frame.skin.key,&sample.frame.skin.hook_family,&sample.spec,&sample.active_capabilities)?;
+  let sample=eval::production_smoothed_from_index(target_id,&self.capabilities,channels)?;
+  self.set_skin(coat,&sample.skin.key,&sample.skin.hook_family,&sample.spec,&sample.active_capabilities)?;
   self.engine.adjustTail=None;
   self.engine.frontSeparation=0.;
   self.engine.draw(sink,sample.raw_pose,k);
@@ -214,6 +213,23 @@ mod asset_render_tests{
   let after=rig.command_buffer(id,1.).unwrap();
   assert_ne!(before.buf,after.buf,"desktop draw cannot ignore changed packed channels");
  }
+ #[test] fn compact_transient_commands_match_full_pack_reference(){
+ let p=embedded::embedded_pack().unwrap();clip_index::initialize_runtime(&p).unwrap();
+ for coat in 0..15u8{for kind in [Clip::Idle,Clip::Walk,Clip::Run,Clip::NkIdle,Clip::NkSlowWalk,Clip::NkLastStep]{
+ let Some(meta)=kind.meta_for(coat) else{continue};
+ let id=(kind as u32)<<16|((coat as u32)<<12)|((meta.dirs/3)*meta.count+meta.count/2);
+ let mut channels=LiveRig::gait_pose(id).unwrap();channels[1]+=1.25;channels[3]-=0.137;channels[49]*=0.71;
+ let mut old=LiveRig::new();let (_,_,_,k)=LiveRig::draw_params(id,0.275).unwrap();
+ let sample=eval::production_smoothed_frame(&p,id,&old.capabilities,&channels).unwrap();
+ old.set_skin(coat,&sample.frame.skin.key,&sample.frame.skin.hook_family,&sample.spec,&sample.active_capabilities).unwrap();
+ old.engine.adjustTail=None;old.engine.frontSeparation=0.;
+ let mut reference=DrawSink::new();reference.reset(300.,300.,k);old.engine.draw(&mut reference,sample.raw_pose,k);
+ let mut new=LiveRig::new();let actual=new.smoothed_command_buffer(id,&channels,0.275).unwrap();
+ assert_eq!(reference.buf.iter().map(|n|n.to_bits()).collect::<Vec<_>>(),actual.buf.iter().map(|n|n.to_bits()).collect::<Vec<_>>(),"coat {coat} kind {kind:?}");
+ assert_eq!(reference.images.len(),actual.images.len());for (a,b) in reference.images.iter().zip(&actual.images){assert_eq!((a.w,a.h,&a.pixels),(b.w,b.h,&b.pixels));}
+ assert!(new.pack.is_none());
+ }}
+ }
  #[test]
  fn transient_mixer_uses_actual_interpolated_channels(){
   let id=(Clip::Walk as u32)<<16|3;
@@ -223,6 +239,7 @@ mod asset_render_tests{
   let x=rig.smoothed_command_buffer(id,&a,1.).unwrap();
   let y=rig.smoothed_command_buffer(id,&b,1.).unwrap();
   assert_ne!(x.buf,y.buf);
+  assert!(rig.pack.is_none());
   let bad=[f64::NAN;70];
   assert!(rig.smoothed_command_buffer(id,&bad,1.).is_err());
  }
