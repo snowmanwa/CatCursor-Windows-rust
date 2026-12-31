@@ -1,0 +1,112 @@
+name: Isolated v1.0.1 combined optimization finaltest (not release)
+on:
+  push:
+    branches: ['test/v101-finaltest-build']
+    paths: ['.github/workflows/qa-v101-finaltest-build.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, arch: x64, target: x86_64-pc-windows-msvc, os_arch: X64}
+          - {runner: windows-11-arm, arch: arm64, target: aarch64-pc-windows-msvc, os_arch: Arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    env:
+      PRODUCT: 7e6babe758d5922876f98814ebe9b030e9f1ea34
+      DIB_SOURCE: f02fb456fcdb69594ed6f04f665bcbc44fcd7cec
+      INPUT_SOURCE: 280069033b49619b2ac2d0d5740afe5368496857
+      INDEX_SOURCE: 75b31d6a6fab4469260ec1e1af3c37872250f0dd
+      BASELINE: 8a7ebbd55082d1dd627bdc917dbf86eb40d0a99b
+      TARGET: ${{ matrix.target }}
+      ARCH: ${{ matrix.arch }}
+      NATIVE_OS_ARCH: ${{ matrix.os_arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact separate product source and build native release binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:NATIVE_OS_ARCH){throw 'Wrong test host architecture'}
+          $workflow=(git rev-parse HEAD).Trim()
+          $diff=@(git diff --name-only $env:PRODUCT HEAD)
+          if($LASTEXITCODE -ne 0 -or $diff.Count -ne 1 -or $diff[0] -ne '.github/workflows/qa-v101-finaltest-build.yml'){throw 'Experiment build workflow checkout differs beyond its one workflow file'}
+          $parents=@((git show --no-patch --format=%P $env:PRODUCT).Trim().Split(' '))
+          if($LASTEXITCODE -ne 0 -or ($parents -join ' ') -ne ("$env:DIB_SOURCE $env:INPUT_SOURCE $env:INDEX_SOURCE")){throw 'Combined product ancestry mismatch'}
+          $prodDiff=@(git diff --name-only $env:BASELINE $env:PRODUCT|Sort-Object)
+          $expected=@('src/app.rs','src/clip_index.rs','src/input.rs','src/pet.rs','src/pump.rs','src/render.rs')
+          if($LASTEXITCODE -ne 0 -or ($prodDiff -join ',') -ne ($expected -join ',')){throw 'Product changes exceed six approved files'}
+          git diff --exit-code $env:DIB_SOURCE $env:PRODUCT -- src/pet.rs src/render.rs
+          if($LASTEXITCODE -ne 0){throw 'DIB product bytes changed'}
+          git diff --exit-code $env:INPUT_SOURCE $env:PRODUCT -- src/app.rs src/input.rs src/pump.rs
+          if($LASTEXITCODE -ne 0){throw 'Input product bytes changed'}
+          git diff --exit-code $env:INDEX_SOURCE $env:PRODUCT -- src/clip_index.rs
+          if($LASTEXITCODE -ne 0){throw 'Clip index product bytes changed'}
+          git checkout --detach $env:PRODUCT
+          if($LASTEXITCODE -ne 0 -or (git rev-parse HEAD).Trim() -ne $env:PRODUCT){throw 'Wrong experiment checkout'}
+          ./qa/v092/init-msvc.ps1 -TargetArch $env:ARCH
+          New-Item -ItemType Directory trial-proof|Out-Null
+          $rust=@(rustc -vV);if($LASTEXITCODE -ne 0){throw 'Missing rustc'}
+          $cargo=(cargo --version);if($LASTEXITCODE -ne 0){throw 'Missing cargo'}
+          $os=Get-CimInstance Win32_OperatingSystem|Select Caption,Version,BuildNumber
+          $cpu=Get-CimInstance Win32_Processor|Select Name,NumberOfCores,NumberOfLogicalProcessors
+          $cl=(Get-Item (Get-Command cl.exe).Source).VersionInfo.FileVersion
+          $link=(Get-Item (Get-Command link.exe).Source).VersionInfo.FileVersion
+          $rc=(Get-Item (Get-Command rc.exe).Source).VersionInfo.FileVersion
+          $tools=[ordered]@{rustc=$rust;cargo=$cargo;msvc_cl=$cl;msvc_link=$link;rc=$rc;vs_tools=$env:VCToolsVersion;windows_sdk=$env:WindowsSDKVersion;os=$os;cpu=$cpu;target=$env:TARGET;rustflags=$env:RUSTFLAGS}
+          cargo test --locked --release --target $env:TARGET --bin CatCursorRust -- --test-threads=1 2>&1|Tee-Object trial-proof/native-tests.log
+          if($LASTEXITCODE -ne 0){throw 'Combined product native tests failed'}
+          $summary=@(Get-Content trial-proof/native-tests.log|Where-Object {$_ -match '^test result: ok\.\s+\d+ passed;\s+0 failed;\s+\d+ ignored;\s+\d+ measured;\s+0 filtered out;'})
+          if($summary.Count -ne 1 -or $summary[0] -notmatch '(\d+) passed; 0 failed'){throw 'Combined native full suite evidence is missing'}
+          $passed=[int]$Matches[1];if($passed -le 0){throw 'No tests passed'}
+          cargo build --locked --release --target $env:TARGET --bin CatCursorRust 2>&1|Tee-Object trial-proof/build.log
+          if($LASTEXITCODE -ne 0){throw 'Combined trial native release compile failed'}
+          git diff --exit-code $env:PRODUCT -- src Cargo.toml Cargo.lock assets resources build.rs
+          if($LASTEXITCODE -ne 0){throw 'Production inputs changed during compilation'}
+          $exe=(Resolve-Path "target/$env:TARGET/release/CatCursorRust.exe").Path
+          $meta=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+          if($meta.ProductVersion -ne '1.0.1' -or $meta.FileVersion -ne '1.0.1' -or $meta.ProductName -ne 'CatCursor Rust' -or $meta.FileDescription -ne 'ChasePaw for Windows'){throw 'Unexpected PE product metadata'}
+          $want=if($env:ARCH -eq 'arm64'){0xaa64}else{0x8664}
+          $r=[IO.BinaryReader]::new([IO.File]::OpenRead($exe))
+          try {
+            if($r.ReadUInt16() -ne 0x5a4d){throw 'Not MZ'}
+            $r.BaseStream.Position=0x3c;$off=$r.ReadUInt32()
+            if($off -lt 64 -or $off+94 -gt $r.BaseStream.Length){throw 'Invalid PE offset'}
+            $r.BaseStream.Position=$off
+            if($r.ReadUInt32() -ne 0x4550 -or $r.ReadUInt16() -ne $want){throw 'Not requested native architecture PE'}
+            $r.BaseStream.Position=$off+22;$flags=$r.ReadUInt16()
+            if(($flags -band 2) -eq 0 -or ($flags -band 0x2000) -ne 0 -or $r.ReadUInt16() -ne 0x20b){throw 'Not native PE32+ EXE'}
+            $r.BaseStream.Position=$off+24+68;if($r.ReadUInt16() -ne 2){throw 'Not GUI'}
+          } finally {$r.Dispose()}
+          $deps=& dumpbin /dependents $exe
+          if($LASTEXITCODE -ne 0){throw 'Dependency inspection failed'}
+          $deps|Set-Content trial-proof/pe-dependents.txt
+          if(($deps -join "\n") -match '(?i)(VCRUNTIME|MSVCP|MSVCR)[0-9]+[^\s]*\.dll'){throw 'Unexpected dynamic MSVC runtime'}
+          $dest='trial-proof/CatCursorRust.exe'
+          Copy-Item -LiteralPath $exe -Destination $dest
+          $hash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash){throw 'Trial upload copy SHA mismatch'}
+          [ordered]@{scope='Combined DIB/input/pump/clip-index optimization finaltest only, not a release candidate';version='1.0.1';architecture=$env:ARCH;pe_machine=('0x{0:x4}' -f $want);source_commit=$env:PRODUCT;baseline_source_commit=$env:BASELINE;workflow_commit=$workflow;product_parents=[ordered]@{dib=$env:DIB_SOURCE;input=$env:INPUT_SOURCE;index=$env:INDEX_SOURCE};independent_validation_runs=[ordered]@{dib=52967513758;input=52974026431;clip_index=52974171275};native_tests_passed=$passed;dynamic_msvc_runtime=$false;published=$false;exe=[ordered]@{name='CatCursorRust.exe';sha256=$hash;bytes=(Get-Item $dest).Length};toolchain=$tools}|ConvertTo-Json -Depth 8|Tee-Object trial-proof/build-proof.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: chasepaw-v101-finaltest-evidence-${{ matrix.arch }}
+          path: |
+            trial-proof/build.log
+            trial-proof/native-tests.log
+            trial-proof/build-proof.json
+            trial-proof/pe-dependents.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: chasepaw-v101-finaltest-${{ matrix.arch }}
+          path: |
+            trial-proof/CatCursorRust.exe
+            trial-proof/build-proof.json
+            trial-proof/pe-dependents.txt
+          if-no-files-found: error
