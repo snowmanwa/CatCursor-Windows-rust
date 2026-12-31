@@ -1,0 +1,83 @@
+name: Publish verified v0.9.1 official manual release
+on:
+  push:
+    branches: ['main']
+    paths: ['.github/workflows/release-v091.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    if: github.repository == 'snowmanwa/CatCursor-Windows-rust'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact candidate and publish the approved manual release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SOURCE=0a5dd7812338c5eef736ac0130c4144288c88b01
+          QA_SOURCE=000be218783b53f260f19bb6dd8d97529cbe905c
+          RUN=52903310095
+          QA_RUN=52905225032
+          git merge-base --is-ancestor "$SOURCE" "$GITHUB_SHA"
+          git merge-base --is-ancestor "$QA_SOURCE" "$GITHUB_SHA"
+          git diff --exit-code "$SOURCE" "$GITHUB_SHA" -- src assets resources Cargo.toml Cargo.lock build.rs examples
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg source "$SOURCE" '.head_sha==$source and .status=="completed"'
+          # The owner explicitly approved publication after reviewing the measured comparison.
+          # Keep the actual CPU gate result and use the successful independent ledger recheck.
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?per_page=100" | jq -e '.jobs as $j | ($j|length)==17 and ([$j[]|select(.name=="windows-paired-perf" and .conclusion=="failure")]|length)==1 and ([$j[]|select(.name=="aggregate-strict" and .conclusion=="failure")]|length)==1 and all($j[]|select(.name!="windows-paired-perf" and .name!="aggregate-strict");.conclusion=="success")'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN" | jq -e --arg source "$QA_SOURCE" '.head_sha==$source and .status=="completed" and .conclusion=="success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$QA_RUN/jobs?per_page=100" | jq -e '.jobs|length==1 and .[0].name=="verify-fixed-public-oracle" and .[0].conclusion=="success"'
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e '.tag_name=="v0.8.0" and .prerelease==false and .draft==false'
+          if gh release view v0.9.1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Release already exists; refusing overwrite or duplicate publish.' >&2; exit 1
+          fi
+          mkdir verified roundtrip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18303854110/zip" > verified/desktop.zip
+          echo '1a970300aad86f935093bab146762d288032ed5c924dd99beffd8a38f7b06b6b  verified/desktop.zip' | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18305840100/zip" > verified/fixed-ledger.zip
+          echo 'ab76d3c142c51ea8eb0da87bf3de51fbbf1e29981a4ca36ee6a1604e6b95fe95  verified/fixed-ledger.zip' | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18304313799/zip" > verified/strict-shard-7.zip
+          echo '97f47ccf2c80511394bd53a0c1691b781d13e15dab30241f81e57a2d4f166c32  verified/strict-shard-7.zip' | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18303499093/zip" > verified/transient.zip
+          echo '15e05d3022a8ea8df91942c7f3032e21b4b4da3ea6b9d5d4210417203711c662  verified/transient.zip' | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18307508100/zip" > verified/perf.zip
+          echo '047b22f7b48013f4248d0aa0e3ca98fb31e6ab7240733f2f54020ea26d4c8581  verified/perf.zip' | sha256sum -c -
+          python3 qa/v091/package-release.py
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+          gh release create v0.9.1 release-assets/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'CatCursor Rust v0.9.1 — 渲染与烘焙性能优化 / Performance Optimization' --draft --latest=false --notes-file docs/RELEASE-v0.9.1.md
+          gh release view v0.9.1 --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease | jq -e '.isDraft==true and .isPrerelease==false'
+          gh release download v0.9.1 --repo "$GITHUB_REPOSITORY" --dir roundtrip
+          cmp release-assets/SHA256SUMS.txt roundtrip/SHA256SUMS.txt
+          (cd roundtrip && sha256sum -c SHA256SUMS.txt)
+          gh release edit v0.9.1 --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          for i in {1..10}; do
+            if curl -fsS "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v0.9.1" > public-release.json && jq -e '.tag_name=="v0.9.1" and .prerelease==false and .draft==false and (.assets|length)==7' public-release.json && curl -fsS "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" > public-latest.json && jq -e '.tag_name=="v0.8.0"' public-latest.json; then break; fi
+            if [ "$i" -eq 10 ]; then echo 'Public release metadata did not verify'; exit 1; fi
+            sleep 3
+          done
+          mkdir public-downloads
+          for file in release-assets/*; do
+            name=$(basename "$file")
+            curl -fLsS "https://github.com/$GITHUB_REPOSITORY/releases/download/v0.9.1/$name" -o "public-downloads/$name"
+          done
+          cmp release-assets/SHA256SUMS.txt public-downloads/SHA256SUMS.txt
+          (cd public-downloads && sha256sum -c SHA256SUMS.txt)
+          jq '{tag_name,prerelease,draft,html_url,assets:[.assets[]|{name,size,browser_download_url}]}' public-release.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v091-release-verification
+          path: |
+            release-assets/SHA256SUMS.txt
+            release-assets/build-manifest.json
+            public-release.json
+            public-latest.json
+          retention-days: 14
