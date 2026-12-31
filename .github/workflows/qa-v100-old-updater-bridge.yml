@@ -1,0 +1,58 @@
+name: Frozen v0.9.5 PawCursor updater bridge QA
+on:
+  push:
+    branches: ['qa/v100-old-updater-bridge']
+    paths: ['qa/v100/**', '.github/workflows/qa-v100-old-updater-bridge.yml']
+permissions:
+  contents: read
+jobs:
+  old-parsers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: qa
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 2695c9385fdc14c89b99d6fe370166a3336c5b3b
+          path: old
+          persist-credentials: false
+      - name: Verify pinned source and add test-only module in disposable checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C old rev-parse HEAD)" = 2695c9385fdc14c89b99d6fe370166a3336c5b3b
+          test "$(git -C old hash-object src/update_download.rs)" = 9444c1a079a584ce34a2789659a39d473ed79ecf
+          test "$(git -C old hash-object src/updates.rs)" = b5c357f6347f7bd0d671a334ae27e50ed4a52efb
+          mkdir -p old/qa/v100 proof
+          cp qa/qa/v100/old_updater_bridge.rs old/qa/v100/
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('old/src/update_download.rs')
+          raw=p.read_bytes()
+          suffix=b'\n#[cfg(test)]\n#[path = "../qa/v100/old_updater_bridge.rs"]\nmod pawcursor_bridge_qa;\n'
+          p.write_bytes(raw+suffix)
+          assert p.read_bytes()[:-len(suffix)]==raw
+          PY
+          git -C old diff -- src/update_download.rs | tee proof/test-only-source-diff.txt
+          test "$(git -C old diff --name-only)" = src/update_download.rs
+          git -C old rev-parse HEAD > proof/old-source.txt
+          git -C qa rev-parse HEAD > proof/qa-source.txt
+          sha256sum old/qa/v100/old_updater_bridge.rs > proof/test-module.sha256
+      - name: Run actual untouched parser logic (explicit x64 and ARM64 arguments)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd old
+          cargo test --locked --release --bin CatCursorRust pawcursor_bridge_qa -- --nocapture --test-threads=1 2>&1 | tee ../proof/bridge.log
+          grep -F 'test result: ok. 6 passed; 0 failed' ../proof/bridge.log
+          grep -F 'OLD_BRIDGE arch=x64 api_manifest_agree' ../proof/bridge.log
+          grep -F 'OLD_BRIDGE arch=arm64 api_manifest_agree' ../proof/bridge.log
+          grep -F 'CANDIDATE_NOT_SUPPLIED: synthetic fixtures only' ../proof/bridge.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v100-old-updater-bridge-proof
+          path: proof/
