@@ -1,0 +1,49 @@
+name: ChasePaw v1.0.1 actual released v1.0.0 helper QA (no publication)
+on:
+  push:
+    branches: ['opt/v101-oldhelper-qa']
+    paths: ['.github/workflows/qa-v101-oldhelper-actual.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  actual-old-helper:
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+            artifact_id: 18328367488
+            archive_sha: ea30c1c9dda668b78a171acd1f2969d14a6f5771310083b21f507c0fb6c5dede
+          - arch: arm64
+            runner: windows-11-arm
+            artifact_id: 18329760176
+            archive_sha: caf4d7f90ab23be083cd384d21b4e50a1c18fc236fb3bb7122fb63eed78d166e
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exact frozen native binaries and standard limited interactive test
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          ./qa/v101/Run-ActualLegacyHelperQA.ps1 -Arch '${{ matrix.arch }}' -ArtifactId ${{ matrix.artifact_id }} -ArchiveSha '${{ matrix.archive_sha }}' -RepositoryPath $PWD.Path -Evidence (Join-Path $PWD.Path 'evidence-legacy-helper')
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: actual-legacy-helper-${{ matrix.arch }}
+          path: |
+            evidence-legacy-helper/provenance.json
+            evidence-legacy-helper/limited-token.json
+            evidence-legacy-helper/limited-result.json
+            evidence-legacy-helper/sessions.txt
+            evidence-legacy-helper/task-result.json
+            evidence-legacy-helper/*.console.log
+            evidence-legacy-helper/success/actual-legacy-helper.json
+            evidence-legacy-helper/forced-rollback/actual-legacy-helper.json
