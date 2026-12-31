@@ -27,7 +27,17 @@ fn main(){
   for dir in [0,meta.dirs/3,meta.dirs-1]{let mut rig=rig_render::LiveRig::new();#[cfg(windows)] let mut native=rig_render::RenderSession::new().unwrap();sessions+=1;
    for frame in [0,meta.count/2,meta.count-1]{let id=((kind as u32)<<16)|((coat as u32)<<12)|(dir*meta.count+frame);
     let mut channels=rig_render::LiveRig::gait_pose(id).unwrap();channels[1]+=1.25;channels[3]+=0.137;channels[49]*=0.71;
-    let draw=rig.smoothed_command_buffer(id,&channels,0.275).unwrap();let mut command_frame=Sha256::new();command_frame.update(id.to_le_bytes());command_frame.update((draw.buf.len()as u32).to_le_bytes());
+    let draw=rig.smoothed_command_buffer(id,&channels,0.275).unwrap();if matches!(id,65536|65548|65559) {
+ use std::io::Write;
+ if let Some(p)=std::env::var_os("CC_DIAG_DIR") {
+  let p=std::path::PathBuf::from(p);std::fs::create_dir_all(&p).unwrap();
+  let mut f=std::io::BufWriter::new(std::fs::File::create(p.join(format!("trace-{id:08x}.bin"))).unwrap());
+  f.write_all(b"CCDIAG01").unwrap();f.write_all(&id.to_le_bytes()).unwrap();f.write_all(&0.275f64.to_le_bytes()).unwrap();
+  f.write_all(&(channels.len() as u32).to_le_bytes()).unwrap();for v in &channels {f.write_all(&v.to_bits().to_le_bytes()).unwrap();}
+  f.write_all(&(draw.buf.len() as u32).to_le_bytes()).unwrap();for v in &draw.buf {f.write_all(&v.to_bits().to_le_bytes()).unwrap();}
+  f.write_all(&(draw.images.len() as u32).to_le_bytes()).unwrap();for im in &draw.images {for v in [im.w as u32,im.h as u32,im.pixels.len() as u32] {f.write_all(&v.to_le_bytes()).unwrap();}for px in &im.pixels{f.write_all(&px.to_le_bytes()).unwrap();}}f.flush().unwrap();
+ }
+}let mut command_frame=Sha256::new();command_frame.update(id.to_le_bytes());command_frame.update((draw.buf.len()as u32).to_le_bytes());
     for v in draw.buf{command_frame.update(v.to_le_bytes());}command_frame.update((draw.images.len()as u32).to_le_bytes());
     for image in draw.images{command_frame.update((image.w as u32).to_le_bytes());command_frame.update((image.h as u32).to_le_bytes());command_frame.update((image.pixels.len()as u32).to_le_bytes());for p in image.pixels{command_frame.update(p.to_le_bytes());}}
     let command_digest=command_frame.finalize();sha.update(command_digest);

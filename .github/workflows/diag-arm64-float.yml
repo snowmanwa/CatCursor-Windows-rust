@@ -1,0 +1,57 @@
+name: ARM64 command first-difference diagnostic (research only)
+on:
+  push:
+    branches: ['diag/v094-arm64-float']
+    paths: ['.github/workflows/diag-arm64-float.yml']
+permissions:
+  contents: read
+jobs:
+  trace:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record untouched native command stream for first divergent sample
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          ./qa/v092/init-msvc.ps1 -TargetArch '${{ matrix.arch }}'
+          $env:CC_DIAG_DIR='trace'
+          cargo run --locked --release --target '${{ matrix.target }}' --example v091_smoothed_digest_probe | Out-File -Encoding utf8 candidate.json
+          if($LASTEXITCODE -ne 0){throw 'trace failed'}
+          if(!(Test-Path trace/trace-0001000c.bin)){throw 'first divergence trace missing'}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trace-${{ matrix.arch }}
+          path: trace/
+  compare:
+    needs: trace
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: trace-x64
+          path: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: trace-arm64
+          path: arm64
+      - run: python qa/arm-float-diagnostic.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arm-float-diagnostic
+          path: arm-float-diagnostic.json
