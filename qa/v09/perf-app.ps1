@@ -11,7 +11,8 @@ param(
   [ValidateRange(60,1800)][int]$BakeTimeoutSeconds=900,
   [switch]$LegacyV081,
   [string]$OldCacheFrom='',
-  [ValidateRange(10,120)][int]$WarmRestartSeconds=15
+  [ValidateRange(10,120)][int]$WarmRestartSeconds=15,
+  [switch]$ControlledWarmOnly
 )
 # No network/update checks, auto-start, cursor modification or input injection.
 # The only launched executables are the caller's verified target and whatever
@@ -29,6 +30,7 @@ $packDigest='ee308dd4f1e6eba407d1772a8059b5c6f21d306ec557a9655b1f90bc3854894f'
 $magic='CCRP0009';$rev='frame-cache-v9-'+$packDigest;$headerBytes=88
 if($LegacyV081){$magic='CCRP0008';$rev='frame-cache-v8';$headerBytes=24}
 if($LegacyV081 -and $OldCacheFrom){throw 'OldCacheFrom is only for the candidate migration test'}
+if($ControlledWarmOnly -and ($OldCacheFrom -or $MotionProbeSeconds)){throw 'Warm repeat cannot replace migration or real motion tests'}
 # Refuse to touch unrelated instances or compete for the app's singleton/tray.
 $leaf=[IO.Path]::GetFileNameWithoutExtension($Exe)
 $other=@(Get-Process | Where-Object{$_.ProcessName -like 'CatCursor*' -or $_.ProcessName -eq $leaf})
@@ -292,8 +294,8 @@ function Normal-Monitor{
     Copy-Item -LiteralPath $oldSource -Destination $oldCopy
     $oldHash=(Get-FileHash -LiteralPath $oldCopy -Algorithm SHA256).Hash.ToLowerInvariant()
     if($oldHash -ne (Get-FileHash -LiteralPath $oldSource -Algorithm SHA256).Hash.ToLowerInvariant()){throw 'v8 cache copy hash mismatch'}
-    $oldStamp=(Get-Item -LiteralPath $oldCopy).LastWriteTimeUtc.ToString('o')
-    [ordered]@{name=$oldFile.Name;sha256=$oldHash;copiedLastWriteTimeUtc=$oldStamp;source=$oldSource;scope='actual v0.8.1 pack copied into isolated candidate profile'}|ConvertTo-Json -Compress|Set-Content (Join-Path $dir 'old-v8-before.json')
+    $oldDate=(Get-Item -LiteralPath $oldCopy).LastWriteTimeUtc; $oldStamp=$oldDate.ToString('o')
+    [ordered]@{name=$oldFile.Name;sha256=$oldHash;copiedLastWriteTimeUtc=$oldStamp;copiedLastWriteTimeUtcTicks=$oldDate.Ticks.ToString([Globalization.CultureInfo]::InvariantCulture);source=$oldSource;scope='actual v0.8.1 pack copied into isolated candidate profile'}|ConvertTo-Json -Compress|Set-Content (Join-Path $dir 'old-v8-before.json')
   }
   $p=$null;$rows=[Collections.Generic.List[object]]::new()
   try{
@@ -392,7 +394,13 @@ function Warm-Restart{
   if($OldCacheFrom){
     $old=Get-Content (Join-Path $out 'baked-ready-normal/old-v8-before.json') -Raw|ConvertFrom-Json
     $legacy=Join-Path $dataRoot ('CatCursorPure/frame-cache-v8/'+$old.name)
-    if(!(Test-Path -LiteralPath $legacy) -or (Get-FileHash $legacy -Algorithm SHA256).Hash.ToLowerInvariant() -ne $old.sha256 -or (Get-Item $legacy).LastWriteTimeUtc.ToString('o') -ne $old.copiedLastWriteTimeUtc){throw 'v8 actual pack changed after warm restart'}
+    if(!(Test-Path -LiteralPath $legacy)){throw 'v8 actual pack missing after warm restart'}
+    if(!$old.copiedLastWriteTimeUtcTicks){throw 'Missing pre-restart v8 UTC tick evidence'}
+    $hash=(Get-FileHash -LiteralPath $legacy -Algorithm SHA256).Hash.ToLowerInvariant()
+    $stamp=(Get-Item -LiteralPath $legacy).LastWriteTimeUtc
+    $unchanged=($hash -eq $old.sha256 -and $stamp.Ticks -eq [long]$old.copiedLastWriteTimeUtcTicks)
+    [ordered]@{expectedSha256=$old.sha256;sha256=$hash;expectedTicks=[string]$old.copiedLastWriteTimeUtcTicks;actualTicks=$stamp.Ticks.ToString([Globalization.CultureInfo]::InvariantCulture);lastWriteTimeUtc=$stamp.ToString('o');unchanged=$unchanged}|ConvertTo-Json -Compress|Set-Content (Join-Path $dir 'old-v8-after-restart.json')
+    if(!$unchanged){throw 'v8 actual pack changed after warm restart'}
   }
 }
 
@@ -401,10 +409,12 @@ try{
   $cpu=@(Get-CimInstance -ClassName Win32_Processor|ForEach-Object {$_.Name})
   $gpu=@(Get-CimInstance -ClassName Win32_VideoController|ForEach-Object{[pscustomobject]@{name=$_.Name;width=$_.CurrentHorizontalResolution;height=$_.CurrentVerticalResolution;hz=$_.CurrentRefreshRate}})
   ConvertTo-Json -InputObject ([ordered]@{exe_sha256=$actual;os=$os.Caption;build=$os.BuildNumber;cpu=$cpu;logical_processors=[Environment]::ProcessorCount;gpu=$gpu;coat=$Coat;size=$Size;cache_revision=$rev;sample_seconds=$SampleSeconds;monitor_seconds=$MonitorSeconds;motion_probe_seconds=$MotionProbeSeconds}) -Depth 4 -Compress | Set-Content -LiteralPath (Join-Path $out 'machine.json') -Encoding utf8
+  if(!$ControlledWarmOnly){
   Benchmark 'active60' '--benchmark' (Join-Path $out 'active-appdata') 13 $false
   Benchmark 'idle' '--benchmark-idle' (Join-Path $out 'idle-appdata') 23 $false
   Benchmark 'sleep-wake' '--benchmark-sleep' (Join-Path $out 'sleep-appdata') 68 $false
   Benchmark 'baked-cold' '--benchmark-baked' (Join-Path $out 'cold-appdata') 13 $false
+  }
   # Production benchmark always defaults to black/78, irrespective of prefs.
   # Prepare this exact cache separately before warm benchmark.
   $warmHome=Join-Path $out 'benchmark-warm-appdata';$warmDir=Join-Path $out 'benchmark-warm-prepare'
@@ -413,9 +423,16 @@ try{
   $p=$null
   try{$p=Launch $warmDir ''; $pack=Wait-Pack $p $warmHome 0;ConvertTo-Json -InputObject $pack -Depth 3 -Compress | Set-Content -LiteralPath (Join-Path $warmDir 'baked-pack.json') -Encoding utf8}
   finally{Stop-Owned $p 'warm-prepare'}
+  $warmHash=(Get-FileHash -LiteralPath $pack.path -Algorithm SHA256).Hash.ToLowerInvariant()
+  $warmTicks=(Get-Item -LiteralPath $pack.path).LastWriteTimeUtc.Ticks
   Benchmark 'baked-warm' '--benchmark-baked' $warmHome 13 $true
-  Normal-Monitor
-  Warm-Restart
+  $warmAfter=Find-Pack $warmHome 0
+  if(!$warmAfter){throw 'Expected exact warm pack missing after benchmark'}
+  $warmAfterTicks=(Get-Item -LiteralPath $warmAfter.path).LastWriteTimeUtc.Ticks
+  $warmSame=($warmAfter.sha256 -eq $warmHash -and $warmAfterTicks -eq $warmTicks)
+  [ordered]@{expectedSha256=$warmHash;sha256=$warmAfter.sha256;expectedTicks=[string]$warmTicks;actualTicks=[string]$warmAfterTicks;unchanged=$warmSame}|ConvertTo-Json -Compress|Set-Content (Join-Path $warmDir 'warm-cache-unchanged.json')
+  if(!$warmSame){throw 'Controlled warm benchmark rewrote exact cache'}
+  if(!$ControlledWarmOnly){Normal-Monitor; Warm-Restart}
 }finally{
   $env:LOCALAPPDATA=$oldHome
   $all.ToArray()|Export-Csv -LiteralPath (Join-Path $out 'all-samples.csv') -NoTypeInformation -Encoding utf8

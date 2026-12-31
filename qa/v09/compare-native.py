@@ -85,10 +85,14 @@ def main():
     old_after=read(a.candidate/"baked-ready-normal/old-v8-after.json")
     if not old_after["unchanged"] or old_after["sha256"]!=old["sha256"] or old_after["coldV9Hash"]!=new["sha256"]:
         raise ValueError("old v8 cache preservation evidence failed")
+    old_restart=read(a.candidate/"baked-warm-normal-restart/old-v8-after-restart.json")
+    if (not old_restart["unchanged"] or old_restart["expectedSha256"]!=old["sha256"]
+            or old_restart["sha256"]!=old["sha256"] or old_restart["expectedTicks"]!=old_restart["actualTicks"]):
+        raise ValueError("old v8 cache post-restart evidence failed")
     report={
         "scope":"same-runner actual desktop executables, controlled active/idle/wake and normal-mode cold/warm cache; no physical Win11 claim; no official M2 eval FPS comparison",
         "legacyMachine":lm,"candidateMachine":cm,"legacyPack":old,"candidatePack":new,
-        "oldV8CachePreserved":True,"rows":[],
+        "oldV8CachePreserved":True,"oldV8AfterRestart":old_restart,"rows":[],
         "notes":[
             "Active/idle/baked-warm CPU is measured actual process TotalProcessorTime / elapsed, one-core percentage; not eval-pack duty ratio.",
             "Cold and normal-monitor runs use actual production normal process; cursor trajectory is uncontrolled and not a strict CPU regression gate.",
