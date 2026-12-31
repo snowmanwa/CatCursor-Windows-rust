@@ -13,4 +13,4 @@ $code=$LASTEXITCODE
 if($code){throw "ISCC failed: $code"}
 if(-not (($compilerLog -join [Environment]::NewLine) -match '(?m)^Compiler engine version: Inno Setup 6\.7\.4(?:\s|$)')){throw 'Unexpected Inno compiler engine version'}
 
-$setup=Join-Path $OutDir "CatCursor-Rust-v$($v.ProductVersion)-Windows-$Arch-Setup.exe";if(-not(Test-Path $setup)){throw 'Expected setup missing'};Get-Item $setup|Select Name,Length;Get-FileHash $setup -Algorithm SHA256
+$setup=Join-Path $OutDir "PawCursor-v$($v.ProductVersion)-Windows-$Arch-Setup.exe";if(-not(Test-Path $setup)){throw 'Expected setup missing'};Get-Item $setup|Select Name,Length;Get-FileHash $setup -Algorithm SHA256
