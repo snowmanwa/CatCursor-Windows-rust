@@ -216,7 +216,15 @@ pub fn run(){
  assert_eq!(class(ctrl(&d,OPACITY_ID)),"msctls_trackbar32");
  assert_eq!(class(ctrl(&d,LANGUAGE_ID)),"combobox");
  for i in (1..15).chain(std::iter::once(0)){live(&mut d,&mut s,CARD_FIRST+i,1,i as isize,startup);assert_eq!(s.coat,i as u8);assert!(!is_enabled(&d,APPLY_ID));assert_eq!(is_enabled(&d,TIGHT_FIRST),s.tight_available());}
- // Repeated selected card must not emit another live event or dirty preferences.
+ // Production dialog save failure is independent of the effective setting ACK:
+  // no stale preference draft or duplicate retry, and a successful retry clears it.
+  d.set_save_failed(true);assert!(is_enabled(&d,APPLY_ID));
+  tap(&d,APPLY_ID);assert_eq!(raw(),vec![(RETRY_SAVE,0)]);assert!(!is_enabled(&d,APPLY_ID));
+  d.ack_save(true);assert!(is_enabled(&d,APPLY_ID));
+  tap(&d,APPLY_ID);assert_eq!(raw(),vec![(RETRY_SAVE,0)]);
+  d.ack_save(false);assert!(!is_enabled(&d,APPLY_ID));
+  println!("PASS save-failure pending status and explicit same-value retry (owner ACK fixture)");
+  // Repeated selected card must not emit another live event or dirty preferences.
  tap(&d,CARD_FIRST);assert!(raw().is_empty());assert!(!is_enabled(&d,APPLY_ID));
  // Stage multiple prefs first. Native owner must not receive any Apply before user clicks.
  tap(&d,RATE_FIRST+2);tap(&d,SOUNDS_ID);tap(&d,BAKED_ID);tap(&d,QUIET_ID);tap(&d,UPDATES_ID);tap(&d,STARTUP_ID);set_language(&d,1);
