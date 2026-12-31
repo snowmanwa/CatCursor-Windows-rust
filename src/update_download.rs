@@ -1,9 +1,8 @@
 //! GitHub update asset discovery and fail-closed HTTPS download. This module
-//! does not launch, install, or replace anything. The GitHub-hosted repository
-//! and its HTTPS release API are the trust root; the API digest authenticates
-//! the bytes fetched from the separate release CDN, but is NOT Authenticode or
-//! an independent publisher signature. An unavailable/malformed digest fails
-//! closed and the caller can offer the official release page instead.
+//! does not launch, install, or replace anything. The GitHub-hosted repository and HTTPS release API are the trust root.
+//! On API HTTP 403/429 only, the same official stable release's manifest and
+//! checksum file form a verified fallback. Neither is Authenticode or an
+//! independent publisher signature. Malformed metadata fails closed.
 use std::{fs::File, io::{Read, Seek, SeekFrom}, path::Path};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -116,6 +115,55 @@ fn parse_release_metadata_for(bytes:&[u8],expected_tag:&str,installed:&str,arch:
     Ok(Asset { tag: expected_tag.to_owned(), size, sha256, notes })
 }
 
+
+const MAX_SUMS:usize=64*1024;
+const REPO_ID:&str="1516715242";
+fn manifest_path(tag:&str,name:&str)->String{format!("/{REPO}/releases/download/{tag}/{name}")}
+fn latest_matches(selected:&str,actual:&str)->bool{stable_version(selected,true).is_some()&&selected==actual}
+fn valid_commit(s:&str)->bool{s.len()==40&&s.bytes().all(|b|matches!(b,b'0'..=b'9'|b'a'..=b'f'))}
+fn raw_sha256(s:&str)->Option<[u8;32]>{digest(&format!("sha256:{s}"))}
+fn parse_manifest_for(bytes:&[u8],sums:&[u8],expected_tag:&str,installed:&str,arch:TargetArch)->Result<Asset,String>{
+    if bytes.len()>MAX_META||sums.len()>MAX_SUMS||!newer(expected_tag,installed){return Err("Invalid official release manifest version or length".into());}
+    let root:Value=serde_json::from_slice(bytes).map_err(|_|"Invalid official release manifest")?;
+    if root.get("version").and_then(Value::as_str)!=expected_tag.strip_prefix('v')
+       || !["source_commit","release_commit"].iter().all(|k|root.get(*k).and_then(Value::as_str).is_some_and(valid_commit)){
+       return Err("Official manifest version or source identity mismatch".into());
+    }
+    let ar=root.get("architectures").and_then(|x|x.get(arch.label())).ok_or("Missing architecture in official release manifest")?;
+    let machine=format!("0x{:04x}",arch.machine());
+    if ar.get("pe_machine").and_then(Value::as_str)!=Some(machine.as_str()){return Err("Official manifest architecture mismatch".into());}
+    let exe=ar.get("exe").ok_or("Missing standalone executable in official release manifest")?;
+    let name=asset_name_for(expected_tag,arch);
+    if exe.get("name").and_then(Value::as_str)!=Some(name.as_str()){return Err("Unexpected official manifest executable name".into());}
+    let size=exe.get("bytes").and_then(Value::as_u64).filter(|n|(MIN_EXE..=MAX_EXE).contains(n)).ok_or("Invalid official manifest executable size")?;
+    let sha256=exe.get("sha256").and_then(Value::as_str).and_then(raw_sha256).ok_or("Invalid official manifest executable SHA-256")?;
+    // A second fixed, same-release HTTPS asset must agree. These are publisher
+    // metadata on the official repository, not an independent digital signature.
+    let text=std::str::from_utf8(sums).map_err(|_|"Invalid official checksum file")?;
+    let mut names=std::collections::HashSet::new();let mut found=None;
+    for line in text.lines(){
+        let(hex,n)=line.split_once("  ").ok_or("Malformed official checksum line")?;
+        let d=raw_sha256(hex).ok_or("Malformed official checksum SHA-256")?;
+        if n.is_empty()||n.len()>200||n=="."||n==".."||!n.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'|b'_'))||!names.insert(n.to_ascii_lowercase()){
+            return Err("Ambiguous or unsafe official checksum filename".into());
+        }
+        if n.eq_ignore_ascii_case(&name){if n!=name{return Err("Unexpected checksum filename casing".into());}found=Some(d);}
+    }
+    if found!=Some(sha256){return Err("Official manifest and checksum file disagree".into());}
+    Ok(Asset{tag:expected_tag.to_owned(),size,sha256,notes:String::new()})
+}
+
+enum ApiReply{Body(Vec<u8>),Restricted(u32)}
+fn resolve_metadata<F>(reply:Result<ApiReply,String>,tag:&str,installed:&str,fallback:F)->Result<Asset,String>
+where F:FnOnce()->Result<Asset,String>{
+    if !newer(tag,installed){return Err("Invalid or non-newer release version".into());}
+    match reply?{
+        ApiReply::Body(bytes)=>parse_release_metadata(&bytes,tag,installed),
+        ApiReply::Restricted(code @ (403|429))=>fallback().map_err(|e|format!("Official GitHub API unavailable (HTTP {code}); official release fallback failed: {e}")),
+        ApiReply::Restricted(code)=>Err(format!("Unexpected metadata response (HTTP {code})")),
+    }
+}
+
 // Strict CDN redirect parser. No arbitrary authority, explicit ports,
 // credentials, fragments, slash escapes or path traversal. The signed query
 // is forwarded verbatim to the CDN only, never logged or shown in an error.
@@ -142,7 +190,7 @@ fn cdn_redirect(location: &str) -> Option<Endpoint> {
     }
     let repo=segments.next()?;
     let blob=segments.next()?;
-    if repo.is_empty() || repo.len()>32 || !repo.bytes().all(|b| b.is_ascii_digit())
+    if repo!=REPO_ID
         || blob.is_empty() || blob.len()>128 || !blob.bytes().all(|b| b.is_ascii_hexdigit() || b==b'-')
         || segments.next().is_some() { return None; }
     Some(Endpoint{host:host.to_owned(),path:full.to_owned()})
@@ -280,18 +328,18 @@ mod win {
         if unsafe{(r.api.query_headers)(r.handle,QUERY_STATUS_CODE|QUERY_FLAG_NUMBER,null(),(&mut value as*mut u32).cast(),&mut len,null_mut())}==0||len!=4{return Err("Invalid HTTPS response".into());}
         Ok(value)
     }
-    fn location(r:&Internet<'_>)->Result<Endpoint,String>{
+    fn location_raw(r:&Internet<'_>)->Result<String,String>{
         let mut buffer=[0u16;8193];let mut bytes=(buffer.len()*2)as u32;
         if unsafe{(r.api.query_headers)(r.handle,QUERY_LOCATION,null(),buffer.as_mut_ptr().cast(),&mut bytes,null_mut())}==0||bytes%2!=0||bytes as usize>buffer.len()*2{return Err("Invalid release redirect".into());}
         let units=&buffer[..bytes as usize/2];let units=units.strip_suffix(&[0u16]).unwrap_or(units);
         if units.contains(&0){return Err("Invalid release redirect".into());}
-        let url=String::from_utf16(units).map_err(|_|"Invalid release redirect")?;
-        cdn_redirect(&url).ok_or_else(||"Untrusted release download redirect".into())
+        String::from_utf16(units).map_err(|_|"Invalid release redirect".into())
     }
-    enum Response{Done,Redirect(Endpoint)}
+    #[derive(Clone,Copy)] enum Mode{Api,Cdn,Latest}
+    enum Response{Done,Redirect(Endpoint),Latest(String),Restricted(u32)}
     // All network endpoints originate from fixed repo paths or validated CDN
     // redirects. Never attach credentials/cookies or follow OS redirects.
-    fn request<F>(s:&Internet<'_>,ep:&Endpoint,headers:&str,redirect:bool,budget:&Budget<'_>,mut body:F)->Result<Response,String>
+    fn request<F>(s:&Internet<'_>,ep:&Endpoint,headers:&str,mode:Mode,budget:&Budget<'_>,mut body:F)->Result<Response,String>
         where F:FnMut(&[u8])->Result<(),String> {
         budget.check()?;let api=s.api;
         let server=wide(&ep.host);let connection=Internet::from(api,unsafe{(api.connect)(s.handle,server.as_ptr(),443,0)})?;
@@ -304,7 +352,15 @@ mod win {
         budget.check()?;
         if unsafe{(api.receive_response)(r.handle,null_mut())}==0{return Err("HTTPS response failed".into());}
         budget.check()?;let code=status(&r)?;
-        if redirect && matches!(code,301|302|303|307|308){return Ok(Response::Redirect(location(&r)?));}
+        if matches!(mode,Mode::Api)&&matches!(code,403|429){return Ok(Response::Restricted(code));}
+        if matches!(code,301|302|303|307|308){
+            match mode{
+                Mode::Cdn=>return cdn_redirect(&location_raw(&r)?).map(Response::Redirect).ok_or_else(||"Untrusted release download redirect".into()),
+                Mode::Latest=>return crate::updates::release_from_redirect(code,&location_raw(&r)?).map(|r|Response::Latest(r.tag().to_owned())).ok_or_else(||"Untrusted latest stable release redirect".into()),
+                Mode::Api=>return Err("Unexpected metadata redirect".into())
+            }
+        }
+        if matches!(mode,Mode::Latest){return Err(format!("Official latest stable release did not redirect (HTTP {code})"));}
         if code!=200{return Err(format!("Official GitHub request failed (HTTP {code})"));}
         let mut buffer=[0u8;65536];
         loop {
@@ -314,18 +370,55 @@ mod win {
         }
         Ok(Response::Done)
     }
+
+    fn release_bytes(s:&Internet<'_>,tag:&str,name:&str,max:usize,budget:&Budget<'_>)->Result<Vec<u8>,String>{
+        if !matches!(name,"build-manifest.json"|"SHA256SUMS.txt"){return Err("Unknown official metadata filename".into());}
+        let mut ep=Endpoint{host:GITHUB_HOST.to_owned(),path:manifest_path(tag,name)};let mut bytes=Vec::new();
+        for hops in 0..=3{
+            match request(s,&ep,"Accept: application/octet-stream\r\nAccept-Encoding: identity\r\n",Mode::Cdn,budget,|chunk|{
+                if bytes.len().checked_add(chunk.len()).map_or(true,|n|n>max){return Err("Official release metadata exceeds safety limit".into());}
+                bytes.extend_from_slice(chunk);Ok(())
+            })?{
+                Response::Redirect(next)=>{if hops==3||!bytes.is_empty(){return Err("Too many release metadata redirects".into());}ep=next;}
+                Response::Done=>return Ok(bytes),
+                _=>return Err("Unexpected official release metadata response".into())
+            }
+        }
+        Err("Official release metadata did not finish".into())
+    }
+    fn manifest_fallback(s:&Internet<'_>,tag:&str,installed:&str,budget:&Budget<'_>)->Result<Asset,String>{
+        // The exact latest redirect proves this is GitHub's published stable
+        // release, not an arbitrary tag, draft, prerelease, or changed target.
+        let latest=Endpoint{host:GITHUB_HOST.to_owned(),path:crate::updates::RELEASE_LATEST.to_owned()};
+        match request(s,&latest,"Accept: text/html\r\nAccept-Encoding: identity\r\n",Mode::Latest,budget,|_|Err("Expected latest stable release redirect".into()))?{
+            Response::Latest(v) if latest_matches(tag,&v)=>{},
+            _=>return Err("Official latest stable release no longer matches the selected version".into())
+        };
+        let manifest=release_bytes(s,tag,"build-manifest.json",MAX_META,budget)?;
+        let sums=release_bytes(s,tag,"SHA256SUMS.txt",MAX_SUMS,budget)?;
+        budget.check()?;parse_manifest_for(&manifest,&sums,tag,installed,TARGET_ARCH)
+    }
     pub(super) fn fetch_asset_for(tag:&str,installed:&str,active:&dyn Fn()->bool)->Result<Asset,String>{
         if !newer(tag,installed){return Err("Invalid or non-newer release version".into());}
         let budget=Budget{active,start:Instant::now(),limit:Duration::from_secs(40)};
         budget.check()?;let api=Api::load()?;let s=session(&api)?;
         let ep=Endpoint{host:API_HOST.to_owned(),path:api_path(tag)};
         let mut bytes=Vec::new();
-        let response=request(&s,&ep,"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nAccept-Encoding: identity\r\n",false,&budget,|chunk|{
+        let reply=request(&s,&ep,"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nAccept-Encoding: identity\r\n",Mode::Api,&budget,|chunk|{
             if bytes.len().checked_add(chunk.len()).map_or(true,|n|n>MAX_META){return Err("Release metadata exceeds safety limit".into());}
             bytes.extend_from_slice(chunk);Ok(())
-        })?;
-        if !matches!(response,Response::Done){return Err("Unexpected metadata redirect".into());}
-        budget.check()?;parse_release_metadata(&bytes,tag,installed)
+        }).and_then(|r|match r{
+            Response::Done=>Ok(ApiReply::Body(bytes)),
+            Response::Restricted(code)=>Ok(ApiReply::Restricted(code)),
+            _=>Err("Unexpected metadata redirect".into())
+        });
+        budget.check()?;resolve_metadata(reply,tag,installed,||manifest_fallback(&s,tag,installed,&budget))
+    }
+    #[cfg(test)]
+    pub(super) fn qa_force_api_restriction(tag:&str,installed:&str,code:u32)->Result<Asset,String>{
+        let budget=Budget{active:&||true,start:Instant::now(),limit:Duration::from_secs(40)};
+        let api=Api::load()?;let s=session(&api)?;
+        resolve_metadata(Ok(ApiReply::Restricted(code)),tag,installed,||manifest_fallback(&s,tag,installed,&budget))
     }
     pub(super) fn download_to_for(asset:&Asset,installed:&str,path:&Path,active:&dyn Fn()->bool,progress:&dyn Fn(u64,u64))->Result<(),String>{
         if !newer(&asset.tag,installed)||!(MIN_EXE..=MAX_EXE).contains(&asset.size){return Err("Invalid update asset".into());}
@@ -338,7 +431,7 @@ mod win {
             let api=Api::load()?;let s=session(&api)?;let mut ep=Endpoint{host:GITHUB_HOST.to_owned(),path:asset_path(&asset.tag)};
             let mut count=0u64;let mut hash=Sha256::new();progress(0,asset.size);
             for hops in 0..=3 {
-                match request(&s,&ep,"Accept: application/octet-stream\r\nAccept-Encoding: identity\r\n",true,&budget,|chunk|{
+                match request(&s,&ep,"Accept: application/octet-stream\r\nAccept-Encoding: identity\r\n",Mode::Cdn,&budget,|chunk|{
                     let next=count.checked_add(chunk.len()as u64).ok_or("Download size overflow")?;
                     if next>asset.size{return Err("Release download exceeds expected size".into());}
                     file.write_all(chunk).map_err(|_|"Cannot write update staging file")?;hash.update(chunk);count=next;progress(count,asset.size);Ok(())
@@ -351,6 +444,7 @@ mod win {
                         file.sync_all().map_err(|_|"Cannot commit update staging file")?;
                         budget.check()?;return Ok(());
                     }
+                    _=>return Err("Unexpected release download response".into())
                 }
             }
             Err("Release download did not finish".into())
@@ -376,7 +470,75 @@ mod tests {
     #[test] fn nonstable_and_ambiguous_assets_are_rejected(){for field in ["draft","prerelease"]{let mut v=valid();v[field]=json!(true);assert!(parse(&v).is_err());v[field]=Value::Null;assert!(parse(&v).is_err());}let mut v=valid();let a=v["assets"][0].clone();v["assets"].as_array_mut().unwrap().push(a);assert!(parse(&v).is_err());let mut v=valid();v["assets"][0]["state"]=json!("open");assert!(parse(&v).is_err());}
     #[test] fn malformed_digest_and_length_fail_closed(){for bad in ["", "sha256:1234", "sha1:0123456789", "sha256:zzzz"]{let mut v=valid();v["assets"][0]["digest"]=json!(bad);assert!(parse(&v).is_err());}let mut v=valid();v["assets"][0]["digest"]=Value::Null;assert!(parse(&v).is_err());for bad in [0,1,511,MAX_EXE+1]{let mut v=valid();v["assets"][0]["size"]=json!(bad);assert!(parse(&v).is_err());}let mut v=valid();v["assets"][0]["size"]=json!(-1);assert!(parse(&v).is_err());assert!(parse_release_metadata(&vec![b' ';MAX_META+1],"v0.9.3","0.9.2").is_err());}
     #[test] fn only_exact_official_asset_url(){for bad in ["http://github.com/foo", "https://github.com.example/x", "https://github.com/libook/CatCursor/releases/download/v0.9.3/CatCursor-Rust-v0.9.3-Windows-x64.exe"]{let mut v=valid();v["assets"][0]["browser_download_url"]=json!(bad);assert!(parse(&v).is_err());}}
-    #[test] fn cdn_only_https_signed_redirects(){let suffix="/github-production-release-asset-2e65be/123456/ab12-3456?sv=2026&sig=A%2FB";let actual="https://release-assets.githubusercontent.com/github-production-release-asset/1516715242/a407a3c2-0850-4e1b-9e0d-8a2e36cd4625?sig=redacted";assert!(cdn_redirect(actual).is_some());for host in ["release-assets.githubusercontent.com","objects.githubusercontent.com"]{assert_eq!(cdn_redirect(&format!("https://{host}{suffix}")).unwrap(),Endpoint{host:host.into(),path:suffix.into()});}for url in ["https://evil.test/github-production-release-asset-2e65be/1/abcd?x=1","https://objects.githubusercontent.com.evil.test/github-production-release-asset-2e65be/1/abcd","https://user@objects.githubusercontent.com/github-production-release-asset-2e65be/1/abcd","http://objects.githubusercontent.com/github-production-release-asset-2e65be/1/abcd","https://objects.githubusercontent.com:443/github-production-release-asset-2e65be/1/abcd","https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/../abcd","https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/%2f","https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/abcd#x","https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/abcd\r\nX: bad"]{assert!(cdn_redirect(url).is_none(),"{url}");}}
+    #[test] fn cdn_only_https_signed_redirects(){let suffix="/github-production-release-asset-2e65be/1516715242/ab12-3456?sv=2026&sig=A%2FB";let actual="https://release-assets.githubusercontent.com/github-production-release-asset/1516715242/a407a3c2-0850-4e1b-9e0d-8a2e36cd4625?sig=redacted";assert!(cdn_redirect(actual).is_some());for host in ["release-assets.githubusercontent.com","objects.githubusercontent.com"]{assert_eq!(cdn_redirect(&format!("https://{host}{suffix}")).unwrap(),Endpoint{host:host.into(),path:suffix.into()});}for url in ["https://evil.test/github-production-release-asset-2e65be/1516715242/abcd?x=1","https://objects.githubusercontent.com.evil.test/github-production-release-asset-2e65be/1516715242/abcd","https://user@objects.githubusercontent.com/github-production-release-asset-2e65be/1516715242/abcd","http://objects.githubusercontent.com/github-production-release-asset-2e65be/1516715242/abcd","https://objects.githubusercontent.com:443/github-production-release-asset-2e65be/1516715242/abcd","https://objects.githubusercontent.com/github-production-release-asset-2e65be/1516715242/../abcd","https://objects.githubusercontent.com/github-production-release-asset-2e65be/1516715242/%2f","https://objects.githubusercontent.com/github-production-release-asset-2e65be/1516715242/abcd#x","https://objects.githubusercontent.com/github-production-release-asset-2e65be/1516715242/abcd\r\nX: bad"]{assert!(cdn_redirect(url).is_none(),"{url}");}}
+
+    fn manifest_fixture()->(Value,String){
+        let tag="v0.9.4";let make=|arch:TargetArch,byte:&str,size:u64|json!({"pe_machine":format!("0x{:04x}",arch.machine()),"exe":{"name":asset_name_for(tag,arch),"sha256":byte.repeat(32),"bytes":size}});
+        (json!({"version":"0.9.4","source_commit":"a".repeat(40),"release_commit":"b".repeat(40),"architectures":{"x64":make(TargetArch::X64,"86",5293568),"arm64":make(TargetArch::Arm64,"aa",4900352)}}),
+         format!("{}  {}\n{}  {}\n{}  CatCursor-Rust-v0.9.4-Windows-x64-Setup.exe\n","86".repeat(32),asset_name_for(tag,TargetArch::X64),"aa".repeat(32),asset_name_for(tag,TargetArch::Arm64),"55".repeat(32)))
+    }
+    fn parse_manifest(j:&Value,s:&str,arch:TargetArch)->Result<Asset,String>{parse_manifest_for(&serde_json::to_vec(j).unwrap(),s.as_bytes(),"v0.9.4","0.9.3",arch)}
+    #[test] fn fallback_manifest_exact_per_architecture(){
+        let(j,s)=manifest_fixture();
+        let a=parse_manifest(&j,&s,TargetArch::X64).unwrap();assert_eq!((a.tag,a.size,a.sha256),("v0.9.4".to_owned(),5293568,[0x86;32]));
+        let a=parse_manifest(&j,&s,TargetArch::Arm64).unwrap();assert_eq!((a.size,a.sha256),(4900352,[0xaa;32]));
+        assert_eq!(manifest_path("v0.9.4","build-manifest.json"),"/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.4/build-manifest.json");
+    }
+    #[test] fn fallback_manifest_rejects_tampered_fields_and_downgrade(){
+        let(j,s)=manifest_fixture();
+        for (k,v) in [("version",json!("0.9.3")),("version",json!("v0.9.4")),("source_commit",json!("invalid")),("release_commit",json!(null))]{let mut bad=j.clone();bad[k]=v;assert!(parse_manifest(&bad,&s,TargetArch::X64).is_err());}
+        let mut bad=j.clone();bad["architectures"]["x64"]["pe_machine"]=json!("0xaa64");assert!(parse_manifest(&bad,&s,TargetArch::X64).is_err());
+        for (k,v) in [("name",json!("CatCursor-Rust-v0.9.4-Windows-x64-Setup.exe")),("name",json!("CatCursor-Rust-v0.9.4-Windows-arm64.exe")),("bytes",json!(511)),("bytes",json!(MAX_EXE+1)),("sha256",json!("00".repeat(32))),("sha256",json!("abc"))]{let mut bad=j.clone();bad["architectures"]["x64"]["exe"][k]=v;assert!(parse_manifest(&bad,&s,TargetArch::X64).is_err(),"{k}");}
+        for tag in ["v0.9.3","v0.9.2","v0.9.4-beta","v0.9.4/../v1.0.0"]{assert!(parse_manifest_for(&serde_json::to_vec(&j).unwrap(),s.as_bytes(),tag,"0.9.3",TargetArch::X64).is_err());}
+        assert!(parse_manifest_for(&serde_json::to_vec(&j).unwrap(),s.as_bytes(),"v0.9.4","0.9.4",TargetArch::X64).is_err());
+        assert!(parse_manifest_for(&vec![0;MAX_META+1],s.as_bytes(),"v0.9.4","0.9.3",TargetArch::X64).is_err());
+        assert!(parse_manifest_for(&serde_json::to_vec(&j).unwrap(),&vec![0;MAX_SUMS+1],"v0.9.4","0.9.3",TargetArch::X64).is_err());
+    }
+    #[test] fn fallback_checksum_rejects_missing_duplicate_alternate_case_and_path(){
+        let(j,s)=manifest_fixture();let target=asset_name_for("v0.9.4",TargetArch::X64);let first=s.lines().next().unwrap();
+        for bad in [format!("{s}{first}\n"),format!("{s}{}\n",first.to_ascii_lowercase()),s.replace(&target,&target.to_ascii_lowercase()),s.replace(&target,"../some.exe"),s.replace("  "," "),s.replace("  ","   "),s.replace(&"86".repeat(32),&"87".repeat(32)),s.lines().skip(1).collect::<Vec<_>>().join("\n")]{
+            assert!(parse_manifest(&j,&bad,TargetArch::X64).is_err(),"bad checksum accepted");
+        }
+    }
+    #[test]fn fallback_is_only_api_403_or_429_and_not_bad_200(){
+        let good=||{let(j,s)=manifest_fixture();parse_manifest(&j,&s,TARGET_ARCH)};
+        for code in [403,429]{assert!(resolve_metadata(Ok(ApiReply::Restricted(code)),"v0.9.4","0.9.3",good).is_ok());}
+        let never=||panic!("unexpected fallback");
+        for code in [404,500,200]{assert!(resolve_metadata(Ok(ApiReply::Restricted(code)),"v0.9.4","0.9.3",never).is_err());}
+        assert!(resolve_metadata(Ok(ApiReply::Body(b"{}".to_vec())),"v0.9.4","0.9.3",never).is_err());
+        assert!(resolve_metadata(Err("Update cancelled".into()),"v0.9.4","0.9.3",never).is_err());
+        assert!(resolve_metadata(Ok(ApiReply::Restricted(403)),"v0.9.2","0.9.3",never).is_err());
+        let a=parse(&valid()).unwrap();assert_eq!(resolve_metadata(Ok(ApiReply::Body(serde_json::to_vec(&valid()).unwrap())),"v0.9.3","0.9.2",never).unwrap(),a);
+    }
+    #[test]fn fallback_latest_and_cdn_reject_wrong_repo_or_tag(){
+        for wrong in ["https://github.com/other/project/releases/tag/v0.9.4","https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.9.4-beta","https://evil.invalid/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.9.4"]{assert!(crate::updates::release_from_redirect(302,wrong).is_none());}
+        let a=crate::updates::release_from_redirect(302,"https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.9.3").unwrap();assert!(!latest_matches("v0.9.4",a.tag()));assert!(latest_matches("v0.9.4","v0.9.4"));assert!(!latest_matches("v0.9.4-beta","v0.9.4-beta"));
+        assert!(cdn_redirect("https://release-assets.githubusercontent.com/github-production-release-asset/123456/ab12-3456?sig=test").is_none());
+        assert!(cdn_redirect("https://release-assets.githubusercontent.com/github-production-release-asset/1516715242/ab12-3456?sig=test").is_some());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn fallback_cancelled_prepare_never_opens_network(){
+        assert_eq!(win::fetch_asset_for("v0.9.4","0.9.3",&||false).unwrap_err(),"Update cancelled");
+    }
+    #[cfg(windows)]
+    #[test]
+    #[ignore="explicit official v0.9.4 network test from isolated CI, no installation"]
+    fn native_official_v094_manifest_fallback(){
+        let want=if TARGET_ARCH==TargetArch::X64{("e0920e9dba58bc918936d0d04a7907358c9a8512f4271def333e8b3df6dcb2c6",5293568)}else{("a1d5b41206fb17aac59948d25de98aaf6bf91aa5bbef17db1107270dda468d89",4900352)};
+        // Inject only HTTP classification in test-only adapter; the native
+        // latest redirect, manifest/checksum parsing, download and PE/SHA are real.
+        let a=win::qa_force_api_restriction("v0.9.4","0.9.3",403).expect("official 403 fallback failed");
+        let b=win::qa_force_api_restriction("v0.9.4","0.9.3",429).expect("official 429 fallback failed");
+        assert_eq!(a,b);assert_eq!(a.sha256,raw_sha256(want.0).unwrap());assert_eq!(a.size,want.1);
+        let scratch=std::env::temp_dir().join(format!("cc-fallback-test-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&scratch).unwrap();let path=scratch.join("official-v094.exe");
+        let result=win::download_to_for(&a,"0.9.3",&path,&||true,&|_,_|{}).and_then(|_|verify_downloaded_file(&a,&path));
+        let _=std::fs::remove_file(&path);let _=std::fs::remove_dir(&scratch);
+        result.expect("official fallback download verification failed");
+        println!("NATIVE_FALLBACK_EXACT: {} {} bytes sha256:{}; 403/429 fallback verified, no install",TARGET_ARCH.label(),want.1,want.0);
+    }
+
     fn pe_for(machine:u16)->Vec<u8>{let mut b=vec![0u8;1024];b[0..2].copy_from_slice(b"MZ");b[0x3c..0x40].copy_from_slice(&128u32.to_le_bytes());let p=128;b[p..p+4].copy_from_slice(b"PE\0\0");b[p+4..p+6].copy_from_slice(&machine.to_le_bytes());b[p+6..p+8].copy_from_slice(&1u16.to_le_bytes());b[p+20..p+22].copy_from_slice(&240u16.to_le_bytes());b[p+22..p+24].copy_from_slice(&2u16.to_le_bytes());b[p+24..p+26].copy_from_slice(&0x20bu16.to_le_bytes());b}
     fn pe()->Vec<u8>{pe_for(PE_MACHINE)}
     #[test] fn separate_architecture_assets_fail_closed(){
