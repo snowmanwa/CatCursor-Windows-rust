@@ -7,10 +7,15 @@ use std::{collections::HashMap,fs::{self,File,OpenOptions},io::{Read,Write,Seek,
 // pixels. A different pack digest has a different namespace AND header;
 // changing renderer semantics independently of the pack requires a new REV.
 use crate::m2::embedded::EMBEDDED_PACK_SHA256;
-const MAGIC: &[u8;8]=b"CCRP0009";
+// Keep x64 cache identity byte-for-byte compatible. ARM64 uses a distinct
+// raster-cache namespace and magic; never mix native and emulated D2D pixels.
+#[cfg(not(target_arch="aarch64"))]
+const MAGIC:&[u8;8]=b"CCRP0009";
+#[cfg(target_arch="aarch64")]
+const MAGIC:&[u8;8]=b"CCRA0009";
 const REV:&str="frame-cache-v9";
 const HEADER_BYTES:u64=24+64;
-pub fn cache_namespace()->String{format!("{REV}-{EMBEDDED_PACK_SHA256}")}
+pub fn cache_namespace()->String{if cfg!(target_arch="aarch64"){format!("{REV}-{EMBEDDED_PACK_SHA256}-arm64")}else{format!("{REV}-{EMBEDDED_PACK_SHA256}")}}
 const MAX_IMAGE:u32=1024;
 const MAX_ENCODED:usize=5*1024*1024;
 const MAX_FILE:u64=128*1024*1024;
@@ -395,7 +400,7 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
   assert_eq!(c.diagnostic_resources(),(false,true,true));drop(c);
   assert_eq!(fs::read_dir(&root).unwrap().count(),1);fs::remove_dir_all(root).unwrap();
  }
- #[test]fn exact_dpi_scale_key(){for dpi in [1.,1.25,1.5,1.75,2.]{for sz in [55.,78.,116.]{let k=Target::new(0,dpi*sz/200.).unwrap();assert_eq!(k.value().to_bits(),(dpi*sz/200.).to_bits());}}assert_ne!(Target::new(0,0.34375),Target::new(0,0.3438));assert_eq!(MAGIC,b"CCRP0009");assert_eq!(REV,"frame-cache-v9");assert_eq!(EMBEDDED_PACK_SHA256.len(),64);assert!(EMBEDDED_PACK_SHA256.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase()));assert!(Target::new(14,0.275).is_some());assert!(Target::new(15,0.275).is_none());}
+ #[test]fn exact_dpi_scale_key(){for dpi in [1.,1.25,1.5,1.75,2.]{for sz in [55.,78.,116.]{let k=Target::new(0,dpi*sz/200.).unwrap();assert_eq!(k.value().to_bits(),(dpi*sz/200.).to_bits());}}assert_ne!(Target::new(0,0.34375),Target::new(0,0.3438));assert_eq!(MAGIC,if cfg!(target_arch="aarch64"){b"CCRA0009"}else{b"CCRP0009"});assert_eq!(cache_namespace().ends_with("-arm64"),cfg!(target_arch="aarch64"));assert_eq!(REV,"frame-cache-v9");assert_eq!(EMBEDDED_PACK_SHA256.len(),64);assert!(EMBEDDED_PACK_SHA256.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase()));assert!(Target::new(14,0.275).is_some());assert!(Target::new(15,0.275).is_none());}
  #[test]fn ids_match_upstream(){
   // Pinned C++ frameIds order: legacy 1634, coat-specific new clips, shared
   // new clips, then coat-independent yarn/flip interleaved (64).

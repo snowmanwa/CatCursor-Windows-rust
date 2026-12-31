@@ -47,9 +47,27 @@ fn newer(tag: &str, installed: &str) -> bool {
         _ => false,
     }
 }
-fn asset_name(tag: &str) -> String { format!("CatCursor-Rust-{tag}-Windows-x64.exe") }
-fn asset_path(tag: &str) -> String { format!("/{REPO}/releases/download/{tag}/{}",asset_name(tag)) }
-fn asset_url(tag: &str) -> String { format!("https://{GITHUB_HOST}{}",asset_path(tag)) }
+// The running executable's architecture is authoritative, not the OS CPU.
+// An x64 app running under emulation must never be silently replaced by ARM64.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum TargetArch { X64, Arm64 }
+impl TargetArch {
+    fn label(self)->&'static str {match self{Self::X64=>"x64",Self::Arm64=>"arm64"}}
+    const fn machine(self)->u16 {match self{Self::X64=>0x8664,Self::Arm64=>0xaa64}}
+}
+#[cfg(target_arch="x86_64")]
+const TARGET_ARCH:TargetArch=TargetArch::X64;
+#[cfg(target_arch="aarch64")]
+const TARGET_ARCH:TargetArch=TargetArch::Arm64;
+#[cfg(not(any(target_arch="x86_64",target_arch="aarch64")))]
+compile_error!("CatCursor supports only x64 and ARM64 targets");
+pub(crate) const PE_MACHINE:u16=TARGET_ARCH.machine();
+fn asset_name_for(tag:&str,arch:TargetArch)->String {format!("CatCursor-Rust-{tag}-Windows-{}.exe",arch.label())}
+fn asset_name(tag:&str)->String {asset_name_for(tag,TARGET_ARCH)}
+fn asset_path_for(tag:&str,arch:TargetArch)->String {format!("/{REPO}/releases/download/{tag}/{}",asset_name_for(tag,arch))}
+fn asset_path(tag:&str)->String {asset_path_for(tag,TARGET_ARCH)}
+fn asset_url_for(tag:&str,arch:TargetArch)->String {format!("https://{GITHUB_HOST}{}",asset_path_for(tag,arch))}
+fn asset_url(tag:&str)->String {asset_url_for(tag,TARGET_ARCH)}
 fn api_path(tag: &str) -> String { format!("/repos/{REPO}/releases/tags/{tag}") }
 fn digest(s: &str) -> Option<[u8;32]> {
     let hex = s.strip_prefix("sha256:")?;
@@ -69,7 +87,8 @@ fn plain_notes(s: &str) -> String {
     }
     notes
 }
-pub fn parse_release_metadata(bytes: &[u8], expected_tag: &str, installed: &str) -> Result<Asset,String> {
+pub fn parse_release_metadata(bytes: &[u8], expected_tag: &str, installed: &str) -> Result<Asset,String> {parse_release_metadata_for(bytes,expected_tag,installed,TARGET_ARCH)}
+fn parse_release_metadata_for(bytes:&[u8],expected_tag:&str,installed:&str,arch:TargetArch)->Result<Asset,String>{
     if bytes.len() > MAX_META || !newer(expected_tag,installed) {
         return Err("Invalid or non-newer release version".into());
     }
@@ -80,10 +99,10 @@ pub fn parse_release_metadata(bytes: &[u8], expected_tag: &str, installed: &str)
         return Err("Release is not the expected stable version".into());
     }
     let assets=root.get("assets").and_then(Value::as_array).ok_or("Missing release assets")?;
-    let name=asset_name(expected_tag);
-    let url=asset_url(expected_tag);
+    let name=asset_name_for(expected_tag,arch);
+    let url=asset_url_for(expected_tag,arch);
     let mut matches=assets.iter().filter(|a| a.get("name").and_then(Value::as_str)==Some(name.as_str()));
-    let a=matches.next().ok_or("Official standalone x64 EXE is unavailable")?;
+    let a=matches.next().ok_or_else(||format!("Official standalone {} EXE is unavailable",arch.label()))?;
     if matches.next().is_some() { return Err("Ambiguous release asset".into()); }
     if a.get("state").and_then(Value::as_str)!=Some("uploaded")
         || a.get("browser_download_url").and_then(Value::as_str)!=Some(url.as_str()) {
@@ -130,9 +149,9 @@ fn cdn_redirect(location: &str) -> Option<Endpoint> {
 }
 
 // Inspect the downloaded PE without loading it. Check a complete DOS header,
-// bounded e_lfanew, PE signature, executable AMD64 COFF and PE32+ optional
+// bounded e_lfanew, PE signature, executable matching COFF architecture and PE32+ optional
 // header; an arbitrary DLL/data file with an MZ prefix must never pass.
-fn verify_pe_x64<R:Read+Seek>(r:&mut R,len:u64)->bool {
+fn verify_pe_for<R:Read+Seek>(r:&mut R,len:u64,machine:u16)->bool {
     fn word(b:&[u8],i:usize)->u16 { u16::from_le_bytes([b[i],b[i+1]]) }
     fn dword(b:&[u8],i:usize)->u32 { u32::from_le_bytes([b[i],b[i+1],b[i+2],b[i+3]]) }
     let mut dos=[0;64];
@@ -141,7 +160,7 @@ fn verify_pe_x64<R:Read+Seek>(r:&mut R,len:u64)->bool {
     if pos<64 || pos.checked_add(24).map_or(true,|end|end>len) {return false;}
     let mut coff=[0;24];
     if r.seek(SeekFrom::Start(pos)).is_err() || r.read_exact(&mut coff).is_err()
-        || &coff[..4]!=b"PE\0\0" || word(&coff,4)!=0x8664 { return false; }
+        || &coff[..4]!=b"PE\0\0" || word(&coff,4)!=machine { return false; }
     let sections=u64::from(word(&coff,6));
     let opt=u64::from(word(&coff,20));
     let chars=word(&coff,22);
@@ -177,7 +196,7 @@ pub fn verify_downloaded_file(asset:&Asset,path:&Path)->Result<(),String> {
     }
     let actual:[u8;32]=hash.finalize().into();
     if count!=asset.size || actual!=asset.sha256 {return Err("Staged update SHA-256 mismatch".into());}
-    if !verify_pe_x64(&mut f,count) {return Err("Staged update is not a Windows x64 executable".into());}
+    if !verify_pe_for(&mut f,count,PE_MACHINE) {return Err("Staged update architecture does not match the running Windows executable".into());}
     Ok(())
 }
 
@@ -328,7 +347,7 @@ mod win {
                     Response::Done=>{
                         budget.check()?;let actual:[u8;32]=hash.finalize().into();
                         if count!=asset.size||actual!=asset.sha256{return Err("Release download size or SHA-256 mismatch".into());}
-                        if !verify_pe_x64(&mut file,count){return Err("Official asset is not a Windows x64 executable".into());}
+                        if !verify_pe_for(&mut file,count,PE_MACHINE){return Err("Official asset architecture does not match the running Windows executable".into());}
                         file.sync_all().map_err(|_|"Cannot commit update staging file")?;
                         budget.check()?;return Ok(());
                     }
@@ -358,8 +377,18 @@ mod tests {
     #[test] fn malformed_digest_and_length_fail_closed(){for bad in ["", "sha256:1234", "sha1:0123456789", "sha256:zzzz"]{let mut v=valid();v["assets"][0]["digest"]=json!(bad);assert!(parse(&v).is_err());}let mut v=valid();v["assets"][0]["digest"]=Value::Null;assert!(parse(&v).is_err());for bad in [0,1,511,MAX_EXE+1]{let mut v=valid();v["assets"][0]["size"]=json!(bad);assert!(parse(&v).is_err());}let mut v=valid();v["assets"][0]["size"]=json!(-1);assert!(parse(&v).is_err());assert!(parse_release_metadata(&vec![b' ';MAX_META+1],"v0.9.3","0.9.2").is_err());}
     #[test] fn only_exact_official_asset_url(){for bad in ["http://github.com/foo", "https://github.com.example/x", "https://github.com/libook/CatCursor/releases/download/v0.9.3/CatCursor-Rust-v0.9.3-Windows-x64.exe"]{let mut v=valid();v["assets"][0]["browser_download_url"]=json!(bad);assert!(parse(&v).is_err());}}
     #[test] fn cdn_only_https_signed_redirects(){let suffix="/github-production-release-asset-2e65be/123456/ab12-3456?sv=2026&sig=A%2FB";let actual="https://release-assets.githubusercontent.com/github-production-release-asset/1516715242/a407a3c2-0850-4e1b-9e0d-8a2e36cd4625?sig=redacted";assert!(cdn_redirect(actual).is_some());for host in ["release-assets.githubusercontent.com","objects.githubusercontent.com"]{assert_eq!(cdn_redirect(&format!("https://{host}{suffix}")).unwrap(),Endpoint{host:host.into(),path:suffix.into()});}for url in ["https://evil.test/github-production-release-asset-2e65be/1/abcd?x=1","https://objects.githubusercontent.com.evil.test/github-production-release-asset-2e65be/1/abcd","https://user@objects.githubusercontent.com/github-production-release-asset-2e65be/1/abcd","http://objects.githubusercontent.com/github-production-release-asset-2e65be/1/abcd","https://objects.githubusercontent.com:443/github-production-release-asset-2e65be/1/abcd","https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/../abcd","https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/%2f","https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/abcd#x","https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/abcd\r\nX: bad"]{assert!(cdn_redirect(url).is_none(),"{url}");}}
-    fn pe()->Vec<u8>{let mut b=vec![0u8;1024];b[0..2].copy_from_slice(b"MZ");b[0x3c..0x40].copy_from_slice(&128u32.to_le_bytes());let p=128;b[p..p+4].copy_from_slice(b"PE\0\0");b[p+4..p+6].copy_from_slice(&0x8664u16.to_le_bytes());b[p+6..p+8].copy_from_slice(&1u16.to_le_bytes());b[p+20..p+22].copy_from_slice(&240u16.to_le_bytes());b[p+22..p+24].copy_from_slice(&2u16.to_le_bytes());b[p+24..p+26].copy_from_slice(&0x20bu16.to_le_bytes());b}
-    #[test] fn pe_validation_checks_architecture_dll_and_bounds(){let b=pe();assert!(verify_pe_x64(&mut Cursor::new(&b),b.len()as u64));for (at,value) in [(128,0),(132,0),(151,0x20),(152,0),(0x3c,0xff)]{let mut v=b.clone();v[at]=value;assert!(!verify_pe_x64(&mut Cursor::new(&v),v.len()as u64));}assert!(!verify_pe_x64(&mut Cursor::new(&b[..130]),130));}
+    fn pe_for(machine:u16)->Vec<u8>{let mut b=vec![0u8;1024];b[0..2].copy_from_slice(b"MZ");b[0x3c..0x40].copy_from_slice(&128u32.to_le_bytes());let p=128;b[p..p+4].copy_from_slice(b"PE\0\0");b[p+4..p+6].copy_from_slice(&machine.to_le_bytes());b[p+6..p+8].copy_from_slice(&1u16.to_le_bytes());b[p+20..p+22].copy_from_slice(&240u16.to_le_bytes());b[p+22..p+24].copy_from_slice(&2u16.to_le_bytes());b[p+24..p+26].copy_from_slice(&0x20bu16.to_le_bytes());b}
+    fn pe()->Vec<u8>{pe_for(PE_MACHINE)}
+    #[test] fn separate_architecture_assets_fail_closed(){
+      let tag="v0.9.3";let make=|arch:TargetArch,byte:&str|json!({"name":asset_name_for(tag,arch),"state":"uploaded","size":5056000,"digest":format!("sha256:{}",byte.repeat(32)),"browser_download_url":asset_url_for(tag,arch)});
+      let mut v=valid();v["assets"]=json!([make(TargetArch::Arm64,"aa"),make(TargetArch::X64,"86"),{"name":"CatCursor-Rust-v0.9.3-Windows-arm64-Setup.exe"}]);
+      let parse_for=|v:&Value,arch|parse_release_metadata_for(&serde_json::to_vec(v).unwrap(),tag,"0.9.2",arch);
+      assert_eq!(parse_for(&v,TargetArch::Arm64).unwrap().sha256,[0xaa;32]);assert_eq!(parse_for(&v,TargetArch::X64).unwrap().sha256,[0x86;32]);
+      v["assets"]=json!([make(TargetArch::X64,"86")]);assert!(parse_for(&v,TargetArch::Arm64).is_err());
+      v["assets"]=json!([make(TargetArch::Arm64,"aa")]);assert!(parse_for(&v,TargetArch::X64).is_err());
+      for arch in [TargetArch::X64,TargetArch::Arm64]{let b=pe_for(arch.machine());assert!(verify_pe_for(&mut Cursor::new(&b),b.len()as u64,arch.machine()));let wrong=if arch==TargetArch::X64{TargetArch::Arm64}else{TargetArch::X64};assert!(!verify_pe_for(&mut Cursor::new(&b),b.len()as u64,wrong.machine()));}
+    }
+    #[test] fn pe_validation_checks_architecture_dll_and_bounds(){let b=pe();assert!(verify_pe_for(&mut Cursor::new(&b),b.len()as u64,PE_MACHINE));for (at,value) in [(128,0),(132,0),(151,0x20),(152,0),(0x3c,0xff)]{let mut v=b.clone();v[at]=value;assert!(!verify_pe_for(&mut Cursor::new(&v),v.len()as u64,PE_MACHINE));}assert!(!verify_pe_for(&mut Cursor::new(&b[..130]),130,PE_MACHINE));}
     #[test] fn complete_sha_size_and_pe_are_checked_together(){static SEQ:AtomicU64=AtomicU64::new(0);let path=std::env::temp_dir().join(format!("cc-download-test-{}-{}",std::process::id(),SEQ.fetch_add(1,Ordering::Relaxed)));let bytes=pe();let mut a=Asset{tag:"v0.9.3".into(),size:bytes.len()as u64,sha256:Sha256::digest(&bytes).into(),notes:String::new()};std::fs::write(&path,&bytes).unwrap();assert!(verify_downloaded_file(&a,&path).is_ok());a.sha256[0]^=1;assert!(verify_downloaded_file(&a,&path).is_err());a.sha256[0]^=1;a.size+=1;assert!(verify_downloaded_file(&a,&path).is_err());let bad=vec![0u8;1024];a.size=bad.len()as u64;a.sha256=Sha256::digest(&bad).into();std::fs::write(&path,&bad).unwrap();assert!(verify_downloaded_file(&a,&path).is_err());std::fs::remove_file(path).unwrap();}
     #[cfg(windows)]
     #[test]
@@ -375,7 +404,7 @@ mod tests {
         assert_eq!(win::download_to_for(&a,"0.9.2",&existing,&||true,&p).unwrap_err(),"Cannot create update staging file");assert_eq!(std::fs::read(&existing).unwrap(),b"do not overwrite");
         std::fs::remove_file(existing).unwrap();std::fs::remove_dir(root).unwrap();
     }
-    #[cfg(windows)]
+    #[cfg(all(windows,target_arch="x86_64"))]
     #[test]
     #[ignore = "explicit network QA: reads existing official v0.9.1, downloads and hashes only; never executes or installs"]
     fn native_official_v091_download(){

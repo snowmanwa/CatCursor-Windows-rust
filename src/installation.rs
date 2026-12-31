@@ -13,6 +13,7 @@ const LINK:&str="CatCursorPure.lnk";
 const LEGACY_RUN:&str="Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const LEGACY_NAME:&str="CatCursorPure";
 const STARTUP_ARG:&str="--startup";
+const SETUP_UNINSTALL_KEY:&str="Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CatCursor.Rust_is1";
 type H=*mut c_void;
 #[link(name="advapi32")]extern "system"{
  fn RegGetValueW(key:H,sub:*const u16,name:*const u16,flags:u32,kind:*mut u32,data:*mut c_void,bytes:*mut u32)->i32;
@@ -134,6 +135,16 @@ fn create_shortcut(path:&Path,target:&Path)->Result<(),String>{unsafe{
  if !shortcut_owned(path){return Err("Could not verify startup shortcut target".into())}
  Ok(())
 }}
+// The per-user Setup installer records InstallLocation. Never copy a program
+// or trust another target from that registry entry: use it only when the
+// absolute path points at the running executable itself.
+fn setup_location()->Option<PathBuf>{unsafe{
+ let mut value=vec![0u16;32768];let mut size=(value.len()*2)as u32;
+ if RegGetValueW(hkcu(),wide(SETUP_UNINSTALL_KEY).as_ptr(),wide("InstallLocation").as_ptr(),2|0x10000,std::ptr::null_mut(),value.as_mut_ptr().cast(),&mut size)!=0||size as usize>value.len()*2||size%2!=0{return None}
+ let p=PathBuf::from(OsString::from_wide(nul_trim(&value[..size as usize/2])));
+ p.is_absolute().then_some(p)
+}}
+fn setup_managed(exe:&Path)->bool{setup_location().is_some_and(|dir|same_path(&dir.join(NAME),exe))&&!temporary(exe)}
 fn legacy_target()->Option<PathBuf>{unsafe{
  let mut value=vec![0u16;32768];let mut size=(value.len()*2)as u32;
  if RegGetValueW(hkcu(),wide(LEGACY_RUN).as_ptr(),wide(LEGACY_NAME).as_ptr(),2,std::ptr::null_mut(),value.as_mut_ptr().cast(),&mut size)!=0||size as usize>value.len()*2||size%2!=0{return None}
@@ -182,7 +193,7 @@ pub fn set_startup(on:bool,owner:HWND,en:bool)->Result<(),String>{
  if legacy_target().is_some()&&!confirm(owner,text(en,"检测到旧版注册表 Run 启动项。是否迁移到安装目录方式？\r\n迁移成功后旧启动项会被删除。","Migrate the legacy registry Run entry to the install-directory shortcut?\r\nThe old entry will be removed after successful migration.")){return Ok(())}
  let remembered=remembered();
  let suggestion=remembered.as_ref().and_then(|p|p.parent().map(Path::to_owned)).or_else(||known_folder(&FOLDERID_UserProgramFiles)).or_else(||exe.parent().map(Path::to_owned)).ok_or("No suggested install directory")?;
- let target=if remembered.as_ref().is_some_and(|r|same_path(r,&exe))&&!temporary(&exe){exe.clone()}else{
+ let target=if setup_managed(&exe)||(remembered.as_ref().is_some_and(|r|same_path(r,&exe))&&!temporary(&exe)){exe.clone()}else{
   let Some(folder)=choose_directory(owner,en,&suggestion)? else{return Ok(())};
   let dest=folder.join(NAME);
   if same_path(&dest,&exe){exe.clone()}else{

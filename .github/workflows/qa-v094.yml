@@ -1,4 +1,4 @@
-name: v0.9.4 title icon native QA
+name: v0.9.4 x64 and ARM64 native QA
 on:
   push:
     branches: ['dev/v0.9.4-title-icon']
@@ -13,24 +13,34 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Ensure production changes are confined to settings title icon and version metadata
+      - name: Ensure production changes are confined to title icon, architecture dispatch, cache isolation and version metadata
         run: |
           python - <<'PY'
           import hashlib, pathlib, subprocess
           base='a8c16291703cc5b4df519e7224d6fe45012c58b9'
           changes=set(subprocess.check_output(['git','diff','--name-only',base,'HEAD'],text=True).splitlines())
-          allowed={'src/modern_settings.rs','examples/v081_native_live_qa.rs','examples/v081_scroll_qa.rs','Cargo.toml','Cargo.lock','resources/app.rc','qa/v09/run-native.ps1','qa/v09/package-candidate.py','.github/workflows/qa-v094.yml'}
+          allowed={'src/modern_settings.rs','src/update_download.rs','src/update_install.rs','src/cache.rs','src/installation.rs','examples/v081_native_live_qa.rs','examples/v081_scroll_qa.rs','examples/v08_parallel_bake_qa.rs','qa/v092/init-msvc.ps1','build-windows.ps1','Cargo.toml','Cargo.lock','resources/app.rc','qa/v09/run-native.ps1','qa/v09/package-candidate.py','.github/workflows/qa-v094.yml'}
           assert changes<=allowed, changes-allowed
           assert hashlib.sha256(pathlib.Path('assets/animal-pack/animals.ccpack.deflate').read_bytes()).hexdigest()=='c8bf41104df309bdfb4b149171354d844dea98170bd482b33d5799cd1ffed51f'
           for p in ['Cargo.toml','Cargo.lock','resources/app.rc']:
               old=subprocess.check_output(['git','show',base+':'+p],text=True)
               assert pathlib.Path(p).read_text()==old.replace('0.9.3','0.9.4').replace('0,9,3,0','0,9,4,0'),p
-          print('Production assets, render, audio, cache and update engine unchanged; version metadata only.')
+          print('Production assets/render/audio unchanged; architecture-specific updater and cache namespace changes only.')
           PY
           cargo test --locked --release --bin CatCursorRust -- --test-threads=1
           cargo test --locked --release --bin ccpack-adapter
   native:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -43,9 +53,10 @@ jobs:
       - name: Real Windows popup contract, app tests, UI scroll, build and package
         shell: pwsh
         run: |
-          ./qa/v09/run-native.ps1 -Mode app -ExpectedVersion 0.9.4
+          ./qa/v09/run-native.ps1 -Mode app -ExpectedVersion 0.9.4 -TargetArch '${{ matrix.arch }}'
           if($LASTEXITCODE -ne 0){throw 'native QA failed'}
           $log=Get-Content -Raw 'v09-app/cargo-test.log'
+          if($log -notmatch 'update_download::tests::separate_architecture_assets_fail_closed \.\.\. ok' -or $log -notmatch 'update_install::tests::installer_rejects_other_architecture \.\.\. ok'){throw 'architecture security tests missing'}
           if($log -notmatch '(?m)^test app::tray_shortcuts_and_native_menu_contract \.\.\. ok\r?$'){throw 'missing passed actual Win32 menu test'}
           $live=Get-Content -Raw 'v09-app/ui-proof/native-live.log'
           $icons=Get-Content -Raw 'v09-app/ui-proof/scroll.log'
@@ -54,12 +65,12 @@ jobs:
           if($scroll -notmatch 'checkpoints=168' -or $scroll -notmatch 'live_diff_cases=0' -or $scroll -notmatch 'bad_click_cases=0'){throw 'settings scroll regression'}
       - uses: actions/upload-artifact@v4
         with:
-          name: v094-candidate
+          name: v094-candidate-${{ matrix.arch }}
           path: v09-app/candidate/
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v094-native-evidence
+          name: v094-native-evidence-${{ matrix.arch }}
           path: |
             v09-app/cargo-test.log
             v09-app/cargo-build.log
@@ -74,7 +85,17 @@ jobs:
             v09-app/app-proof/**/benchmark.txt
             v09-app/app-proof/**/process.csv
   render:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
@@ -87,16 +108,41 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          ./qa/v092/init-msvc.ps1
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $(if('${{ matrix.arch }}' -eq 'arm64'){'Arm64'}else{'X64'})){throw 'Wrong native architecture'}
+          ./qa/v092/init-msvc.ps1 -TargetArch '${{ matrix.arch }}'
           New-Item -Force -ItemType Directory v094-render|Out-Null
           Invoke-WebRequest 'https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.1/v091-exact-transitions540.csv' -OutFile v094-render/v091-exact-transitions540.csv
           if((Get-FileHash v094-render/v091-exact-transitions540.csv -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'fe02b5c379290029dcf1520257d67080a374eabb31a9a648b37e16bd8bade857'){throw 'baseline hash mismatch'}
-          cargo run --locked --release --target x86_64-pc-windows-msvc --example v091_smoothed_digest_probe | Tee-Object v094-render/candidate.json
+          cargo run --locked --release --target '${{ matrix.target }}' --example v091_smoothed_digest_probe | Tee-Object v094-render/candidate.json
           if($LASTEXITCODE -ne 0){throw 'native render probe failed'}
           python qa/v092/check-render-ledger.py --baseline v094-render/v091-exact-transitions540.csv --candidate v094-render/candidate.json --out v094-render
           if($LASTEXITCODE -ne 0){throw 'exact native command/crop regression'}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v094-render-proof
+          name: v094-render-proof-${{ matrix.arch }}
           path: v094-render/
+  arm-cache:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: ARM64 native bake lifecycle and deterministic rabbit
+        shell: pwsh
+        run: |
+          ./qa/v09/run-native.ps1 -Mode lifecycle -ExpectedVersion 0.9.4 -TargetArch arm64
+          if($LASTEXITCODE -ne 0){throw 'ARM lifecycle failed'}
+          ./qa/v09/run-native.ps1 -Mode rabbit-pack -ExpectedVersion 0.9.4 -TargetArch arm64
+          if($LASTEXITCODE -ne 0){throw 'ARM rabbit bake failed'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v094-arm-cache
+          path: |
+            v09-lifecycle/**/*.log
+            v09-lifecycle/**/*.json
+            v09-rabbit-pack/**/*.log
+            v09-rabbit-pack/**/*.json

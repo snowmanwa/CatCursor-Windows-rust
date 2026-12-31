@@ -31,7 +31,8 @@ fn main(){eprintln!("Windows Direct2D is required. No cache QA run was performed
 use super::{cache::{FrameCache,BakeStatus},render::{Frame,RenderSession,frame_ids}};
 use std::{collections::BTreeMap,ffi::c_void,fs::{self,File,OpenOptions},io::{Read,Write,Seek,BufReader,BufWriter},path::{Path,PathBuf},thread,time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 type Q<T>=Result<T,String>;
-const MAGIC:&[u8;8]=b"CCRP0009";
+#[cfg(not(target_arch="aarch64"))]const MAGIC:&[u8;8]=b"CCRP0009";
+#[cfg(target_arch="aarch64")]const MAGIC:&[u8;8]=b"CCRA0009";
 const BUDGET:usize=16*1024*1024;
 const TIMEOUT:Duration=Duration::from_secs(20*60);
 fn expected_count(coat:u8)->usize{match coat{0|1=>5192,12=>5554,13=>5531,14=>5520,2..=11=>1698,_=>0}}

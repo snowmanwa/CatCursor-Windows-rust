@@ -145,7 +145,7 @@ fn exe_fingerprint(p:&Path)->Result<Fingerprint,String>{
     if off<64||off>1024*1024||off.checked_add(26).map_or(true,|o|o>size){return Err("PE header offset out of range".into())}
     f.seek(SeekFrom::Start(off)).map_err(|e|ioerr("Seek PE header",e))?;let mut pe=[0u8;26];f.read_exact(&mut pe).map_err(|e|ioerr("Read PE header",e))?;
     let char_flags=u16::from_le_bytes([pe[22],pe[23]]);let opt_len=u16::from_le_bytes([pe[20],pe[21]]) as u64;
-    if &pe[..4]!=b"PE\0\0"||u16::from_le_bytes([pe[4],pe[5]])!=0x8664||u16::from_le_bytes([pe[24],pe[25]])!=0x20b||char_flags&2==0||char_flags&0x2000!=0||opt_len<2||off+24+opt_len>size{return Err("Expected a Windows x64 executable".into())}
+    if &pe[..4]!=b"PE\0\0"||u16::from_le_bytes([pe[4],pe[5]])!=crate::update_download::PE_MACHINE||u16::from_le_bytes([pe[24],pe[25]])!=0x20b||char_flags&2==0||char_flags&0x2000!=0||opt_len<2||off+24+opt_len>size{return Err("Expected a Windows executable matching the running architecture".into())}
     f.seek(SeekFrom::Start(0)).map_err(|e|ioerr("Rewind update executable",e))?;let mut hash=Sha256::new();let mut count=0u64;let mut b=[0u8;65536];
     loop{let n=f.read(&mut b).map_err(|e|ioerr("Hash executable",e))?;if n==0{break}count+=n as u64;if count>size{return Err("Executable changed while hashing".into())}hash.update(&b[..n]);}
     if count!=size{return Err("Incomplete executable".into())}Ok(Fingerprint{size,sha:hash.finalize().into()})
@@ -361,6 +361,14 @@ fn parse_completed(bytes:&[u8])->Result<Plan,String>{Plan::parse_inner(bytes,fal
         assert!(health_arg(&[HEALTH.into(),p.nonce.clone()]).is_some());assert!(health_arg(&[HEALTH.into(),"a".repeat(31)]).is_none());assert!(health_arg(&[HEALTH.into(),p.nonce.to_uppercase()]).is_none());assert!(health_arg(&[HEALTH.into(),p.nonce.clone(),"extra".into()]).is_none());
         let mut x=p.clone();x.old.sha=x.new.sha;assert!(Plan::parse(&x.bytes()).is_err());assert_eq!(helper_entry(&[APPLY.into(),"bad".into()]),Some(2));assert_eq!(helper_entry(&["--guard".into()]),None);assert_ne!(nonce().unwrap(),nonce().unwrap());
         if elevated().unwrap(){assert!(ensure_non_elevated().is_err())}else{assert!(ensure_non_elevated().is_ok())}
+    }
+    #[test] fn installer_rejects_other_architecture(){
+        let root=temp("reject wrong PE architecture");let target=root.join("wrong.exe");
+        let mut bytes=fs::read(std::env::current_exe().unwrap()).unwrap();
+        let off=u32::from_le_bytes(bytes[60..64].try_into().unwrap())as usize;
+        let wrong:u16=if crate::update_download::PE_MACHINE==0x8664{0xaa64}else{0x8664};
+        bytes[off+4..off+6].copy_from_slice(&wrong.to_le_bytes());fs::write(&target,&bytes).unwrap();
+        assert!(exe_fingerprint(&target).is_err());fs::remove_dir_all(root).unwrap();
     }
     #[test] fn verified_replace_and_restore(){
         let root=temp("ReplaceFileW exact rollback");let target=root.join("cat-fixture.exe");let stage=root.join("stage");fs::create_dir(&stage).unwrap();
