@@ -438,7 +438,7 @@ impl State{
    let y=20+self.preview+64;let bw=(self.left-48)/2;self.move_child(PREVIEW_ID,Rect::new(18,y,bw,32),false);self.move_child(PAUSE_ID,Rect::new(26+bw,y,bw,32),false);
   }
   for (id,q) in [LANGUAGE_ID,RESET_ID,APPLY_ID].into_iter().zip(footer_layout(w,h,self.left,self.compact)){self.move_child(id,q,false);}
-  self.layout_panel();queue_layout_repaint(self.main);
+  self.layout_panel();self.reveal_focused_child();queue_layout_repaint(self.main);
  }
  unsafe fn layout_panel(&mut self){let mut r=Rect::default();if GetClientRect(self.panel,&mut r)==0{return}let w=self.dip(r.w()).max(80);self.view_h=self.dip(r.h()).max(1);self.panel_w=w;self.cols=if w>=420{4}else{2};
   let compact=compact_rows(w);let rows=(COAT_COUNT as i32+self.cols-1)/self.cols;let card_stride=if compact{88}else{76};let sy=8;let first_h=42+rows*card_stride+10;let display_y=sy+first_h+12;let display_h=if compact{229}else{179};let pref_y=display_y+display_h+12;let ro=rate_offsets(compact);let pref_h=ro[2]+TOGGLES.len()as i32*40+8;let tight_y=pref_y+pref_h+12;let tight_h=42+7*40+10;
@@ -565,7 +565,7 @@ impl State{
    write(d.dc,if i==1{"English"}else{"简体中文"},Rect::new(r.l+self.px(5),r.t,r.w()-self.px(10),r.h()),self.font,p.text,LEFT);return
   }let selected=self.on(id);let disabled=d.state&4!=0;let focus=d.state&0x10!=0;let pressed=d.state&1!=0;let focus_color=if focus{p.accent}else{p.border};
   if (CARD_FIRST..=CARD_LAST).contains(&id){solid(d.dc,r,p.surface);let inner=r.inset(self.px(1));rounded(d.dc,inner,if selected{p.selected}else{p.card},if selected||focus{p.accent}else{p.border},self.px(11),if selected{self.px(2)}else{1});
-   let nr=self.px(16);let wrap=compact_rows(self.panel_w)&&self.draft.english;let label_h=if wrap{30}else{19};let image=Rect::new(inner.l+self.px(4),inner.t+self.px(4),inner.w()-self.px(8),(inner.h()-self.px(label_h+5)).max(self.px(19)));self.paint_pet(d.dc,(id-CARD_FIRST)as usize,image);
+   let nr=self.px(16);let wrap=self.draft.english&&(compact_rows(self.panel_w)||(self.dip(inner.w())<180&&self.label(id).chars().count()>12));let label_h=if wrap{30}else{19};let image=Rect::new(inner.l+self.px(4),inner.t+self.px(4),inner.w()-self.px(8),(inner.h()-self.px(label_h+5)).max(self.px(19)));self.paint_pet(d.dc,(id-CARD_FIRST)as usize,image);
    write(d.dc,&self.label(id),Rect::new(inner.l+2,inner.b-self.px(label_h+2),inner.w()-4,self.px(label_h)),self.small,p.text,if wrap{WRAP|1|0x8000}else{CENTER});if selected{dot(d.dc,Rect::new(inner.r-nr-5,inner.t+4,nr,nr),p.accent);write(d.dc,"✓",Rect::new(inner.r-nr-5,inner.t+3,nr,nr),self.small,if self.high_contrast{GetSysColor(14)}else{rgb(255,255,255)},CENTER);}return
   }
   if TOGGLES.contains(&id)||(TIGHT_FIRST..=TIGHT_LAST).contains(&id){solid(d.dc,r,p.surface);rounded(d.dc,r.inset(1),if pressed{p.card}else{p.surface},if focus{p.accent}else{p.surface},self.px(7),1);let tcol=if disabled{p.disabled}else{p.text};write(d.dc,&self.label(id),Rect::new(r.l+self.px(8),r.t,r.w()-self.px(62),r.h()),self.font,tcol,LEFT);
@@ -668,7 +668,7 @@ unsafe fn common(w:H,m:u32,a:usize,b:isize,main:bool)->Option<isize>{
  if m==WM_MOUSEWHEEL{if let Ok(mut st)=cell.try_borrow_mut(){let d=((a>>16)&0xffff)as u16 as i16 as i32;let n=st.scroll-d*48/120;st.scroll_to(n);}return Some(0)}
  if m==WM_SIZE&&main{if let Ok(mut st)=cell.try_borrow_mut(){if !st.panel.is_null(){st.layout();}}return Some(0)}
  if m==0x02e0&&main&&b!=0{if let Ok(mut st)=cell.try_borrow_mut(){let proposed=&*(b as *const Rect);st.dpi=((a&0xffff)as u32).clamp(72,768);st.sync_title_icons();SetWindowPos(w,null_mut(),proposed.l,proposed.t,proposed.w(),proposed.h(),LAYOUT_MOVE_FLAGS);st.fonts();st.layout();}return Some(0)}
- if main&&(m==0x1a||m==0x31a||m==0x15||m==0x31e||m==0x113&&a==2){if let Ok(mut st)=cell.try_borrow_mut(){st.theme(m==0x31e);}return Some(0)}
+ if main&&(m==0x1a||m==0x31a||m==0x15||m==0x31e||m==0x113&&a==2){if let Ok(mut st)=cell.try_borrow_mut(){st.theme(matches!(m,0x1a|0x31a|0x15|0x31e));}return Some(0)}
  None
 }
 unsafe extern "system" fn wnd_proc(w:H,m:u32,a:usize,b:isize)->isize{match std::panic::catch_unwind(||common(w,m,a,b,true)){Ok(Some(r))=>r,_=>DefWindowProcW(w,m,a,b)}}
