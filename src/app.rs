@@ -19,11 +19,12 @@ impl SleepProbe{
 // follows every event, but durable preferences need only the latest value.
 const OPACITY_SAVE_DELAY:f64=0.15;
 #[derive(Default)]
-struct SaveDebounce{deadline:Option<f64>}
+struct SaveDebounce{deadline:Option<f64>,failed:bool}
 impl SaveDebounce{
  fn defer(&mut self,now:f64){self.deadline=Some(now+OPACITY_SAVE_DELAY);}
  fn due(&self,now:f64)->bool{self.deadline.is_some_and(|d|now>=d)}
  fn take(&mut self)->bool{self.deadline.take().is_some()}
+ fn complete(&mut self,saved:bool){self.deadline=None;self.failed=!saved;}
  fn cap_wait(&self,now:f64,wait:Option<Duration>)->Option<Duration>{match self.deadline{Some(d)=>{let until=Duration::from_secs_f64((d-now).max(0.001));Some(wait.map_or(until,|w|w.min(until)))},None=>wait}}
 }
 fn appearance_action(a:SettingAction)->bool{matches!(a,SettingAction::Coat(_)|SettingAction::Size(_)|SettingAction::Opacity(_)|SettingAction::Pointer(_))}
@@ -72,7 +73,7 @@ impl App{
  fn tr<'a>(&self,zh:&'a str,en:&'a str)->&'a str{if self.settings.english{en}else{zh}}
  fn tooltip(&mut self,state:&str){let coat=if self.settings.english{COAT_EN}else{COAT_ZH}[usize::from(self.settings.coat.min((COAT_COUNT-1) as u8))];self.host.tooltip(&format!("ChasePaw {} · {coat} · {state}",env!("CARGO_PKG_VERSION")));}
  fn hint(&self)->String{if self.quiet{return if self.paused{self.tr("全屏静默；退出后保持手动暂停。","Fullscreen quiet; manual pause remains after leaving.")}else{self.tr("全屏/游戏自动静默中","Auto-quiet in fullscreen/game")}.into()}match self.bake.state{1=>format!("{} {}/{} ({}%)",self.tr("本地烘焙","Local baking"),self.bake.done,self.bake.total,if self.bake.total>0{100*self.bake.done/self.bake.total}else{0}),2=>self.tr("本地缓存已就绪","Local cache ready").into(),3=>self.tr("烘焙失败，使用实时渲染","Baking failed; using live rendering").into(),_=>String::new()}}
- fn refresh_dialog(&mut self){if self.dialog.is_some(){let hint=self.hint();let startup=startup_state();let fps=if self.inactive()||self.sleeping{None}else{self.measured_fps};let elapsed=host::now()-self.start;if let Some(d)=self.dialog.as_mut(){d.refresh(&self.settings,self.paused,startup,&hint);d.set_status(fps,elapsed,self.quiet);}}}
+ fn refresh_dialog(&mut self){if self.dialog.is_some(){let hint=self.hint();let startup=startup_state();let fps=if self.inactive()||self.sleeping{None}else{self.measured_fps};let elapsed=host::now()-self.start;if let Some(d)=self.dialog.as_mut(){d.refresh(&self.settings,self.paused,startup,&hint);d.set_save_failed(self.save_debounce.failed);d.set_status(fps,elapsed,self.quiet);}}}
  fn open_dialog(&mut self){if let Some(d)=self.dialog.as_ref().filter(|d|d.is_open()){d.focus();return}let hint=self.hint();match SettingsDialog::open(HINSTANCE(self.host.instance),HWND(self.host.control),&self.settings,self.paused,startup_state(),&hint){Ok(d)=>{self.dialog=Some(d);self.refresh_dialog();},Err(e)=>host::message(&format!("Settings: {e}"))}}
  fn apply_pointer(&mut self,force:bool){if self.mode.benchmark(){return}let laser=!self.inactive()&&!self.input.dragging&&self.settings.pointer==PointerMode::Laser;if let Err(e)=self.cursor.apply(laser,self.settings.shapes,force){self.settings.pointer=PointerMode::System;let _=self.cursor.restore();host::message(&format!("Pointer unchanged or restored. {e}"));}if self.inactive()||self.input.dragging||self.settings.pointer!=PointerMode::SystemDot{self.dot.hide()}}
  fn inactive(&self)->bool{self.paused||self.quiet}
@@ -104,9 +105,18 @@ impl App{
   self.save_debounce.take();
   if self.mode.benchmark(){return;}
   match self.settings.save(){
-   Ok(())=>self.update_checker.set_enabled(self.settings.updates),
-   Err(e)=>{if !old_updates&&self.settings.updates{self.settings.updates=false;self.update_checker.set_enabled(false);}host::message(&format!("Settings could not be saved: {e}"));}
+   Ok(())=>{self.save_debounce.complete(true);self.update_checker.set_enabled(self.settings.updates);}
+   Err(e)=>{
+    self.save_debounce.complete(false);
+    if !old_updates&&self.settings.updates{self.settings.updates=false;self.update_checker.set_enabled(false);}
+    // A live setting may still be effective. A modern dialog exposes a persistent
+    // unsaved warning and explicit retry, rather than blocking each slider event.
+    if !self.dialog.as_ref().is_some_and(|d|d.is_open()&&d.is_modern()){
+     host::message(&format!("{}: {e}",self.tr("部分设置仅在本次运行生效，保存失败。请打开设置重试。","Some settings are active for this session only. Open Settings to retry saving.")));
+    }
+   }
   }
+  if let Some(d)=self.dialog.as_mut(){d.ack_save(self.save_debounce.failed);}
  }
  fn flush_pending_settings(&mut self){
   if self.save_debounce.take(){let old_updates=self.settings.updates;self.persist_settings(old_updates);}
@@ -135,7 +145,7 @@ impl App{
   // Report actual state to the UI, including the recovery-to-System cursor path.
   self.settings==new
  }
- fn apply_settings(&mut self,new:Settings){let old=self.settings;if old==new{self.flush_pending_settings();return;}let old_hz=self.hz();self.settings=new;if let Err(e)=self.pet.config(&self.settings){self.settings=old;let _=self.pet.config(&old);host::message(&e);self.refresh_status();return}if !self.settings.sounds{self.pet.stop()}
+ fn apply_settings(&mut self,new:Settings){let old=self.settings;if old==new{if self.save_debounce.failed{self.persist_settings(old.updates);}else{self.flush_pending_settings();}return;}let old_hz=self.hz();self.settings=new;if let Err(e)=self.pet.config(&self.settings){self.settings=old;let _=self.pet.config(&old);host::message(&e);self.refresh_status();return}if !self.settings.sounds{self.pet.stop()}
   if self.inactive(){self.pet.cancel_bake();self.bake=BakeStatus::default();}let hz=self.hz();self.pet.set_cap_hz(hz);if hz!=old_hz&&!self.sleeping&&!self.inactive(){self.next=self.last+1./f64::from(hz);}if !self.settings.updates{self.update_checker.set_enabled(false);self.update_ui.cancel_auto();}let now=host::now();if !self.settings.auto_quiet&&self.quiet{self.quiet=false;if !self.paused{self.resume_active(now);}}else if self.settings.auto_quiet&&!old.auto_quiet{self.update_auto_quiet(now,true);}self.apply_pointer(false);self.persist_settings(old.updates);self.dirty=true;self.refresh_status();}
  fn pause(&mut self){if self.mode.benchmark(){return;}let t=host::now();self.paused=!self.paused;if self.paused{self.suspend(t);}else if !self.quiet{self.update_auto_quiet(t,true);if !self.quiet{self.resume_active(t);}}self.refresh_status();}
  fn effects(&mut self,e:InputEffects,t:f64){self.dirty|=e.dirty;for a in e.actions{match a{InputAction::PawLeft=>self.pet.play(8,t),InputAction::PawRight=>self.pet.play(9,t),InputAction::PawBoth=>self.pet.play(10,t),InputAction::Roll=>self.pet.play(15,t),InputAction::DragStart=>{self.pet.drag(true,t);self.apply_pointer(false);},InputAction::Drop=>{self.pet.drag(false,t);self.apply_pointer(false);}}}}
@@ -173,7 +183,8 @@ impl App{
       }
      }return;
     }
-    if w==modern_settings::APPLY_MODERN{
+    if w==modern_settings::RETRY_SAVE&&l==0{if self.save_debounce.failed||self.save_debounce.deadline.is_some(){self.persist_settings(self.settings.updates);}else if let Some(d)=self.dialog.as_mut(){d.ack_save(false);}return;}
+     if w==modern_settings::APPLY_MODERN{
      if let Some(draft)=modern_settings::decode_apply(l){
       self.apply_settings(self.settings.with_preferences_from(draft));
       if let Some(d)=self.dialog.as_mut(){d.ack_preferences(&self.settings);}
@@ -273,6 +284,7 @@ pub fn entry()->i32{
   let capped=d.cap_wait(1.15,None).unwrap();assert!((capped.as_secs_f64()-0.1).abs()<1e-9);
   assert_eq!(d.cap_wait(1.15,Some(Duration::from_millis(10))),Some(Duration::from_millis(10)));
   assert!(d.take());assert!(!d.take());assert_eq!(d.cap_wait(2.,None),None);
+   d.complete(false);assert!(d.failed);assert!(!d.due(3.));d.defer(3.);assert!(d.failed);assert!(d.due(3.16));d.complete(true);assert!(!d.failed);assert!(!d.due(4.));
  }
  #[test]fn pending_bake_caps_idle_wait_without_changing_quiet_policy(){
   let delay=Some(Duration::from_millis(200));
