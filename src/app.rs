@@ -70,7 +70,7 @@ impl App{
   app.refresh_rate(true);if !benchmark{host::listen(true)?;app.update_auto_quiet(t,true);if !app.quiet{app.apply_pointer(false);app.tooltip("ready");}}Ok(app)
  }
  fn tr<'a>(&self,zh:&'a str,en:&'a str)->&'a str{if self.settings.english{en}else{zh}}
- fn tooltip(&mut self,state:&str){let coat=if self.settings.english{COAT_EN}else{COAT_ZH}[usize::from(self.settings.coat.min((COAT_COUNT-1) as u8))];self.host.tooltip(&format!("PawCursor {} · {coat} · {state}",env!("CARGO_PKG_VERSION")));}
+ fn tooltip(&mut self,state:&str){let coat=if self.settings.english{COAT_EN}else{COAT_ZH}[usize::from(self.settings.coat.min((COAT_COUNT-1) as u8))];self.host.tooltip(&format!("ChasePaw {} · {coat} · {state}",env!("CARGO_PKG_VERSION")));}
  fn hint(&self)->String{if self.quiet{return if self.paused{self.tr("全屏静默；退出后保持手动暂停。","Fullscreen quiet; manual pause remains after leaving.")}else{self.tr("全屏/游戏自动静默中","Auto-quiet in fullscreen/game")}.into()}match self.bake.state{1=>format!("{} {}/{} ({}%)",self.tr("本地烘焙","Local baking"),self.bake.done,self.bake.total,if self.bake.total>0{100*self.bake.done/self.bake.total}else{0}),2=>self.tr("本地缓存已就绪","Local cache ready").into(),3=>self.tr("烘焙失败，使用实时渲染","Baking failed; using live rendering").into(),_=>String::new()}}
  fn refresh_dialog(&mut self){if self.dialog.is_some(){let hint=self.hint();let startup=startup_state();let fps=if self.inactive()||self.sleeping{None}else{self.measured_fps};let elapsed=host::now()-self.start;if let Some(d)=self.dialog.as_mut(){d.refresh(&self.settings,self.paused,startup,&hint);d.set_status(fps,elapsed,self.quiet);}}}
  fn open_dialog(&mut self){if let Some(d)=self.dialog.as_ref().filter(|d|d.is_open()){d.focus();return}let hint=self.hint();match SettingsDialog::open(HINSTANCE(self.host.instance),HWND(self.host.control),&self.settings,self.paused,startup_state(),&hint){Ok(d)=>{self.dialog=Some(d);self.refresh_dialog();},Err(e)=>host::message(&format!("Settings: {e}"))}}
@@ -262,7 +262,7 @@ pub fn entry()->i32{
   if !mode.benchmark(){let _=std::thread::Builder::new().name("catcursor-update-cleanup".into()).spawn(crate::update_install::cleanup_finished);}
   app.run(update_health.as_deref())
  };
- match std::panic::catch_unwind(run){Ok(Ok(()))=>0,Ok(Err(e))=>{if mode.benchmark(){let _=std::fs::write("benchmark-error.txt",&e);}else if update_health.is_none(){host::message(&e)}1},Err(_)=>{if !mode.benchmark()&&update_health.is_none(){host::message("PawCursor stopped safely. Cursor recovery is armed when needed.")}1}}
+ match std::panic::catch_unwind(run){Ok(Ok(()))=>0,Ok(Err(e))=>{if mode.benchmark(){let _=std::fs::write("benchmark-error.txt",&e);}else if update_health.is_none(){host::message(&e)}1},Err(_)=>{if !mode.benchmark()&&update_health.is_none(){host::message("ChasePaw stopped safely. Cursor recovery is armed when needed.")}1}}
 }
 
 #[cfg(test)] mod live_settings_tests{

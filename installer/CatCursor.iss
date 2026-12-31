@@ -21,14 +21,14 @@
 #endif
 [Setup]
 AppId=CatCursor.Rust
-AppName=PawCursor
+AppName=ChasePaw
 AppVersion={#AppVersion}
-AppPublisher=PawCursor contributors
+AppPublisher=ChasePaw contributors
 AppPublisherURL=https://github.com/snowmanwa/CatCursor-Windows-rust
 AppUpdatesURL=https://github.com/snowmanwa/CatCursor-Windows-rust/releases/latest
 AppSupportURL=https://github.com/snowmanwa/CatCursor-Windows-rust/issues
 DefaultDirName={localappdata}\Programs\CatCursor Rust
-DefaultGroupName=PawCursor
+DefaultGroupName=ChasePaw
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed={#ArchExpr}
@@ -37,13 +37,13 @@ MinVersion=10.0.19041
 AppMutex=Local\CatCursor.Windows
 CloseApplications=no
 RestartApplications=no
-UninstallDisplayName=PawCursor
+UninstallDisplayName=ChasePaw
 UninstallDisplayIcon={app}\CatCursorRust.exe
 SetupIconFile=..\assets\AppIcon.ico
-OutputBaseFilename=PawCursor-v{#AppVersion}-Windows-{#TargetArch}-Setup
+OutputBaseFilename=ChasePaw-v{#AppVersion}-Windows-{#TargetArch}-Setup
 VersionInfoVersion={#AppVersion}
-VersionInfoProductName=PawCursor
-VersionInfoDescription=PawCursor Setup
+VersionInfoProductName=ChasePaw
+VersionInfoDescription=ChasePaw Setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -53,8 +53,8 @@ Name: "chinesesimplified"; MessagesFile: "{#ChineseMessages}"
 [CustomMessages]
 english.Occupied=The destination contains an executable not owned by this installer. Select a new directory.
 chinesesimplified.Occupied=目标目录包含非本安装程序管理的可执行文件，请选择新目录。
-english.Newer=The destination already contains a newer PawCursor version. Use the current program or install the latest version.
-chinesesimplified.Newer=目标目录已有更新的 PawCursor 版本，请保留现有程序或安装最新版本。
+english.Newer=The destination already contains a newer ChasePaw version. Use the current program or install the latest version.
+chinesesimplified.Newer=目标目录已有更新的 ChasePaw 版本，请保留现有程序或安装最新版本。
 english.OtherPath=An existing installation is registered at another location. Upgrade it in place, or uninstall it before choosing a new directory.
 chinesesimplified.OtherPath=已有安装记录位于其他目录。请在原目录升级，或先卸载旧版再选择新目录。
 [Tasks]
@@ -67,10 +67,10 @@ Source: "{#ThirdPartyLicenses}"; DestDir: "{app}"; DestName: "THIRD-PARTY-LICENS
 Source: "INNO-SETUP-LICENSE.txt"; DestDir: "{app}"
 Source: "CHINESE-TRANSLATION-LICENSE.txt"; DestDir: "{app}"
 [Icons]
-Name: "{group}\PawCursor"; Filename: "{app}\CatCursorRust.exe"; WorkingDir: "{app}"; Check: CanWritePawMenu; Flags: uninsneveruninstall
-Name: "{userdesktop}\PawCursor"; Filename: "{app}\CatCursorRust.exe"; WorkingDir: "{app}"; Tasks: desktopicon; Check: CanWritePawDesktop; Flags: uninsneveruninstall
+Name: "{group}\ChasePaw"; Filename: "{app}\CatCursorRust.exe"; WorkingDir: "{app}"; Check: CanWritePawMenu; Flags: uninsneveruninstall
+Name: "{userdesktop}\ChasePaw"; Filename: "{app}\CatCursorRust.exe"; WorkingDir: "{app}"; Tasks: desktopicon; Check: CanWritePawDesktop; Flags: uninsneveruninstall
 [Run]
-Filename: "{app}\CatCursorRust.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,PawCursor}"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\CatCursorRust.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,ChasePaw}"; Flags: postinstall nowait skipifsilent
 [Code]
 const UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\CatCursor.Rust_is1';
 const RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
@@ -102,16 +102,16 @@ end;
 function CanWritePawMenu: Boolean;
 var P: String;
 begin
-  P := ExpandConstant('{group}\PawCursor.lnk');
+  P := ExpandConstant('{group}\ChasePaw.lnk');
   Result := not FileExists(P) or OwnedDisplayLink(P, ExpandConstant('{app}\CatCursorRust.exe'));
-  if not Result then Log('Keeping foreign PawCursor Start menu shortcut');
+  if not Result then Log('Keeping foreign ChasePaw Start menu shortcut');
 end;
 function CanWritePawDesktop: Boolean;
 var P: String;
 begin
-  P := ExpandConstant('{userdesktop}\PawCursor.lnk');
+  P := ExpandConstant('{userdesktop}\ChasePaw.lnk');
   Result := not FileExists(P) or OwnedDisplayLink(P, ExpandConstant('{app}\CatCursorRust.exe'));
-  if not Result then Log('Keeping foreign PawCursor desktop shortcut');
+  if not Result then Log('Keeping foreign ChasePaw desktop shortcut');
 end;
 function GroupDisplayLink(GroupName, LabelName: String): String;
 var Root, P: String;
@@ -133,7 +133,7 @@ begin
   if RegQueryStringValue(HKCU64, UninstallKey, 'Inno Setup: Icon Group', PreviousGroup) and
      (CompareText(PreviousGroup, 'CatCursor Rust') = 0) and
      (CompareText(WizardForm.GroupEdit.Text, 'CatCursor Rust') = 0) then
-    WizardForm.GroupEdit.Text := 'PawCursor';
+    WizardForm.GroupEdit.Text := 'ChasePaw';
 end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var Dest, OldDir: String; Existing, Incoming: Int64;
@@ -164,8 +164,8 @@ var Target, NewMenu, NewDesktop: String;
 begin
   if CurStep <> ssPostInstall then Exit;
   Target := ExpandConstant('{app}\CatCursorRust.exe');
-  NewMenu := ExpandConstant('{group}\PawCursor.lnk');
-  NewDesktop := ExpandConstant('{userdesktop}\PawCursor.lnk');
+  NewMenu := ExpandConstant('{group}\ChasePaw.lnk');
+  NewDesktop := ExpandConstant('{userdesktop}\ChasePaw.lnk');
   // Remove old owned labels only after the newly installed link actually
   // exists and belongs to this payload. A conflicting foreign new label
   // must not cause us to remove the user's existing working old link.
@@ -192,9 +192,9 @@ begin
   // In uninstall code derive the installed group from its existing HKCU
   // registration, rather than depending on the Setup wizard's group constant.
   if RegQueryStringValue(HKCU64, UninstallKey, 'Inno Setup: Icon Group', GroupName) then
-    RemoveOwnedDisplayLink(GroupDisplayLink(GroupName, 'PawCursor'), Target);
-  RemoveOwnedDisplayLink(ExpandConstant('{userprograms}\PawCursor\PawCursor.lnk'), Target);
-  RemoveOwnedDisplayLink(ExpandConstant('{userdesktop}\PawCursor.lnk'), Target);
+    RemoveOwnedDisplayLink(GroupDisplayLink(GroupName, 'ChasePaw'), Target);
+  RemoveOwnedDisplayLink(ExpandConstant('{userprograms}\ChasePaw\ChasePaw.lnk'), Target);
+  RemoveOwnedDisplayLink(ExpandConstant('{userdesktop}\ChasePaw.lnk'), Target);
   P := ExpandConstant('{userstartup}\CatCursorPure.lnk');
   if FileExists(P) then begin
     try

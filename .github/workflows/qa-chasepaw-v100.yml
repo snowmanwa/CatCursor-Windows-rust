@@ -1,8 +1,8 @@
-name: PawCursor v1.0.0 native build and test (no publication)
+name: ChasePaw v1.0.0 native build and test (no publication)
 on:
   push:
-    branches: ['candidate/pawcursor-v1.0.0']
-    paths: ['.github/workflows/qa-pawcursor-v100.yml']
+    branches: ['candidate/chasepaw-v1.0.0']
+    paths: ['.github/workflows/qa-chasepaw-v100.yml']
 permissions:
   contents: read
 jobs:
@@ -35,7 +35,7 @@ jobs:
           if($unexpected.Count){throw ('Unexpected production changes: '+($unexpected -join ','))}
           git diff --exit-code $base HEAD -- src/update_download.rs src/updates.rs src/cache.rs src/rig_render.rs assets build.rs
           if($LASTEXITCODE -ne 0){throw 'Protocol/render/assets/cache changed'}
-          $diff|Set-Content "$env:RUNNER_TEMP/pawcursor-diff.txt"
+          $diff|Set-Content "$env:RUNNER_TEMP/chasepaw-diff.txt"
           if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $(if('${{ matrix.arch }}' -eq 'arm64'){'Arm64'}else{'X64'})){throw 'Wrong native architecture'}
           ./qa/v092/init-msvc.ps1 -TargetArch '${{ matrix.arch }}'
           New-Item -ItemType Directory evidence|Out-Null
@@ -49,7 +49,7 @@ jobs:
           $root=$PWD.Path
           $exe="$root/target/${{ matrix.target }}/release/CatCursorRust.exe"
           $meta=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
-          if($meta.ProductName -ne 'CatCursor Rust' -or $meta.FileDescription -ne 'PawCursor for Windows' -or $meta.ProductVersion -ne '1.0.0' -or $meta.FileVersion -ne '1.0.0'){throw 'Incorrect product/file version'}
+          if($meta.ProductName -ne 'CatCursor Rust' -or $meta.FileDescription -ne 'ChasePaw for Windows' -or $meta.ProductVersion -ne '1.0.0' -or $meta.FileVersion -ne '1.0.0'){throw 'Incorrect product/file version'}
           $r=[IO.BinaryReader]::new([IO.File]::OpenRead($exe))
           try{if($r.ReadUInt16() -ne 0x5a4d){throw 'Invalid DOS header'};$r.BaseStream.Position=0x3c;$off=$r.ReadUInt32();if($off -lt 64 -or $off+26 -gt $r.BaseStream.Length){throw 'PE offset invalid'};$r.BaseStream.Position=$off;if($r.ReadUInt32() -ne 0x4550){throw 'Invalid PE signature'};$machine=$r.ReadUInt16();$want=if('${{ matrix.arch }}' -eq 'arm64'){0xaa64}else{0x8664};if($machine -ne $want){throw 'Wrong PE machine'};$r.BaseStream.Position=$off+22;$chars=$r.ReadUInt16();if(($chars -band 2) -eq 0 -or ($chars -band 0x2000) -ne 0 -or $r.ReadUInt16() -ne 0x20b){throw 'Not a native PE32+ EXE'}}finally{$r.Dispose()}
           $deps=& dumpbin /dependents $exe;if($LASTEXITCODE -ne 0){throw 'PE dependency inspection failed'}
@@ -61,14 +61,14 @@ jobs:
             $p=Start-Process -FilePath $exe -ArgumentList $arg -WorkingDirectory $dir -PassThru
             try{if(!$p.WaitForExit(120000)){throw 'Native startup benchmark timeout'};if($p.ExitCode -ne 0 -or !(Test-Path "$dir/benchmark.txt")){throw 'Native startup benchmark failed'};Get-Content "$dir/benchmark.txt"}finally{if(!$p.HasExited){Stop-Process -Id $p.Id -Force}}
           }
-          $dest="evidence/PawCursor-v1.0.0-Windows-${{ matrix.arch }}.exe";Copy-Item -LiteralPath $exe -Destination $dest
+          $dest="evidence/ChasePaw-v1.0.0-Windows-${{ matrix.arch }}.exe";Copy-Item -LiteralPath $exe -Destination $dest
           $hash=(Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant()
-          [ordered]@{version='1.0.0';architecture='${{ matrix.arch }}';pe_machine=('0x{0:x4}' -f $machine);source_commit=(git rev-parse HEAD).Trim();base_commit=$base;brand='PawCursor';candidate_only=$true;exe=[ordered]@{name=(Split-Path $dest -Leaf);sha256=$hash;bytes=(Get-Item $dest).Length};native_unit_tests='passed';startup_bench='passed';dynamic_msvc_runtime=$false}|ConvertTo-Json -Depth 5|Set-Content evidence/build-proof.json
+          [ordered]@{version='1.0.0';architecture='${{ matrix.arch }}';pe_machine=('0x{0:x4}' -f $machine);source_commit=(git rev-parse HEAD).Trim();base_commit=$base;brand='ChasePaw';candidate_only=$true;exe=[ordered]@{name=(Split-Path $dest -Leaf);sha256=$hash;bytes=(Get-Item $dest).Length};native_unit_tests='passed';startup_bench='passed';dynamic_msvc_runtime=$false}|ConvertTo-Json -Depth 5|Set-Content evidence/build-proof.json
           Get-Content evidence/build-proof.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: pawcursor-v100-evidence-${{ matrix.arch }}
+          name: chasepaw-v100-evidence-${{ matrix.arch }}
           path: |
             evidence/*.log
             evidence/*.json
@@ -76,8 +76,8 @@ jobs:
             evidence/**/benchmark.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: pawcursor-v100-${{ matrix.arch }}
+          name: chasepaw-v100-${{ matrix.arch }}
           path: |
-            evidence/PawCursor-v1.0.0-Windows-${{ matrix.arch }}.exe
+            evidence/ChasePaw-v1.0.0-Windows-${{ matrix.arch }}.exe
             evidence/build-proof.json
             evidence/pe-dependents.txt

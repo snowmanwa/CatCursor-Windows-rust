@@ -70,4 +70,4 @@ mod audio_native;
 #[cfg(windows)] mod settings_preview;
 #[cfg(windows)] mod installation;
 #[cfg(windows)] fn main(){std::process::exit(app::entry())}
-#[cfg(not(windows))] fn main(){eprintln!("PawCursor is a native Windows program. The Linux build is for pure logic tests only.");}
+#[cfg(not(windows))] fn main(){eprintln!("ChasePaw is a native Windows program. The Linux build is for pure logic tests only.");}

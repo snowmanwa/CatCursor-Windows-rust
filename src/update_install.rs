@@ -307,7 +307,7 @@ pub fn helper_entry(args:&[String])->Option<i32>{
 }
 pub fn health_arg(args:&[String])->Option<String>{if args.len()==2&&args[0]==HEALTH&&canonical_hex(&args[1],32){Some(args[1].clone())}else{None}}
 pub fn signal_health(nonce:&str){if canonical_hex(nonce,32){if let Ok(e)=open_event(nonce,"Health",EVENT_MODIFY_STATE){let _=set(&e);}}}
-fn notify_error(msg:&str){#[cfg(test)] if fixture_enabled(){eprintln!("{msg}");return;}let title=wide_str("PawCursor · 更新 / Update");let text=wide_str(&format!("更新未正常完成。请保留原版或使用官方发布页。\nUpdate did not complete normally.\n\n{msg}"));unsafe{MessageBoxW(null_mut(),text.as_ptr(),title.as_ptr(),0x10|0x00040000);}}
+fn notify_error(msg:&str){#[cfg(test)] if fixture_enabled(){eprintln!("{msg}");return;}let title=wide_str("ChasePaw · 更新 / Update");let text=wide_str(&format!("更新未正常完成。请保留原版或使用官方发布页。\nUpdate did not complete normally.\n\n{msg}"));unsafe{MessageBoxW(null_mut(),text.as_ptr(),title.as_ptr(),0x10|0x00040000);}}
 fn install_policy()->Result<(),String>{
     #[cfg(test)] if fixture_enabled(){return Ok(())} // Only the test harness, never a release binary.
     ensure_non_elevated()

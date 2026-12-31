@@ -44,7 +44,7 @@ unsafe extern "system" fn dialog_callback(hwnd:HWND,msg:TASKDIALOG_NOTIFICATIONS
 }
 fn dialog(heading:&str,content:&str,choices:&[(i32,&str)],context:&DialogContext<'_>)->Option<i32>{
     if context.cancel.load(Ordering::Acquire){return Some(LATER);}
-    let title=wide("PawCursor");
+    let title=wide("ChasePaw");
     let heading=wide(heading);let content=wide(content);
     let labels:Vec<Vec<u16>>=choices.iter().map(|(_,s)|wide(s)).collect();
     let buttons:Vec<_>=choices.iter().zip(&labels).map(|((id,_),label)|TASKDIALOG_BUTTON{nButtonID:*id,pszButtonText:PCWSTR(label.as_ptr())}).collect();
@@ -77,7 +77,7 @@ fn failure(english:bool,release:&Release,text:&str,cancel:&AtomicBool){
     let ctx=DialogContext{cancel,progress:None,closing:Cell::new(false)};
     let choice=dialog(tr(english,"Could not prepare the update","无法准备更新"),&text,&[(BROWSER,tr(english,"Open release page","打开发布页")),(LATER,tr(english,"Close","关闭"))],&ctx);
     if !cancel.load(Ordering::Acquire){
-        let open=choice==Some(BROWSER)||choice.is_none()&&unsafe{crate::host::MessageBoxW(std::ptr::null_mut(),wide(&format!("{}\n\n{}",text,tr(english,"Open the official release page?","是否打开官方下载页？"))).as_ptr(),wide("PawCursor").as_ptr(),0x04|0x40|0x100)==6};
+        let open=choice==Some(BROWSER)||choice.is_none()&&unsafe{crate::host::MessageBoxW(std::ptr::null_mut(),wide(&format!("{}\n\n{}",text,tr(english,"Open the official release page?","是否打开官方下载页？"))).as_ptr(),wide("ChasePaw").as_ptr(),0x04|0x40|0x100)==6};
         if open{browser(release);}
     }
 }
@@ -121,7 +121,7 @@ fn workflow(english:bool,release:Option<Release>,manual:bool,cancel:Arc<AtomicBo
         tr(english,"Download:","下载大小："),asset.size as f64/1048576.,format_notes(&asset.notes),
         tr(english,"Download, verify and automatically restart. No settings or caches will be removed.","下载校验后自动更新并重启，保留设置和缓存。"));
     let context=DialogContext{cancel:&cancel,progress:None,closing:Cell::new(false)};
-    let choice=dialog(tr(english,"PawCursor update available","检测到新版本"),&body,&[
+    let choice=dialog(tr(english,"ChasePaw update available","检测到新版本"),&body,&[
         (DOWNLOAD,tr(english,"Download and update","下载并更新")),
         (BROWSER,tr(english,"Open release page","打开发布页")),
         (LATER,tr(english,"Remind me later","稍后提醒"))],&context);
@@ -172,7 +172,7 @@ mod tests{
     fn click_own_dialog(id:i32,cancel:Arc<AtomicBool>)->thread::JoinHandle<bool>{
         thread::spawn(move||{
             use windows::Win32::UI::WindowsAndMessaging::{FindWindowW,GetWindowThreadProcessId};
-            let class=wide("#32770");let title=wide("PawCursor");
+            let class=wide("#32770");let title=wide("ChasePaw");
             let start=std::time::Instant::now();
             while start.elapsed()<std::time::Duration::from_secs(8){
                 if let Ok(hwnd)=unsafe{FindWindowW(PCWSTR(class.as_ptr()),PCWSTR(title.as_ptr()))}{

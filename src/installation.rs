@@ -10,7 +10,7 @@ use windows::{core::{Interface,PCWSTR,GUID,PWSTR},Win32::{
 const NAME:&str="CatCursorRust.exe";
 // Stable PE identity: old v0.9.5 upgrade and rollback recognize this exact value.
 const PRODUCT:&str="CatCursor Rust";
-const BRAND:&str="PawCursor";
+const BRAND:&str="ChasePaw";
 const LINK:&str="CatCursorPure.lnk";
 const LEGACY_RUN:&str="Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const LEGACY_NAME:&str="CatCursorPure";
@@ -126,7 +126,7 @@ fn load_link(path:&Path)->Option<(PathBuf,String)>{unsafe{
 }}
 fn shortcut_owned(path:&Path)->bool{load_link(path).is_some_and(|(target,args)|args==STARTUP_ARG&&product_at(&target).is_some())}
 fn create_shortcut(path:&Path,target:&Path)->Result<(),String>{unsafe{
- if path.exists()&&!shortcut_owned(path){return Err("Startup shortcut already exists and does not belong to PawCursor".into())}
+ if path.exists()&&!shortcut_owned(path){return Err("Startup shortcut already exists and does not belong to ChasePaw".into())}
  let link:IShellLinkW=CoCreateInstance(&ShellLink,None,CLSCTX_INPROC_SERVER).map_err(|e|e.to_string())?;
  link.SetPath(PCWSTR(wide(target).as_ptr())).map_err(|e|e.to_string())?;
  link.SetArguments(PCWSTR(wide(STARTUP_ARG).as_ptr())).map_err(|e|e.to_string())?;
@@ -191,7 +191,7 @@ pub fn set_startup(on:bool,owner:HWND,en:bool)->Result<(),String>{
  if shortcut_owned(&shortcut){return Ok(())}
  if shortcut.exists(){return Err(text(en,"启动文件夹存在非本程序同名快捷方式。","Startup folder contains an unrelated shortcut with the same name.").into())}
  let exe=std::env::current_exe().map_err(|e|e.to_string())?;
- let self_version=product_at(&exe).ok_or("Current program is not a recognized PawCursor version")?;
+ let self_version=product_at(&exe).ok_or("Current program is not a recognized ChasePaw version")?;
  if legacy_target().is_some()&&!confirm(owner,text(en,"检测到旧版注册表 Run 启动项。是否迁移到安装目录方式？\r\n迁移成功后旧启动项会被删除。","Migrate the legacy registry Run entry to the install-directory shortcut?\r\nThe old entry will be removed after successful migration.")){return Ok(())}
  let remembered=remembered();
  let suggestion=remembered.as_ref().and_then(|p|p.parent().map(Path::to_owned)).or_else(||known_folder(&FOLDERID_UserProgramFiles)).or_else(||exe.parent().map(Path::to_owned)).ok_or("No suggested install directory")?;
@@ -201,8 +201,8 @@ pub fn set_startup(on:bool,owner:HWND,en:bool)->Result<(),String>{
   if same_path(&dest,&exe){exe.clone()}else{
    if dest.exists(){
     let existing=product_at(&dest).ok_or_else(||text(en,"文件夹已有非本程序同名文件，请选择其他位置。","That folder contains an unrelated executable with the same name. Choose another folder.").to_string())?;
-    if existing>self_version{return Err(text(en,"该目录已有更新的 PawCursor。","That folder already has a newer PawCursor.").into())}
-    if !confirm(owner,&format!("{} {}.{}.{}.{}\r\n{}",text(en,"目录中已有 PawCursor 版本","Existing PawCursor version"),existing[0],existing[1],existing[2],existing[3],text(en,"替换为当前版本？","Replace it with the current version?"))){return Ok(())}
+    if existing>self_version{return Err(text(en,"该目录已有更新的 ChasePaw。","That folder already has a newer ChasePaw.").into())}
+    if !confirm(owner,&format!("{} {}.{}.{}.{}\r\n{}",text(en,"目录中已有 ChasePaw 版本","Existing ChasePaw version"),existing[0],existing[1],existing[2],existing[3],text(en,"替换为当前版本？","Replace it with the current version?"))){return Ok(())}
    }
    let replace=dest.exists();
    if unsafe{CopyFileW(wide(&exe).as_ptr(),wide(&dest).as_ptr(),i32::from(!replace))}==0{return Err(io::Error::last_os_error().to_string())}

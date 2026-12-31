@@ -18,7 +18,7 @@ foreach($k in @('Setup','Exe','WrongArchSetup','ThirdPartyLicenses')){Set-Variab
 $reportDir=Join-Path ([IO.Path]::GetFullPath($OutDir)) 'upgrade-v095-v100'
 if(Test-Path -LiteralPath $reportDir){throw 'Upgrade report directory already exists'}
 New-Item -ItemType Directory -Force $reportDir|Out-Null
-$qa=Join-Path ([IO.Path]::GetTempPath()) ('pawcursor-upgrade-qa-'+[guid]::NewGuid().ToString('N'))
+$qa=Join-Path ([IO.Path]::GetTempPath()) ('chasepaw-upgrade-qa-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory $qa|Out-Null
 function Check([bool]$ok,[string]$why){if(-not $ok){throw $why}}
 function Hash([string]$p){return (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()}
@@ -29,7 +29,7 @@ $m=@{x64=0x8664;arm64=0xaa64}[$Arch]
 Check ((Machine $Exe) -eq $m) 'Candidate payload not native'
 $nativeInfo=[Diagnostics.FileVersionInfo]::GetVersionInfo($Exe)
 Check ($nativeInfo.ProductName -eq 'CatCursor Rust' -and $nativeInfo.ProductVersion -eq '1.0.0') 'Candidate internal compatibility product/version changed'
-Check (([Diagnostics.FileVersionInfo]::GetVersionInfo($Setup)).ProductName -eq 'PawCursor') 'Candidate Setup visible ProductName not PawCursor'
+Check (([Diagnostics.FileVersionInfo]::GetVersionInfo($Setup)).ProductName -eq 'ChasePaw') 'Candidate Setup visible ProductName not ChasePaw'
 
 # Authenticate the old setup/payload against immutable public v0.9.5 manifest
 # and checksum-file byte digests. Optional supplied files still get every check.
@@ -73,11 +73,11 @@ Check ([IO.Path]::GetPathRoot($profile) -eq 'C:\') 'Expected disposable C: user 
 $programs=[Environment]::GetFolderPath('Programs')
 $desktop=[Environment]::GetFolderPath('DesktopDirectory')
 $startup=Join-Path ([Environment]::GetFolderPath('Startup')) 'CatCursorPure.lnk'
-$legacyDesktop=Join-Path $desktop 'CatCursor Rust.lnk';$newDesktop=Join-Path $desktop 'PawCursor.lnk'
+$legacyDesktop=Join-Path $desktop 'CatCursor Rust.lnk';$newDesktop=Join-Path $desktop 'ChasePaw.lnk'
 $defaultDir=Join-Path $profile 'Programs\CatCursor Rust'
-$customDir=Join-Path $profile ('Programs\PawCursor-UpgradeQa-'+[guid]::NewGuid().ToString('N'))
-$altDir=Join-Path $profile ('Programs\PawCursor-RejectQa-'+[guid]::NewGuid().ToString('N'))
-$customGroup='PawCursor-Qa-'+[guid]::NewGuid().ToString('N')
+$customDir=Join-Path $profile ('Programs\ChasePaw-UpgradeQa-'+[guid]::NewGuid().ToString('N'))
+$altDir=Join-Path $profile ('Programs\ChasePaw-RejectQa-'+[guid]::NewGuid().ToString('N'))
+$customGroup='ChasePaw-Qa-'+[guid]::NewGuid().ToString('N')
 $data=Join-Path $profile 'CatCursorPure';$legacyData=Join-Path $profile 'CatCursorRust';$upstreamData=Join-Path $profile 'CatCursor'
 $regRoot='Software\Microsoft\Windows\CurrentVersion\Uninstall';$appKey='CatCursor.Rust_is1';$runKey='Software\Microsoft\Windows\CurrentVersion\Run';$runName='CatCursorPure'
 $base=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser,[Microsoft.Win32.RegistryView]::Registry64)
@@ -97,7 +97,7 @@ function Reg-Count([string]$dir){
    try{if($k){foreach($n in $k.GetSubKeyNames()){$sub=$k.OpenSubKey($n);if(-not $sub){continue};try{
     $name=[string]$sub.GetValue('DisplayName');$loc=[string]$sub.GetValue('InstallLocation')
     $matchLoc=$false;if($loc){try{$matchLoc=SamePath $loc $dir}catch{}}
-    if($n -eq $appKey -or $name -in @('CatCursor Rust','PawCursor') -or $matchLoc){
+    if($n -eq $appKey -or $name -in @('CatCursor Rust','ChasePaw') -or $matchLoc){
      $key="$hive/$n";$val="$name|$loc|$([string]$sub.GetValue('DisplayVersion'))"
      if($found.ContainsKey($key)){Check ($found[$key] -eq $val) ('Divergent registry views: '+$key)}else{$found[$key]=$val}
     }
@@ -213,7 +213,7 @@ $foreignBrandHash=$null;$fixtureCreated=$false
 try{
  Check ($null -eq (Read-Reg) -and (Reg-Count $defaultDir).Count -eq 0) 'Existing app registration; refusing nonisolated install'
  Check ((-not(Test-Path -LiteralPath $startup)) -and ($run.GetValueNames() -notcontains $runName)) 'Existing startup setting; refusing overwrite'
- foreach($p in @($defaultDir,$customDir,$altDir,$data,$legacyData,$upstreamData,$legacyDesktop,$newDesktop,(Join-Path $programs 'CatCursor Rust'),(Join-Path $programs 'PawCursor'),(Join-Path $programs $customGroup))){Check (-not(Test-Path -LiteralPath $p)) ('Existing path in profile: '+$p)}
+ foreach($p in @($defaultDir,$customDir,$altDir,$data,$legacyData,$upstreamData,$legacyDesktop,$newDesktop,(Join-Path $programs 'CatCursor Rust'),(Join-Path $programs 'ChasePaw'),(Join-Path $programs $customGroup))){Check (-not(Test-Path -LiteralPath $p)) ('Existing path in profile: '+$p)}
  $fixtureCreated=$true
  foreach($p in @($data,$legacyData,$upstreamData)){New-Item -ItemType Directory $p|Out-Null}
  $utf8=[Text.UTF8Encoding]::new($false)
@@ -245,19 +245,19 @@ try{
  Assert-OldUnchanged $defaultDir $legacyMenuHash $legacyDesktopHash
  # Ordinary default install/upgrade: no /DIR forcing the result.
  Check ((Invoke-Setup $Setup '/TASKS=desktopicon /LANG=english' 'candidate-upgrade-default') -eq 0) 'v095 -> v100 upgrade failed'
- Verify-Installed $defaultDir $sourceSha '1.0.0' 'PawCursor' 'PawCursor'
+ Verify-Installed $defaultDir $sourceSha '1.0.0' 'ChasePaw' 'ChasePaw'
  Verify-Data;Verify-Startup
- Check ((Owned-Link (Menu-Link 'PawCursor' 'PawCursor') $defaultApp) -and (Owned-Link $newDesktop $defaultApp)) 'New owned display shortcuts incorrect'
+ Check ((Owned-Link (Menu-Link 'ChasePaw' 'ChasePaw') $defaultApp) -and (Owned-Link $newDesktop $defaultApp)) 'New owned display shortcuts incorrect'
  Check ((-not(Test-Path -LiteralPath (Menu-Link 'CatCursor Rust' 'CatCursor Rust'))) -and (-not(Test-Path -LiteralPath $legacyDesktop))) 'Duplicate old owned display shortcuts retained'
- $newMenuHash=Hash (Menu-Link 'PawCursor' 'PawCursor');$newDesktopHash=Hash $newDesktop
+ $newMenuHash=Hash (Menu-Link 'ChasePaw' 'ChasePaw');$newDesktopHash=Hash $newDesktop
  # The OLD released installer must refuse a downgrade of the actual v100 EXE.
  Check ((Invoke-Setup $oldSetup '/TASKS=desktopicon /LANG=english' 'v095-downgrade-reject') -ne 0) 'Official old Setup accepted downgrade'
- Verify-Installed $defaultDir $sourceSha '1.0.0' 'PawCursor' 'PawCursor';Verify-Data;Verify-Startup
- Check ((Hash (Menu-Link 'PawCursor' 'PawCursor')) -eq $newMenuHash -and (Hash $newDesktop) -eq $newDesktopHash) 'Rejected downgrade changed new display shortcuts'
+ Verify-Installed $defaultDir $sourceSha '1.0.0' 'ChasePaw' 'ChasePaw';Verify-Data;Verify-Startup
+ Check ((Hash (Menu-Link 'ChasePaw' 'ChasePaw')) -eq $newMenuHash -and (Hash $newDesktop) -eq $newDesktopHash) 'Rejected downgrade changed new display shortcuts'
  Run-NativeSmoke $defaultDir;Verify-Data
  Uninstall $defaultDir 'candidate-uninstall-owned'
  Check ((-not(Test-Path -LiteralPath $startup)) -and ($run.GetValueNames() -notcontains $runName)) 'Owned legacy startup link/Run value not removed'
- Check ((-not(Test-Path -LiteralPath (Menu-Link 'PawCursor' 'PawCursor'))) -and (-not(Test-Path -LiteralPath $newDesktop))) 'Owned new display shortcuts not removed'
+ Check ((-not(Test-Path -LiteralPath (Menu-Link 'ChasePaw' 'ChasePaw'))) -and (-not(Test-Path -LiteralPath $newDesktop))) 'Owned new display shortcuts not removed'
 
  # Custom old path/group must be reused without explicit /DIR or /GROUP.
  Check ((Invoke-Setup $oldSetup ('/DIR="'+$customDir+'" /GROUP="'+$customGroup+'" /TASKS=desktopicon /LANG=english') 'v095-custom') -eq 0) 'Official custom-path old Setup failed'
@@ -268,14 +268,14 @@ try{
  Write-Link $newDesktop $foreign ''
  $script:foreignBrandHash=Hash $newDesktop
  Check ((Invoke-Setup $Setup '/TASKS=desktopicon /LANG=chinesesimplified' 'candidate-custom-upgrade-foreign') -eq 0) 'Custom directory/group upgrade failed'
- Verify-Installed $customDir $sourceSha '1.0.0' 'PawCursor' $customGroup
+ Verify-Installed $customDir $sourceSha '1.0.0' 'ChasePaw' $customGroup
  Verify-Data;Verify-Startup
- Check ((Owned-Link (Menu-Link $customGroup 'PawCursor') $customApp) -and (-not(Test-Path -LiteralPath (Menu-Link $customGroup 'CatCursor Rust')))) 'Custom-group old/new owned label migration failed'
+ Check ((Owned-Link (Menu-Link $customGroup 'ChasePaw') $customApp) -and (-not(Test-Path -LiteralPath (Menu-Link $customGroup 'CatCursor Rust')))) 'Custom-group old/new owned label migration failed'
  Check ((Hash $newDesktop) -eq $script:foreignBrandHash -and (Owned-Link $legacyDesktop $customApp)) 'Foreign branded link overwritten or last owned old desktop link removed'
  Uninstall $customDir 'candidate-uninstall-foreign'
  Verify-Startup
  Check ((Hash $newDesktop) -eq $script:foreignBrandHash) 'Foreign branded desktop link lost on uninstall'
- Check ((-not(Test-Path -LiteralPath (Menu-Link $customGroup 'PawCursor'))) -and (-not(Test-Path -LiteralPath $legacyDesktop))) 'Owned custom upgrade links retained after uninstall'
+ Check ((-not(Test-Path -LiteralPath (Menu-Link $customGroup 'ChasePaw'))) -and (-not(Test-Path -LiteralPath $legacyDesktop))) 'Owned custom upgrade links retained after uninstall'
 
  $summary=[ordered]@{source_commit=$SourceCommit;architecture=$Arch;official_old_release='v0.9.5';old_release_manifest_sha256=(Hash $oldManifest);old_release_checksums_sha256=(Hash $oldSums);old_setup_sha256=$oldSetupSha;old_exe_sha256=$oldSha;candidate_setup_sha256=$setupSha;candidate_exe_sha256=$sourceSha;wrong_arch_setup_sha256=$wrongSha;third_party_sha256=$licenseSha;actual_old_cache=$cache;preserved_data_files=$script:files.Count;default_in_place_upgrade=$true;custom_path_and_group_preserved=$true;same_appid_one_registration=$true;exact_payload_native_smoke=$true;owned_startup_unchanged_then_removed=$true;foreign_startup_preserved=$true;old_owned_shortcuts_migrated_without_duplicates=$true;foreign_new_display_link_preserved=$true;wrong_arch_rejected=$true;downgrade_rejected=$true;different_install_path_rejected=$true;mutex_failed_preflight_preserved_old_install=$true;uninstall_preserved_prefs_and_actual_cache=$true;transactional_mid_install_failure_tested=$false}
  $summary|ConvertTo-Json -Depth 8|Set-Content -Encoding utf8 (Join-Path $reportDir 'upgrade-proof.json')
