@@ -1,0 +1,85 @@
+name: Isolated v1.0.1 DIB trial executable (not release)
+on:
+  push:
+    branches: ['test/v101-dib-build']
+    paths: ['.github/workflows/qa-v101-dib-trial-build.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      PRODUCT: f02fb456fcdb69594ed6f04f665bcbc44fcd7cec
+      BASELINE: 8a7ebbd55082d1dd627bdc917dbf86eb40d0a99b
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact separate product source and build native release binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'X64'){throw 'Wrong test host architecture'}
+          $workflow=(git rev-parse HEAD).Trim()
+          $diff=@(git diff --name-only $env:PRODUCT HEAD)
+          if($LASTEXITCODE -ne 0 -or $diff.Count -ne 1 -or $diff[0] -ne '.github/workflows/qa-v101-dib-trial-build.yml'){throw 'Experiment build workflow checkout differs beyond its one workflow file'}
+          $prodDiff=@(git diff --name-only $env:BASELINE $env:PRODUCT)
+          if($LASTEXITCODE -ne 0 -or $prodDiff.Count -ne 2 -or ($prodDiff -notcontains 'src/pet.rs') -or ($prodDiff -notcontains 'src/render.rs')){throw 'Product changes exceed DIB experiment'}
+          git checkout --detach $env:PRODUCT
+          if($LASTEXITCODE -ne 0 -or (git rev-parse HEAD).Trim() -ne $env:PRODUCT){throw 'Wrong experiment checkout'}
+          ./qa/v092/init-msvc.ps1 -TargetArch x64
+          New-Item -ItemType Directory trial-proof|Out-Null
+          $rust=@(rustc -vV);if($LASTEXITCODE -ne 0){throw 'Missing rustc'}
+          $cargo=(cargo --version);if($LASTEXITCODE -ne 0){throw 'Missing cargo'}
+          $os=Get-CimInstance Win32_OperatingSystem|Select Caption,Version,BuildNumber
+          $cpu=Get-CimInstance Win32_Processor|Select Name,NumberOfCores,NumberOfLogicalProcessors
+          $cl=(Get-Item (Get-Command cl.exe).Source).VersionInfo.FileVersion
+          $link=(Get-Item (Get-Command link.exe).Source).VersionInfo.FileVersion
+          $rc=(Get-Item (Get-Command rc.exe).Source).VersionInfo.FileVersion
+          $tools=[ordered]@{rustc=$rust;cargo=$cargo;msvc_cl=$cl;msvc_link=$link;rc=$rc;vs_tools=$env:VCToolsVersion;windows_sdk=$env:WindowsSDKVersion;os=$os;cpu=$cpu;target=$env:TARGET;rustflags=$env:RUSTFLAGS}
+          cargo build --locked --release --target $env:TARGET --bin CatCursorRust 2>&1|Tee-Object trial-proof/build.log
+          if($LASTEXITCODE -ne 0){throw 'DIB trial native release compile failed'}
+          git diff --exit-code $env:PRODUCT -- src Cargo.toml Cargo.lock assets resources build.rs
+          if($LASTEXITCODE -ne 0){throw 'Production inputs changed during compilation'}
+          $exe=(Resolve-Path "target/$env:TARGET/release/CatCursorRust.exe").Path
+          $meta=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+          if($meta.ProductVersion -ne '1.0.1' -or $meta.FileVersion -ne '1.0.1' -or $meta.ProductName -ne 'CatCursor Rust' -or $meta.FileDescription -ne 'ChasePaw for Windows'){throw 'Unexpected PE product metadata'}
+          $r=[IO.BinaryReader]::new([IO.File]::OpenRead($exe))
+          try {
+            if($r.ReadUInt16() -ne 0x5a4d){throw 'Not MZ'}
+            $r.BaseStream.Position=0x3c;$off=$r.ReadUInt32()
+            if($off -lt 64 -or $off+94 -gt $r.BaseStream.Length){throw 'Invalid PE offset'}
+            $r.BaseStream.Position=$off
+            if($r.ReadUInt32() -ne 0x4550 -or $r.ReadUInt16() -ne 0x8664){throw 'Not native x64 PE'}
+            $r.BaseStream.Position=$off+22;$flags=$r.ReadUInt16()
+            if(($flags -band 2) -eq 0 -or ($flags -band 0x2000) -ne 0 -or $r.ReadUInt16() -ne 0x20b){throw 'Not native PE32+ EXE'}
+            $r.BaseStream.Position=$off+24+68;if($r.ReadUInt16() -ne 2){throw 'Not GUI'}
+          } finally {$r.Dispose()}
+          $deps=& dumpbin /dependents $exe
+          if($LASTEXITCODE -ne 0){throw 'Dependency inspection failed'}
+          $deps|Set-Content trial-proof/pe-dependents.txt
+          if(($deps -join "\n") -match '(?i)(VCRUNTIME|MSVCP|MSVCR)[0-9]+[^\s]*\.dll'){throw 'Unexpected dynamic MSVC runtime'}
+          $dest='trial-proof/CatCursorRust.exe'
+          Copy-Item -LiteralPath $exe -Destination $dest
+          $hash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash){throw 'Trial upload copy SHA mismatch'}
+          [ordered]@{scope='DIB capacity reuse A/B experiment only, not a release candidate';version='1.0.1';architecture='x64';pe_machine='0x8664';source_commit=$env:PRODUCT;baseline_source_commit=$env:BASELINE;workflow_commit=$workflow;independent_dib_validation_run=52967513758;dynamic_msvc_runtime=$false;published=$false;exe=[ordered]@{name='CatCursorRust.exe';sha256=$hash;bytes=(Get-Item $dest).Length};toolchain=$tools}|ConvertTo-Json -Depth 8|Tee-Object trial-proof/build-proof.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: chasepaw-v101-dib-trial-evidence-x64
+          path: |
+            trial-proof/build.log
+            trial-proof/build-proof.json
+            trial-proof/pe-dependents.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: chasepaw-v101-dib-trial-x64
+          path: |
+            trial-proof/CatCursorRust.exe
+            trial-proof/build-proof.json
+            trial-proof/pe-dependents.txt
+          if-no-files-found: error
