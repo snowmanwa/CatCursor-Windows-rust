@@ -7,11 +7,17 @@ $vs=(& $vswhere -latest -products '*' -requires $component -property installatio
 if(!$vs){throw 'MSVC C++ tools unavailable'}
 $vcvars=Join-Path $vs 'VC/Auxiliary/Build/vcvarsall.bat'
 $vcarg=if($TargetArch -eq 'arm64' -and [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -eq 'X64'){'amd64_arm64'}else{$TargetArch}
-$batch=Join-Path $env:RUNNER_TEMP 'catcursor-v092-msvc.cmd'
-@('@echo off', ('call "'+$vcvars+'" '+$vcarg+' >nul'), 'if errorlevel 1 exit /b 1', 'set') | Set-Content -Encoding ascii $batch
-$lines=& cmd.exe /d /c $batch
-if($LASTEXITCODE -ne 0){throw 'MSVC initialization failed'}
-foreach($line in $lines){if($line -match '^([^=]+)=(.*)$'){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')}}
+# RUNNER_TEMP is a CI convenience, not a requirement for an ordinary Windows checkout.
+$tempRoot=if($env:RUNNER_TEMP -and (Test-Path -LiteralPath $env:RUNNER_TEMP -PathType Container)){$env:RUNNER_TEMP}else{[IO.Path]::GetTempPath()}
+$batch=Join-Path $tempRoot ('chasepaw-msvc-'+[guid]::NewGuid().ToString('N')+'.cmd')
+try {
+ @('@echo off', ('call "'+$vcvars+'" '+$vcarg+' >nul'), 'if errorlevel 1 exit /b 1', 'set') | Set-Content -Encoding ascii -LiteralPath $batch
+ $lines=& cmd.exe /d /c $batch
+ if($LASTEXITCODE -ne 0){throw 'MSVC initialization failed'}
+ foreach($line in $lines){if($line -match '^([^=]+)=(.*)$'){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')}}
+} finally {
+ if(Test-Path -LiteralPath $batch){Remove-Item -LiteralPath $batch -Force}
+}
 $target=if($TargetArch -eq 'arm64'){'aarch64-pc-windows-msvc'}else{'x86_64-pc-windows-msvc'}
 rustup target add $target
 if($LASTEXITCODE -ne 0){throw 'Rust target setup failed'}

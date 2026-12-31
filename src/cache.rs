@@ -7,6 +7,7 @@ use std::{collections::HashMap,fs::{self,File,OpenOptions},io::{Read,Write,Seek,
 // pixels. A different pack digest has a different namespace AND header;
 // changing renderer semantics independently of the pack requires a new REV.
 use crate::m2::embedded::EMBEDDED_PACK_SHA256;
+use sha2::{Digest,Sha256};
 // Keep x64 cache identity byte-for-byte compatible. ARM64 uses a distinct
 // raster-cache namespace and magic; never mix native and emulated D2D pixels.
 #[cfg(not(target_arch="aarch64"))]
@@ -15,6 +16,10 @@ const MAGIC:&[u8;8]=b"CCRP0009";
 const MAGIC:&[u8;8]=b"CCRA0009";
 const REV:&str="frame-cache-v9";
 const HEADER_BYTES:u64=24+64;
+// Optional, disposable index; canonical v9 pack bytes remain unchanged.
+const INDEX_MAGIC:&[u8;8]=b"CCRI0001";
+const INDEX_FIXED:u64=8+8+8+4+HEADER_BYTES+32;
+const INDEX_RECORD:u64=32;
 pub fn cache_namespace()->String{if cfg!(target_arch="aarch64"){format!("{REV}-{EMBEDDED_PACK_SHA256}-arm64")}else{format!("{REV}-{EMBEDDED_PACK_SHA256}")}}
 const MAX_IMAGE:u32=1024;
 const MAX_ENCODED:usize=5*1024*1024;
@@ -32,7 +37,7 @@ static STAGING_SEQ:AtomicU64=AtomicU64::new(0);
 #[derive(Clone,Copy,Debug,Default)] pub struct BakeStatus {pub state:i32,pub total:i32,pub done:i32,pub coat:i32,pub scale:f64}
 #[derive(Clone,Copy,Debug,Hash,PartialEq,Eq)] struct Target{coat:u8,scale:u64}
 impl Target{fn new(coat:u8,scale:f64)->Option<Self>{if coat>14||!scale.is_finite()||scale<=0.||scale>20.{return None}Some(Self{coat,scale:scale.to_bits()})}fn value(self)->f64{f64::from_bits(self.scale)}fn file(self)->String{format!("cat-{}-{:016x}.ccrp",self.coat,self.scale)}}
-#[derive(Clone,Copy)] struct Record{x:i32,y:i32,w:u32,h:u32,off:u64,len:u32}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)] struct Record{x:i32,y:i32,w:u32,h:u32,off:u64,len:u32}
 // The same validated read-only descriptor serves all LRU misses. A ready
 // Disk always owns its reader; only the coordinator's rare sharing fallback
 // temporarily drops it before publication. Cancel/target switch drops it.
@@ -61,16 +66,16 @@ impl Memory{
   self.clock=self.clock.wrapping_add(1);self.bytes+=n;self.entries.insert(key,Entry{frame,used:self.clock,bytes:n});
  }
 }
-#[derive(Clone,Copy)] struct Job{generation:u64,target:Target,workers:usize}
+#[derive(Clone,Copy)] struct Job{generation:u64,target:Target,workers:usize,repair:bool,not_before:Option<Instant>}
 struct Signal{pending:Option<Job>,stop:bool,status:BakeStatus,ready:Option<(u64,Disk)>}
 struct Shared{generation:AtomicU64,signal:Mutex<Signal>,wake:Condvar,chosen:AtomicUsize,live:AtomicUsize,elapsed_ms:AtomicU64,running:AtomicBool}
 fn lock(s:&Shared)->std::sync::MutexGuard<'_,Signal>{s.signal.lock().unwrap_or_else(|e|e.into_inner())}
 fn active(s:&Shared,j:Job)->bool{s.generation.load(Ordering::Acquire)==j.generation}
 fn root_dir()->Option<PathBuf>{std::env::var_os("LOCALAPPDATA").filter(|v|!v.is_empty()).map(|p|PathBuf::from(p).join("CatCursorPure").join(cache_namespace()))}
 fn ioerr(e:std::io::Error)->String{e.to_string()}
-fn read_u32(f:&mut File)->Result<u32,String>{let mut b=[0;4];f.read_exact(&mut b).map_err(ioerr)?;Ok(u32::from_le_bytes(b))}
+fn read_u32(f:&mut impl Read)->Result<u32,String>{let mut b=[0;4];f.read_exact(&mut b).map_err(ioerr)?;Ok(u32::from_le_bytes(b))}
 fn write_u32(f:&mut impl Write,v:u32)->Result<(),String>{f.write_all(&v.to_le_bytes()).map_err(ioerr)}
-fn read_u64(f:&mut File)->Result<u64,String>{let mut b=[0;8];f.read_exact(&mut b).map_err(ioerr)?;Ok(u64::from_le_bytes(b))}
+fn read_u64(f:&mut impl Read)->Result<u64,String>{let mut b=[0;8];f.read_exact(&mut b).map_err(ioerr)?;Ok(u64::from_le_bytes(b))}
 fn write_u64(f:&mut impl Write,v:u64)->Result<(),String>{f.write_all(&v.to_le_bytes()).map_err(ioerr)}
 fn write_header(f:&mut impl Write,t:Target,count:usize)->Result<(),String>{
  f.write_all(MAGIC).map_err(ioerr)?;write_u32(f,t.coat as u32)?;write_u64(f,t.scale)?;write_u32(f,count as u32)?;
@@ -103,19 +108,107 @@ fn decode(data:&[u8],r:Record)->Result<Frame,String>{
  if let Some(bgra)=decode_rgba8_fast(data,r){return Frame::from_pixels(r.w,r.h,r.x,r.y,bgra)}
  decode_tiny_skia(data,r)
 }
-fn inspect(path:&Path,t:Target)->Result<Disk,String>{let mut f=File::open(path).map_err(ioerr)?;let size=f.metadata().map_err(ioerr)?.len();if size>MAX_FILE||size<24{return Err("invalid cache length".into())}let mut magic=[0;8];f.read_exact(&mut magic).map_err(ioerr)?;if &magic!=MAGIC||size<HEADER_BYTES{return Err("unsupported cache header".into())}let ids=frame_ids(t.coat);if read_u32(&mut f)?!=t.coat as u32||read_u64(&mut f)?!=t.scale||read_u32(&mut f)?!=ids.len() as u32{return Err("unsupported cache header".into())}let mut digest=[0u8;64];f.read_exact(&mut digest).map_err(ioerr)?;if digest.as_slice()!=EMBEDDED_PACK_SHA256.as_bytes(){return Err("cache pack identity mismatch".into())}let mut records=HashMap::with_capacity(ids.len());for expected in ids{let id=read_u32(&mut f)?;let x=read_u32(&mut f)? as i32;let y=read_u32(&mut f)? as i32;let w=read_u32(&mut f)?;let h=read_u32(&mut f)?;let len=read_u32(&mut f)?;let off=f.stream_position().map_err(ioerr)?;let end=off.checked_add(len as u64).ok_or("cache overflow")?;if id!=expected||!valid_dims(w,h)||x.unsigned_abs()>4096||y.unsigned_abs()>4096||len<24||len as usize>MAX_ENCODED||end>size{return Err("invalid cache record".into())}let mut header=[0;24];f.read_exact(&mut header).map_err(ioerr)?;if !png_size(&header,w,h){return Err("invalid cache PNG header".into())}records.insert(id,Record{x,y,w,h,off,len});f.seek(SeekFrom::Start(end)).map_err(ioerr)?;}if f.stream_position().map_err(ioerr)?!=size{return Err("unexpected cache trailing data".into())}Ok(Disk{path:path.to_owned(),records,reader:Some(f)})}
+// The sidecar is bound to the real v9 header, size, and modification timestamp.
+// Its checksum detects torn/corrupt writes, not adversarial authentication.
+// Each actual requested record and PNG still undergoes validation.
+fn stamp(f:&File)->Result<(u64,u64,u32),String>{
+ let m=f.metadata().map_err(ioerr)?;let t=m.modified().map_err(ioerr)?.duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?;
+ Ok((m.len(),t.as_secs(),t.subsec_nanos()))
+}
+fn index_path(path:&Path)->PathBuf{path.with_extension("ccri")}
+fn header(f:&mut impl Read,t:Target,count:usize,size:u64)->Result<(),String>{
+ if !(24..=MAX_FILE).contains(&size){return Err("invalid cache length".into())}
+ let mut magic=[0;8];f.read_exact(&mut magic).map_err(ioerr)?;
+ if &magic!=MAGIC||size<HEADER_BYTES||read_u32(f)?!=t.coat as u32||read_u64(f)?!=t.scale||read_u32(f)?!=count as u32{return Err("unsupported cache header".into())}
+ let mut digest=[0u8;64];f.read_exact(&mut digest).map_err(ioerr)?;
+ if digest.as_slice()!=EMBEDDED_PACK_SHA256.as_bytes(){return Err("cache pack identity mismatch".into())}Ok(())
+}
+fn record(f:&mut impl Read,expected:u32,off:u64,size:u64)->Result<Record,String>{
+ let mut b=[0u8;24];f.read_exact(&mut b).map_err(ioerr)?;let u=|i:usize|u32::from_le_bytes(b[i*4..i*4+4].try_into().unwrap());let id=u(0);let x=u(1) as i32;let y=u(2) as i32;let w=u(3);let h=u(4);let len=u(5);
+ let end=off.checked_add(len as u64).ok_or("cache overflow")?;
+ if id!=expected||!valid_dims(w,h)||x.unsigned_abs()>4096||y.unsigned_abs()>4096||len<24||len as usize>MAX_ENCODED||end>size{return Err("invalid cache record".into())}
+ Ok(Record{x,y,w,h,off,len})
+}
+fn inspect(path:&Path,t:Target)->Result<Disk,String>{inspect_checked(path,t,None)}
+fn inspect_checked(path:&Path,t:Target,job:Option<(&Shared,Job)>)->Result<Disk,String>{
+ if job.is_some_and(|(s,j)|!active(s,j)){return Err("cancelled".into())}
+ let mut f=File::open(path).map_err(ioerr)?;let size=f.metadata().map_err(ioerr)?.len();let ids=frame_ids(t.coat);header(&mut f,t,ids.len(),size)?;
+ let mut records=HashMap::with_capacity(ids.len());let mut pos=HEADER_BYTES;
+ for (i,id) in ids.into_iter().enumerate(){if i%64==0&&job.is_some_and(|(s,j)|!active(s,j)){return Err("cancelled".into())}let r=record(&mut f,id,pos+24,size)?;let mut h=[0;24];f.read_exact(&mut h).map_err(ioerr)?;
+  if !png_size(&h,r.w,r.h){return Err("invalid cache PNG header".into())}
+  pos=r.off+u64::from(r.len);f.seek(SeekFrom::Start(pos)).map_err(ioerr)?;records.insert(id,r);
+ }
+ if pos!=size{return Err("unexpected cache trailing data".into())}Ok(Disk{path:path.to_owned(),records,reader:Some(f)})
+}
+fn inspect_index(path:&Path,t:Target)->Result<Disk,String>{
+ let mut f=File::open(path).map_err(ioerr)?;let actual=stamp(&f)?;let ids=frame_ids(t.coat);
+ header(&mut f,t,ids.len(),actual.0)?;
+ let expected=INDEX_FIXED+INDEX_RECORD*ids.len() as u64;
+ let idx=File::open(index_path(path)).map_err(ioerr)?;
+ if idx.metadata().map_err(ioerr)?.len()!=expected{return Err("invalid cache index size".into())}
+ let mut bytes=Vec::with_capacity(expected as usize);idx.take(expected+1).read_to_end(&mut bytes).map_err(ioerr)?;
+ if bytes.len()!=expected as usize{return Err("invalid cache index length".into())}
+ let (body,digest)=bytes.split_at(bytes.len()-32);
+ if &Sha256::digest(body)[..]!=digest{return Err("cache index checksum mismatch".into())}
+ let mut input=std::io::Cursor::new(body);
+ let mut magic=[0;8];input.read_exact(&mut magic).map_err(ioerr)?;
+ if &magic!=INDEX_MAGIC||(read_u64(&mut input)?,read_u64(&mut input)?,read_u32(&mut input)?)!=actual{return Err("cache index identity mismatch".into())}
+ header(&mut input,t,ids.len(),actual.0)?;
+ let mut records=HashMap::with_capacity(ids.len());let mut pos=HEADER_BYTES;
+ for id in ids{let off=read_u64(&mut input)?;if off!=pos+24{return Err("noncanonical cache index offset".into())}
+  let r=record(&mut input,id,off,actual.0)?;pos=r.off+u64::from(r.len);records.insert(id,r);}
+ if pos!=actual.0||input.position()!=body.len() as u64||stamp(&f)?!=actual{return Err("stale cache index".into())}
+ Ok(Disk{path:path.to_owned(),records,reader:Some(f)})
+}
+fn save_index(d:&Disk,t:Target)->Result<(),String>{
+ let f=d.reader.as_ref().ok_or("cache reader absent")?;let (size,sec,nano)=stamp(f)?;
+ let ids=frame_ids(t.coat);let mut out=Vec::with_capacity((INDEX_FIXED+INDEX_RECORD*ids.len() as u64) as usize);
+ out.extend_from_slice(INDEX_MAGIC);write_u64(&mut out,size)?;write_u64(&mut out,sec)?;write_u32(&mut out,nano)?;write_header(&mut out,t,ids.len())?;
+ let mut pos=HEADER_BYTES;
+ for id in ids{let r=d.records.get(&id).ok_or("missing index record")?;
+  if r.off!=pos+24{return Err("noncanonical cache index".into())}
+  write_u64(&mut out,r.off)?;for v in [id,r.x as u32,r.y as u32,r.w,r.h,r.len]{write_u32(&mut out,v)?}pos=r.off+u64::from(r.len);
+ }
+ if pos!=size||stamp(f)?!=(size,sec,nano){return Err("cache changed while indexing".into())}
+ let digest=Sha256::digest(&out);out.extend_from_slice(&digest);
+ let seq=STAGING_SEQ.fetch_add(1,Ordering::Relaxed);let tmp=d.path.with_extension(format!("idx-{}-{seq}.tmp",std::process::id()));
+ let mut guard=StagingGuard(None);
+ let mut out_file=OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(ioerr)?;guard.0=Some(tmp.clone());
+ out_file.write_all(&out).map_err(ioerr)?;out_file.sync_all().map_err(ioerr)?;drop(out_file);
+ fs::rename(&tmp,index_path(&d.path)).map_err(ioerr)?;
+ guard.0=None;Ok(())
+}
+#[cfg(test)]fn inspect_and_index(path:&Path,t:Target)->Result<Disk,String>{inspect_and_index_checked(path,t,None)}
+fn inspect_and_index_checked(path:&Path,t:Target,job:Option<(&Shared,Job)>)->Result<Disk,String>{
+ if job.is_some_and(|(s,j)|!active(s,j)){return Err("cancelled".into())}
+ if let Ok(d)=inspect_index(path,t){return Ok(d)}
+ let d=inspect_checked(path,t,job)?;
+ if job.is_some_and(|(s,j)|!active(s,j)){return Err("cancelled".into())}
+ // Index failure must not invalidate a good legacy pack.
+ let _=save_index(&d,t);Ok(d)
+}
 impl Disk{
  fn load(&mut self,id:u32)->Result<Option<Frame>,String>{
   let Some(r)=self.records.get(&id).copied()else{return Ok(None)};
-  // No path reopen (or TOCTOU substitution) on a normal read. Seek and
-  // decode remain unchanged; malformed bytes on this open file still fail.
   let f=self.reader.as_mut().ok_or("validated cache reader absent")?;
-  f.seek(SeekFrom::Start(r.off)).map_err(ioerr)?;
-  let mut data=vec![0;r.len as usize];f.read_exact(&mut data).map_err(ioerr)?;
-  decode(&data,r).map(Some)
+  f.seek(SeekFrom::Start(r.off.checked_sub(24).ok_or("cache record offset")?)).map_err(ioerr)?;
+  let mut data=vec![0;24+r.len as usize];f.read_exact(&mut data).map_err(ioerr)?;
+  if record(&mut &data[..24],id,r.off,MAX_FILE)?!=r{return Err("cache record changed".into())}
+  decode(&data[24..],r).map(Some)
  }
 }
-fn prune(dir:&Path,keep:&Path){let Ok(entries)=fs::read_dir(dir)else{return};let mut items:Vec<_>=entries.flatten().filter_map(|e|{let p=e.path();let n=p.file_name()?.to_str()?;if !n.starts_with("cat-")||!n.ends_with(".ccrp"){return None}let m=e.metadata().ok()?;if !m.is_file(){return None}Some((m.modified().ok(),m.len(),p))}).collect();items.sort_by_key(|e|e.0);let mut bytes=items.iter().map(|x|x.1).sum::<u64>();let mut n=items.len();for (_,size,path) in items{if bytes<=MAX_DISK&&n<=8{break}if path!=keep&&fs::remove_file(path).is_ok(){bytes=bytes.saturating_sub(size);n-=1}}}
+fn prune_guarded(dir:&Path,keep:&Path,job:Option<(&Shared,Job)>){
+ let Ok(entries)=fs::read_dir(dir)else{return};let mut items:Vec<_>=entries.flatten().filter_map(|e|{let p=e.path();let n=p.file_name()?.to_str()?;if !n.starts_with("cat-")||!n.ends_with(".ccrp"){return None}let m=e.metadata().ok()?;if !m.is_file(){return None}let index_bytes=fs::metadata(index_path(&p)).ok().filter(|x|x.is_file()).map_or(0,|x|x.len());Some((m.modified().ok(),m.len().saturating_add(index_bytes),p))}).collect();
+ items.sort_by_key(|e|e.0);let mut bytes=items.iter().map(|x|x.1).sum::<u64>();let mut n=items.len();
+ for (_,size,path) in items{
+  if bytes<=MAX_DISK&&n<=8{break}if path==keep{continue}
+  // Enumerating and sorting never holds the UI signal lock. Guard each unlink
+  // separately so obsolete work cannot evict the newly selected target.
+  let _lock=job.map(|(s,_)|lock(s));if job.is_some_and(|(s,j)|!active(s,j)){break}
+  if fs::remove_file(&path).is_ok(){let _=fs::remove_file(index_path(&path));bytes=bytes.saturating_sub(size);n-=1}
+ }
+}
+#[cfg(test)]fn prune(dir:&Path,keep:&Path){prune_guarded(dir,keep,None)}
 // Once a staging file is created, remove it on every error/cancellation/panic.
 // The worker's catch_unwind keeps the UI state coherent and accepts the next job.
 struct StagingGuard(Option<PathBuf>);
@@ -174,9 +267,15 @@ fn render_worker(s:&Shared,j:Job,stage:&OrderedStage,next:&AtomicUsize,ids:&[u32
  Ok(())
 }
 fn bake(s:&Shared,j:Job,dir:&Path)->Result<Disk,String>{
+ if !active(s,j){return Err("cancelled".into())}
  fs::create_dir_all(dir).map_err(ioerr)?;
  let path=dir.join(j.target.file());
- if let Ok(d)=inspect(&path,j.target){return Ok(d)}
+ if !j.repair{if let Ok(d)=inspect_and_index_checked(&path,j.target,Some((s,j))){return Ok(d)}}
+ // A legacy candidate can be validated right away, but a failed validation
+ // must not bypass the user's 200ms trailing grace for cold rendering.
+ if let Some(until)=j.not_before{while active(s,j)&&Instant::now()<until{
+  thread::sleep(until.saturating_duration_since(Instant::now()).min(Duration::from_millis(20)));
+ }}
  let ids=frame_ids(j.target.coat);
  let n=j.workers.clamp(1,MAX_BAKE_WORKERS).min(ids.len());if n==0{return Err("empty frame list".into())}
  // Cold-only asset ownership. Hold one validated immutable pack through
@@ -220,27 +319,24 @@ fn bake(s:&Shared,j:Job,dir:&Path)->Result<Disk,String>{
  if let Some(e)=a.failure.take(){return Err(e)}
  if a.next!=ids.len(){return Err("incomplete staging cache".into())}
  a.file.flush().map_err(ioerr)?;a.file.get_ref().sync_all().map_err(ioerr)?;drop(a);
- let mut d=inspect(&temp,j.target)?;
- // Cancel and publish are serialized only around the final generation check
- // and rename; cancellation never joins or waits while holding the UI lock.
+ let mut d=inspect_checked(&temp,j.target,Some((s,j)))?;
+ // A marked-bad target must skip reusing a body with a valid header but
+ // invalid IDAT. For an ordinary duplicate, validate outside the gate.
+ if !j.repair{if let Ok(existing)=inspect_and_index_checked(&path,j.target,Some((s,j))){return Ok(existing)}}
+ // Only the generation check and atomic rename hold the UI signal lock.
  {let _a=lock(s);if !active(s,j){return Err("cancelled".into())}
-  if path.exists(){if let Ok(d)=inspect(&path,j.target){return Ok(d)}fs::remove_file(&path).map_err(ioerr)?}
-  // Rust File's Windows default sharing includes FILE_SHARE_DELETE, so
-  // normally the validated staging descriptor follows the rename. A volume
-  // refusing open-file renames gets one close-and-retry; revalidation runs
-  // on the coordinator after releasing this lock, never on the UI thread.
   if let Err(e)=fs::rename(&temp,&path){
    if cfg!(windows)&&matches!(e.raw_os_error(),Some(5|32)){
     d.reader.take();
     fs::rename(&temp,&path).map_err(ioerr)?;
    }else{return Err(ioerr(e))}
   }
-  // Retention must finish before a generation change and warm lookup.
-  // An already-cancelled predecessor cannot prune the newly selected key.
-  prune(dir,&path);
  }
+ staging.0=None;
  d.path=path;
- if d.reader.is_none(){return inspect(&d.path,j.target)}
+ if d.reader.is_none(){d=inspect_checked(&d.path,j.target,Some((s,j)))?}
+ let _=save_index(&d,j.target);
+ prune_guarded(dir,&d.path,Some((s,j)));
  Ok(d)
 }
 fn worker(s:Arc<Shared>,dir:Option<PathBuf>){
@@ -253,10 +349,10 @@ fn worker(s:Arc<Shared>,dir:Option<PathBuf>){
   match d{Ok(d)=>{g.status.state=2;g.status.done=g.status.total;g.ready=Some((j.generation,d))},Err(_)=>{g.status.state=3;g.ready=None}}
  }
 }
-pub struct FrameCache{mem:Memory,baked:bool,target:Option<Target>,disk:Option<Disk>,shared:Arc<Shared>,worker_started:bool,worker_handle:Option<thread::JoinHandle<()>>,session:Option<render::RenderSession>,transient_session:Option<render::RenderSession>,canvas_history:(f64,i32),qa_workers:Option<usize>,defer_until:Option<Instant>,delayed:Option<(Target,Option<PathBuf>)>}
+pub struct FrameCache{mem:Memory,baked:bool,target:Option<Target>,disk:Option<Disk>,shared:Arc<Shared>,worker_started:bool,worker_handle:Option<thread::JoinHandle<()>>,session:Option<render::RenderSession>,transient_session:Option<render::RenderSession>,canvas_history:(f64,i32),qa_workers:Option<usize>,repair_attempted:bool,bad_targets:std::collections::HashSet<Target>,defer_until:Option<Instant>,delayed:Option<(Target,Option<PathBuf>)>}
 impl Default for FrameCache{fn default()->Self{Self::new()}}
 impl FrameCache{
- pub fn new()->Self{Self{mem:Memory::new(),baked:false,target:None,disk:None,shared:Arc::new(Shared{generation:AtomicU64::new(0),signal:Mutex::new(Signal{pending:None,stop:false,status:BakeStatus::default(),ready:None}),wake:Condvar::new(),chosen:AtomicUsize::new(0),live:AtomicUsize::new(0),elapsed_ms:AtomicU64::new(0),running:AtomicBool::new(false)}),worker_started:false,worker_handle:None,session:None,transient_session:None,canvas_history:(0.,0),qa_workers:None,defer_until:None,delayed:None}}
+ pub fn new()->Self{Self{mem:Memory::new(),baked:false,target:None,disk:None,shared:Arc::new(Shared{generation:AtomicU64::new(0),signal:Mutex::new(Signal{pending:None,stop:false,status:BakeStatus::default(),ready:None}),wake:Condvar::new(),chosen:AtomicUsize::new(0),live:AtomicUsize::new(0),elapsed_ms:AtomicU64::new(0),running:AtomicBool::new(false)}),worker_started:false,worker_handle:None,session:None,transient_session:None,canvas_history:(0.,0),qa_workers:None,repair_attempted:false,bad_targets:std::collections::HashSet::new(),defer_until:None,delayed:None}}
  /// Both toggles cancel stale work. Re-enable lazily at the next set_target
  /// from an active render, not from the old size/DPI before a settings edit.
  pub fn set_baked(&mut self,on:bool){if self.baked==on{return}self.baked=on;self.mem.set_baked(on);self.cancel();}
@@ -278,8 +374,11 @@ impl FrameCache{
   // invalidate this lookup by publishing and pruning after the switch.
   // Install before the first requested frame, then preserve the public ready
   // contract (state 2 means all prior workers joined) via a warm handoff.
+  let repair=self.bad_targets.contains(&t);
+  let not_before=if repair{None}else{self.defer_until};
+  let existing=dir.as_deref().is_some_and(|p|p.join(t.file()).is_file());
   let mut warm=false;
-  if let Some(d)=dir.as_deref().and_then(|p|inspect(&p.join(t.file()),t).ok()){
+  if let Some(d)=dir.as_deref().filter(|_|!repair).and_then(|p|inspect_index(&p.join(t.file()),t).ok()){
    self.disk=Some(d);self.drop_session();warm=true;self.defer_until=None;self.delayed=None;
    let mut g=lock(&self.shared);
    if !self.shared.running.load(Ordering::Acquire){
@@ -291,7 +390,7 @@ impl FrameCache{
   }
   // A cold size miss remains in immediate realtime mode until the trailing
   // deadline, with no coordinator/worker job queued. A hot pack skips it.
-  if !warm&&self.defer_until.is_some_and(|until|Instant::now()<until){
+  if !warm&&!existing&&!repair&&self.defer_until.is_some_and(|until|Instant::now()<until){
    self.delayed=Some((t,dir));
    let mut g=lock(&self.shared);g.pending=None;g.ready=None;
    g.status=BakeStatus{state:1,total,done:0,coat:t.coat as i32,scale:t.value()};return
@@ -303,7 +402,7 @@ impl FrameCache{
     Err(_)=>{lock(&self.shared).status=BakeStatus{state:3,total,done:0,coat:t.coat as i32,scale:t.value()};return}
    }
   }
-  let mut g=lock(&self.shared);g.status=BakeStatus{state:1,total,done:if warm{total}else{0},coat:t.coat as i32,scale:t.value()};g.ready=None;g.pending=Some(Job{generation,target:t,workers:self.qa_workers.unwrap_or_else(default_workers)});self.shared.wake.notify_one();
+  let mut g=lock(&self.shared);g.status=BakeStatus{state:1,total,done:if warm{total}else{0},coat:t.coat as i32,scale:t.value()};g.ready=None;g.pending=Some(Job{generation,target:t,workers:self.qa_workers.unwrap_or_else(default_workers),repair,not_before});self.shared.wake.notify_one();
  }
  pub fn set_target(&mut self,coat:u8,scale:f64){let Some(t)=Target::new(coat,scale)else{return};if !self.baked||self.target==Some(t){return}self.set_target_at(t,root_dir());}
  fn set_target_at(&mut self,t:Target,dir:Option<PathBuf>){
@@ -321,14 +420,14 @@ impl FrameCache{
  pub fn poll(&mut self)->BakeStatus{
   self.start_deferred_at(Instant::now());
   let (ready,status)={let mut g=lock(&self.shared);(g.ready.take(),g.status)};
-  if let Some((generation,d))=ready{if generation==self.shared.generation.load(Ordering::Acquire){self.disk=Some(d);self.drop_session();}}
+  if let Some((generation,d))=ready{if generation==self.shared.generation.load(Ordering::Acquire){self.disk=Some(d);if let Some(t)=self.target{self.bad_targets.remove(&t);}self.drop_session();}}
   status
  }
  /// Read-only diagnostic for native-resource handoff QA: (foreground session, worker thread, disk).
  #[allow(dead_code)] pub fn diagnostic_resources(&self)->(bool,bool,bool){(self.session.is_some()||self.transient_session.is_some(),self.worker_started,self.disk.is_some())}
  /// LRU accounting diagnostic: retained bytes and entries (native memory is separate).
  #[allow(dead_code)] pub fn diagnostic_cache(&self)->(usize,usize){(self.mem.bytes,self.mem.entries.len())}
- pub fn cancel(&mut self){self.end_gait_transition();self.target=None;self.disk=None;self.defer_until=None;self.delayed=None;let mut g=lock(&self.shared);self.shared.generation.fetch_add(1,Ordering::AcqRel);self.shared.chosen.store(0,Ordering::Release);self.shared.elapsed_ms.store(0,Ordering::Release);g.pending=None;g.ready=None;g.status=BakeStatus::default();}
+ pub fn cancel(&mut self){self.end_gait_transition();self.target=None;self.disk=None;self.repair_attempted=false;self.defer_until=None;self.delayed=None;let mut g=lock(&self.shared);self.shared.generation.fetch_add(1,Ordering::AcqRel);self.shared.chosen.store(0,Ordering::Release);self.shared.elapsed_ms.store(0,Ordering::Release);g.pending=None;g.ready=None;g.status=BakeStatus::default();}
  pub fn clear(&mut self){self.mem.clear();}
  /// Deep rest uses a smaller budget; clear only on entry, restore lazily on wake.
  pub fn set_sleep_cache(&mut self,on:bool){self.mem.set_sleep(on);}
@@ -368,7 +467,22 @@ impl FrameCache{
   if let Some(s)=self.transient_session.take(){self.canvas_history=s.canvas_history();drop(s);}
  }
  pub fn release_native(&mut self){self.end_gait_transition();if let Some(s)=self.session.as_mut(){s.release_surface();}}
- pub fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{let t=Target::new(0,scale).ok_or("invalid scale")?;let key=(id,t.scale);if self.baked&&self.disk.is_none(){self.poll();}if let Some(f)=self.mem.get(key){return Ok(f)}if self.baked{if self.target.map(|a|a.scale)==Some(t.scale){if let Some(d)=self.disk.as_mut(){match d.load(id){Ok(Some(f))=>{let f=Rc::new(f);self.mem.put(key,f.clone());return Ok(f)},Ok(None)=>{},Err(_)=>{self.disk=None;lock(&self.shared).status.state=3;}}}}}// An uncommon cache miss while a transient native session exists reuses it.
+ /// Quarantine a known corrupt target in-process, preserving its file until
+ /// an atomic replacement exists. At most one automatic repair per active
+ /// selection; a failed repair leaves realtime rendering available.
+ fn repair_bad_disk(&mut self){
+  let dir=self.disk.take().and_then(|d|d.path.parent().map(Path::to_owned));
+  let Some(t)=self.target else{return};
+  self.bad_targets.insert(t);self.mem.clear();self.end_gait_transition();
+  if self.repair_attempted||!self.baked{
+   // If a warm handoff is in flight, invalidate it as well: it may own a
+   // validated header pointing at the same corrupt record.
+   let mut g=lock(&self.shared);self.shared.generation.fetch_add(1,Ordering::AcqRel);g.pending=None;g.ready=None;g.status.state=3;return
+  }
+  self.repair_attempted=true;self.defer_until=None;self.delayed=None;
+  self.start_at(t,dir.or_else(root_dir));
+ }
+ pub fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{let t=Target::new(0,scale).ok_or("invalid scale")?;let key=(id,t.scale);if self.baked&&self.disk.is_none(){self.poll();}if let Some(f)=self.mem.get(key){return Ok(f)}if self.baked{if self.target.map(|a|a.scale)==Some(t.scale){if let Some(d)=self.disk.as_mut(){match d.load(id){Ok(Some(f))=>{let f=Rc::new(f);self.mem.put(key,f.clone());return Ok(f)},Ok(None)=>{},Err(_)=>{self.repair_bad_disk();}}}}}// An uncommon cache miss while a transient native session exists reuses it.
   // Avoid owning two foreground renderers simultaneously.
   let f=if let Some(s)=self.transient_session.as_mut(){Rc::new(s.render(id,t.value())?)}else{
    if self.session.is_none(){self.session=Some(render::RenderSession::with_canvas_history(self.canvas_history)?);}
@@ -377,16 +491,18 @@ impl FrameCache{
 }
 impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.shared);g.stop=true;self.shared.wake.notify_one();}if let Some(h)=self.worker_handle.take(){let _=h.join();}self.session.take();}}
 #[cfg(test)] mod tests{use super::*;
+ fn pack_count(dir:&Path)->usize{fs::read_dir(dir).unwrap().flatten().filter(|e|e.path().extension().and_then(|x|x.to_str())==Some("ccrp")).count()}
+ fn wait_ready(c:&mut FrameCache)->BakeStatus{let start=Instant::now();loop{let st=c.poll();if st.state==2{return st}assert_eq!(st.state,1,"unexpected bake status {st:?}");assert!(start.elapsed()<Duration::from_secs(180),"cache timed out");thread::sleep(Duration::from_millis(10));}}
  #[test]fn bake_worker_count_bounds(){assert_eq!(worker_count(None),2);for n in [0,1,2,3,4,7,8,64]{assert_eq!(worker_count(Some(n)),match n{0=>2,1|2=>1,_=>(n-1).min(6)});}let mut c=FrameCache::new();assert!(c.set_qa_worker_count(0).is_err());assert!(c.set_qa_worker_count(7).is_err());assert!(c.set_qa_worker_count(6).is_ok());assert_eq!(c.diagnostic_bake_pool(),(0,0,0));}
  #[test]fn sleep_budget_once_and_restore(){let mut m=Memory::new();for i in 0..150{m.put((i,0),Rc::new(Frame::from_pixels(1,1,0,0,vec![0;4]).unwrap()));}m.set_sleep(true);assert_eq!(m.entries.len(),0);for i in 0..150{m.put((i,0),Rc::new(Frame::from_pixels(1,1,0,0,vec![0;4]).unwrap()));}assert_eq!(m.entries.len(),SLEEP_ENTRIES);assert_eq!(m.limit(),SLEEP_MEM);m.set_sleep(true);assert_eq!(m.entries.len(),SLEEP_ENTRIES);m.set_sleep(false);assert_eq!(m.limit(),MAX_MEM);m.set_baked(true);m.set_sleep(true);assert_eq!(m.limit(),SLEEP_MEM);m.set_sleep(false);assert_eq!(m.limit(),MAX_BAKED_MEM);}
 
  fn fake_shared()->Shared{Shared{generation:AtomicU64::new(1),signal:Mutex::new(Signal{pending:None,stop:false,status:BakeStatus::default(),ready:None}),wake:Condvar::new(),chosen:AtomicUsize::new(0),live:AtomicUsize::new(0),elapsed_ms:AtomicU64::new(0),running:AtomicBool::new(false)}}
  fn fake_stage(label:&str)->(StagingGuard,OrderedStage){let p=std::env::temp_dir().join(format!("ccr-stage-{label}-{}-{}.tmp",std::process::id(),STAGING_SEQ.fetch_add(1,Ordering::Relaxed)));let f=OpenOptions::new().write(true).create_new(true).open(&p).unwrap();(StagingGuard(Some(p)),(Mutex::new(Stage{file:BufWriter::new(f),next:0,bytes:0,failure:None}),Condvar::new()))}
- #[test]fn ordered_writer_reverse_completion(){let s=fake_shared();let j=Job{generation:1,target:Target::new(0,0.275).unwrap(),workers:2};let (_guard,stage)=fake_stage("order");
+ #[test]fn ordered_writer_reverse_completion(){let s=fake_shared();let j=Job{generation:1,target:Target::new(0,0.275).unwrap(),workers:2,repair:false,not_before:None};let (_guard,stage)=fake_stage("order");
   thread::scope(|scope|{let a=scope.spawn(||append_ordered(&s,j,&stage,1,[20,0,0,1,1,1],&[2]));thread::sleep(Duration::from_millis(30));assert_eq!(stage_lock(&stage).next,0);assert_eq!(append_ordered(&s,j,&stage,0,[10,0,0,1,1,1],&[1]).unwrap(),1);assert_eq!(a.join().unwrap().unwrap(),2);});
   let mut a=stage_lock(&stage);a.file.flush().unwrap();let bytes=fs::read(_guard.0.as_ref().unwrap()).unwrap();assert_eq!(bytes.len(),50);assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()),10);assert_eq!(bytes[24],1);assert_eq!(u32::from_le_bytes(bytes[25..29].try_into().unwrap()),20);assert_eq!(bytes[49],2);
  }
- #[test]fn ordered_writer_cancel_and_failure(){let s=fake_shared();let j=Job{generation:1,target:Target::new(0,0.275).unwrap(),workers:2};let (_guard,stage)=fake_stage("cancel");
+ #[test]fn ordered_writer_cancel_and_failure(){let s=fake_shared();let j=Job{generation:1,target:Target::new(0,0.275).unwrap(),workers:2,repair:false,not_before:None};let (_guard,stage)=fake_stage("cancel");
   thread::scope(|scope|{let a=scope.spawn(||append_ordered(&s,j,&stage,1,[20,0,0,1,1,1],&[2]));thread::sleep(Duration::from_millis(30));{let _l=lock(&s);s.generation.fetch_add(1,Ordering::AcqRel);}assert_eq!(a.join().unwrap().unwrap_err(),"cancelled");});
   assert_eq!(stage_lock(&stage).next,0);
   let j=Job{generation:2,..j};{stage_lock(&stage).bytes=MAX_FILE;}let err=append_ordered(&s,j,&stage,0,[10,0,0,1,1,1],&[1]).unwrap_err();assert_eq!(err,"baked data exceeds disk limit");fail_stage(&stage,err.clone());assert_eq!(append_ordered(&s,j,&stage,1,[20,0,0,1,1,1],&[2]).unwrap_err(),err);assert_eq!(stage_lock(&stage).next,0);
@@ -398,7 +514,7 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
   let(n,live,elapsed)=c.diagnostic_bake_pool();assert_eq!(n,2);assert_eq!(live,0);assert!(elapsed>0);assert_eq!(c.diagnostic_resources(),(false,true,true));
   for id in frame_ids(2){assert!(!c.frame(id,t.value()).unwrap().pixels.is_empty());assert_eq!(c.poll().state,2);assert!(c.diagnostic_cache().0<=MAX_BAKED_MEM)}
   assert_eq!(c.diagnostic_resources(),(false,true,true));drop(c);
-  assert_eq!(fs::read_dir(&root).unwrap().count(),1);fs::remove_dir_all(root).unwrap();
+  assert_eq!(pack_count(&root),1);assert!(index_path(&root.join(t.file())).is_file());fs::remove_dir_all(root).unwrap();
  }
  #[test]fn exact_dpi_scale_key(){for dpi in [1.,1.25,1.5,1.75,2.]{for sz in [55.,78.,116.]{let k=Target::new(0,dpi*sz/200.).unwrap();assert_eq!(k.value().to_bits(),(dpi*sz/200.).to_bits());}}assert_ne!(Target::new(0,0.34375),Target::new(0,0.3438));assert_eq!(MAGIC,if cfg!(target_arch="aarch64"){b"CCRA0009"}else{b"CCRP0009"});assert_eq!(cache_namespace().ends_with("-arm64"),cfg!(target_arch="aarch64"));assert_eq!(REV,"frame-cache-v9");assert_eq!(EMBEDDED_PACK_SHA256.len(),64);assert!(EMBEDDED_PACK_SHA256.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase()));assert!(Target::new(14,0.275).is_some());assert!(Target::new(15,0.275).is_none());}
  #[test]fn ids_match_upstream(){
@@ -481,7 +597,7 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
    let mut f=BufWriter::new(File::create(root.join(t.file())).unwrap());let ids=frame_ids(t.coat);
    write_header(&mut f,t,ids.len()).unwrap();
    for id in ids{for v in [id,0,0,1,1,data.len() as u32]{write_u32(&mut f,v).unwrap()}f.write_all(&data).unwrap()}
-   f.flush().unwrap();
+   f.flush().unwrap();drop(f);let d=inspect_and_index(&root.join(t.file()),t).unwrap();drop(d);
   }
   let original=fs::read(root.join(a.file())).unwrap();let stamp=fs::metadata(root.join(a.file())).unwrap().modified().unwrap();
   let mut c=FrameCache::new();c.set_baked(true);
@@ -508,7 +624,7 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
   {let mut g=lock(&c.shared);g.pending=None;g.ready=Some((queued.generation,disk));g.status.state=2;}
   assert_eq!(c.poll().state,2);
   assert_eq!(fs::read(root.join(a.file())).unwrap(),original);assert_eq!(fs::metadata(root.join(a.file())).unwrap().modified().unwrap(),stamp);
-  assert_eq!(fs::read_dir(&root).unwrap().count(),2);drop(c);fs::remove_dir_all(root).unwrap();
+  assert_eq!(pack_count(&root),2);drop(c);fs::remove_dir_all(root).unwrap();
  }
  // Synthetic exact-format packs exercise persisted PNG bytes and ownership,
  // not the independent real-render SHA oracle (the native QA owns that).
@@ -552,14 +668,84 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
   drop(d);assert_eq!(fs::read_dir(&pr).unwrap().count(),8);fs::remove_dir_all(pr).unwrap();fs::remove_dir_all(root).unwrap();
  }
  #[test]fn persistent_reader_lifecycle_switch_cancel_and_drop(){
-  let (root,a,ids)=io_fixture("lifecycle");let mut c=FrameCache::new();c.set_baked(true);c.set_target_at(a,Some(root.clone()));assert_eq!(c.poll().state,2);assert!(c.disk.as_ref().unwrap().reader.is_some());assert!(!c.diagnostic_resources().0);
-  c.frame(ids[0],a.value()).unwrap();let other=Target::new(a.coat,0.39).unwrap();let mut bytes=fs::read(root.join(a.file())).unwrap();bytes[12..20].copy_from_slice(&other.scale.to_le_bytes());fs::write(root.join(other.file()),bytes).unwrap();
+  let (root,a,ids)=io_fixture("lifecycle");drop(inspect_and_index(&root.join(a.file()),a).unwrap());let mut c=FrameCache::new();c.set_baked(true);c.set_target_at(a,Some(root.clone()));assert_eq!(c.poll().state,2);assert!(c.disk.as_ref().unwrap().reader.is_some());assert!(!c.diagnostic_resources().0);
+  c.frame(ids[0],a.value()).unwrap();let other=Target::new(a.coat,0.39).unwrap();let mut bytes=fs::read(root.join(a.file())).unwrap();bytes[12..20].copy_from_slice(&other.scale.to_le_bytes());fs::write(root.join(other.file()),bytes).unwrap();drop(inspect_and_index(&root.join(other.file()),other).unwrap());
   c.set_target_at(other,Some(root.clone()));assert_eq!(c.poll().state,2);assert_eq!(c.disk.as_ref().unwrap().path,root.join(other.file()));
   // Switch and cancel release the former descriptor: opening a Windows
   // delete-denying exclusive handle after cancellation must succeed.
   fs::remove_file(root.join(a.file())).unwrap();c.frame(ids[0],other.value()).unwrap();c.cancel();assert!(c.disk.is_none());assert_eq!(c.poll().state,0);
   #[cfg(windows)] {use std::os::windows::fs::OpenOptionsExt;let _exclusive=OpenOptions::new().read(true).share_mode(0).open(root.join(other.file())).unwrap();}
   fs::remove_file(root.join(other.file())).unwrap();drop(c);fs::remove_dir_all(root).unwrap();
+ }
+ #[test]fn legacy_migrates_without_render_workers_and_next_attach_is_immediate(){
+  let(root,t,ids)=io_fixture("migration");let path=root.join(t.file());let before=fs::read(&path).unwrap();
+  let modified=fs::metadata(&path).unwrap().modified().unwrap();assert!(!index_path(&path).exists());
+  let mut c=FrameCache::new();c.set_baked(true);c.set_target_at(t,Some(root.clone()));assert!(c.worker_started);
+  let ready=wait_ready(&mut c);assert_eq!(ready.done,ids.len() as i32);let(chosen,live,_)=c.diagnostic_bake_pool();assert_eq!((chosen,live),(0,0));assert_eq!(c.diagnostic_resources(),(false,true,true));
+  assert!(index_path(&path).is_file());assert_eq!(fs::read(&path).unwrap(),before);assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(),modified);drop(c);
+  let mut hot=FrameCache::new();hot.set_baked(true);hot.defer_cold_bake();hot.set_target_at(t,Some(root.clone()));assert_eq!(hot.poll().state,2);assert_eq!(hot.diagnostic_resources(),(false,false,true));assert!(hot.bake_delay_remaining().is_none());
+  let mut independent=inspect(&path,t).unwrap();
+  for id in ids{let a=hot.frame(id,t.value()).unwrap();let b=independent.load(id).unwrap().unwrap();assert_eq!((a.x,a.y,a.width,a.height),(b.x,b.y,b.width,b.height));assert_eq!(a.pixels,b.pixels);assert!(hot.diagnostic_cache().0<=MAX_BAKED_MEM);}
+  assert!(!hot.diagnostic_resources().0);drop((hot,independent));fs::remove_dir_all(root).unwrap();
+ }
+ #[test]fn sidecar_is_bounded_and_rechecks_actually_requested_record(){
+  let(root,t,ids)=io_fixture("index");let path=root.join(t.file());drop(inspect_and_index(&path,t).unwrap());
+  let idx=index_path(&path);let original=fs::read(&idx).unwrap();let mut damaged=original.clone();damaged[4]^=0x80;fs::write(&idx,&damaged).unwrap();assert!(inspect_index(&path,t).is_err());
+  // Even a syntactically consistent sidecar with recomputed checksum is
+  // untrusted for crop fields. The actual record must match on access.
+  let mut forged=original.clone();let first_x=(INDEX_FIXED as usize-32)+8+4;forged[first_x..first_x+4].copy_from_slice(&33u32.to_le_bytes());
+  let n=forged.len()-32;let hash=Sha256::digest(&forged[..n]);forged[n..].copy_from_slice(&hash);fs::write(&idx,&forged).unwrap();
+  let mut d=inspect_index(&path,t).unwrap();assert_eq!(d.load(ids[0]).unwrap_err(),"cache record changed");drop(d);
+  fs::write(&idx,&original).unwrap();let other=Target::new(t.coat,t.value()+0.01).unwrap();assert!(inspect_index(&path,other).is_err());
+  let mut bad=original.clone();bad.push(0);fs::write(&idx,bad).unwrap();assert!(inspect_index(&path,t).is_err());
+  let mut d=inspect_and_index(&path,t).unwrap();assert!(d.load(ids[0]).unwrap().is_some());drop(d);assert!(inspect_index(&path,t).is_ok());
+  fs::remove_dir_all(root).unwrap();
+ }
+ fn damage_idat(path:&Path,r:Record){
+  let mut file=OpenOptions::new().read(true).write(true).open(path).unwrap();
+  file.seek(SeekFrom::Start(r.off)).unwrap();let mut bytes=vec![0;r.len as usize];file.read_exact(&mut bytes).unwrap();
+  let mut i=8;let mut changed=false;
+  while i+12<=bytes.len(){let n=u32::from_be_bytes(bytes[i..i+4].try_into().unwrap())as usize;
+   if i+12+n>bytes.len(){break}
+   if &bytes[i+4..i+8]==b"IDAT"&&n>0{bytes[i+8]^=0x80;changed=true;break}i+=12+n;
+  }
+  assert!(changed);assert!(png_size(&bytes,r.w,r.h));
+  file.seek(SeekFrom::Start(r.off)).unwrap();file.write_all(&bytes).unwrap();file.sync_all().unwrap();
+ }
+ #[test]fn obsolete_generation_cannot_prune_or_scan_successor_target(){
+  let(root,t,_)=io_fixture("retention-cancel");let path=root.join(t.file());
+  for i in 0..8{fs::write(root.join(format!("cat-test-{i}.ccrp")),b"fixture").unwrap();}
+  let s=fake_shared();let stale=Job{generation:1,target:t,workers:1,repair:false,not_before:None};
+  s.generation.store(2,Ordering::Release);
+  assert_eq!(inspect_checked(&path,t,Some((&s,stale))).err().unwrap(),"cancelled");
+  prune_guarded(&root,&path,Some((&s,stale)));assert_eq!(pack_count(&root),9);
+  let current=Job{generation:2,..stale};prune_guarded(&root,&path,Some((&s,current)));assert_eq!(pack_count(&root),8);assert!(path.is_file());
+  fs::remove_dir_all(root).unwrap();
+ }
+ #[test]fn damaged_body_queues_one_repair_without_switch_or_restart(){
+  let(root,t,ids)=io_fixture("repair-queue");let path=root.join(t.file());
+  let mut d=inspect_and_index(&path,t).unwrap();damage_idat(&path,d.records[&ids[0]]);assert!(inspect(&path,t).is_ok());assert!(d.load(ids[0]).is_err());
+  let mut c=FrameCache::new();c.baked=true;c.mem.set_baked(true);c.target=Some(t);c.disk=Some(d);c.worker_started=true;
+  c.repair_bad_disk();let job=lock(&c.shared).pending.unwrap();assert!(job.repair);assert_eq!(job.target,t);assert!(c.disk.is_none());assert!(c.bad_targets.contains(&t));assert_eq!(c.poll().state,1);
+  c.set_target_at(t,Some(root.clone()));assert_eq!(lock(&c.shared).pending.unwrap().generation,job.generation);
+  // A second failed read in the same activation cannot create an endless
+  // repair job and cannot reattach a previously queued stale Ready.
+  c.disk=Some(inspect(&path,t).unwrap());c.repair_bad_disk();assert!(!active(&c.shared,job));assert!(lock(&c.shared).pending.is_none());assert_eq!(c.poll().state,3);
+  let other=Target::new(t.coat,t.value()+0.01).unwrap();c.set_target_at(other,Some(root.clone()));assert!(!lock(&c.shared).pending.unwrap().repair);
+  c.set_target_at(t,Some(root.clone()));assert!(lock(&c.shared).pending.unwrap().repair);assert!(c.disk.is_none());
+  drop(c);fs::remove_dir_all(root).unwrap();
+ }
+ #[cfg(windows)]#[test]fn native_corrupt_idat_repair_is_byte_and_frame_exact(){
+  let root=std::env::temp_dir().join(format!("ccr-native-repair-{}-{}",std::process::id(),STAGING_SEQ.fetch_add(1,Ordering::Relaxed)));
+  let t=Target::new(6,0.275).unwrap();let path=root.join(t.file());let ids=frame_ids(t.coat);
+  let mut c=FrameCache::new();c.set_qa_worker_count(2).unwrap();c.set_baked(true);c.set_target_at(t,Some(root.clone()));wait_ready(&mut c);
+  let before=Sha256::digest(fs::read(&path).unwrap());let record=c.disk.as_ref().unwrap().records[&ids[0]];
+  damage_idat(&path,record);assert_ne!(Sha256::digest(fs::read(&path).unwrap()),before);assert!(inspect(&path,t).is_ok());c.clear();
+  let fallback=c.frame(ids[0],t.value()).unwrap();let mut oracle=render::RenderSession::new().unwrap();let expected=oracle.render(ids[0],t.value()).unwrap();
+  assert_eq!((fallback.x,fallback.y,fallback.width,fallback.height),(expected.x,expected.y,expected.width,expected.height));assert_eq!(fallback.pixels,expected.pixels);
+  wait_ready(&mut c);assert_eq!(c.diagnostic_bake_pool().1,0);assert!(!c.diagnostic_resources().0);assert!(!c.bad_targets.contains(&t));assert_eq!(Sha256::digest(fs::read(&path).unwrap()),before);
+  c.clear();for id in ids{let a=c.frame(id,t.value()).unwrap();let b=oracle.render(id,t.value()).unwrap();assert_eq!((a.x,a.y,a.width,a.height),(b.x,b.y,b.width,b.height));assert_eq!(a.pixels,b.pixels);assert!(c.diagnostic_cache().0<=MAX_BAKED_MEM);}
+  assert!(!c.diagnostic_resources().0);drop((c,oracle));assert_eq!(pack_count(&root),1);assert!(index_path(&path).is_file());fs::remove_dir_all(root).unwrap();
  }
  #[test]fn disabling_cancels_without_disk(){let mut c=FrameCache::new();c.set_target(3,1.0);assert_eq!(c.poll().state,0);assert!(!c.worker_started);c.cancel();assert_eq!(c.poll().state,0);}
 }

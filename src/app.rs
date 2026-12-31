@@ -19,11 +19,12 @@ impl SleepProbe{
 // follows every event, but durable preferences need only the latest value.
 const OPACITY_SAVE_DELAY:f64=0.15;
 #[derive(Default)]
-struct SaveDebounce{deadline:Option<f64>}
+struct SaveDebounce{deadline:Option<f64>,failed:bool}
 impl SaveDebounce{
  fn defer(&mut self,now:f64){self.deadline=Some(now+OPACITY_SAVE_DELAY);}
  fn due(&self,now:f64)->bool{self.deadline.is_some_and(|d|now>=d)}
  fn take(&mut self)->bool{self.deadline.take().is_some()}
+ fn complete(&mut self,saved:bool){self.deadline=None;self.failed=!saved;}
  fn cap_wait(&self,now:f64,wait:Option<Duration>)->Option<Duration>{match self.deadline{Some(d)=>{let until=Duration::from_secs_f64((d-now).max(0.001));Some(wait.map_or(until,|w|w.min(until)))},None=>wait}}
 }
 fn appearance_action(a:SettingAction)->bool{matches!(a,SettingAction::Coat(_)|SettingAction::Size(_)|SettingAction::Opacity(_)|SettingAction::Pointer(_))}
@@ -72,19 +73,21 @@ impl App{
  fn tr<'a>(&self,zh:&'a str,en:&'a str)->&'a str{if self.settings.english{en}else{zh}}
  fn tooltip(&mut self,state:&str){let coat=if self.settings.english{COAT_EN}else{COAT_ZH}[usize::from(self.settings.coat.min((COAT_COUNT-1) as u8))];self.host.tooltip(&format!("ChasePaw {} · {coat} · {state}",env!("CARGO_PKG_VERSION")));}
  fn hint(&self)->String{if self.quiet{return if self.paused{self.tr("全屏静默；退出后保持手动暂停。","Fullscreen quiet; manual pause remains after leaving.")}else{self.tr("全屏/游戏自动静默中","Auto-quiet in fullscreen/game")}.into()}match self.bake.state{1=>format!("{} {}/{} ({}%)",self.tr("本地烘焙","Local baking"),self.bake.done,self.bake.total,if self.bake.total>0{100*self.bake.done/self.bake.total}else{0}),2=>self.tr("本地缓存已就绪","Local cache ready").into(),3=>self.tr("烘焙失败，使用实时渲染","Baking failed; using live rendering").into(),_=>String::new()}}
- fn refresh_dialog(&mut self){if self.dialog.is_some(){let hint=self.hint();let startup=startup_state();let fps=if self.inactive()||self.sleeping{None}else{self.measured_fps};let elapsed=host::now()-self.start;if let Some(d)=self.dialog.as_mut(){d.refresh(&self.settings,self.paused,startup,&hint);d.set_status(fps,elapsed,self.quiet);}}}
+ fn refresh_dialog(&mut self){if self.dialog.is_some(){let hint=self.hint();let startup=startup_state();let fps=if self.inactive()||self.sleeping{None}else{self.measured_fps};let elapsed=host::now()-self.start;if let Some(d)=self.dialog.as_mut(){d.refresh(&self.settings,self.paused,startup,&hint);d.set_save_failed(self.save_debounce.failed);d.set_status(fps,elapsed,self.quiet);}}}
  fn open_dialog(&mut self){if let Some(d)=self.dialog.as_ref().filter(|d|d.is_open()){d.focus();return}let hint=self.hint();match SettingsDialog::open(HINSTANCE(self.host.instance),HWND(self.host.control),&self.settings,self.paused,startup_state(),&hint){Ok(d)=>{self.dialog=Some(d);self.refresh_dialog();},Err(e)=>host::message(&format!("Settings: {e}"))}}
  fn apply_pointer(&mut self,force:bool){if self.mode.benchmark(){return}let laser=!self.inactive()&&!self.input.dragging&&self.settings.pointer==PointerMode::Laser;if let Err(e)=self.cursor.apply(laser,self.settings.shapes,force){self.settings.pointer=PointerMode::System;let _=self.cursor.restore();host::message(&format!("Pointer unchanged or restored. {e}"));}if self.inactive()||self.input.dragging||self.settings.pointer!=PointerMode::SystemDot{self.dot.hide()}}
  fn inactive(&self)->bool{self.paused||self.quiet}
  fn poll_update(&mut self){
   if self.mode.benchmark()||self.quiet||self.dialog.as_ref().is_some_and(|d|d.is_open()){return;}
   if let Some(p)=self.update_ui.take_ready(){
-   self.flush_pending_settings();
-   if let Err(e)=self.settings.save(){host::message(&format!("{}: {e}",self.tr("无法保存设置，更新未安装","Settings could not be saved; update not installed")));return;}
+   match self.settings.save(){
+    Ok(())=>{self.save_debounce.complete(true);self.update_checker.set_enabled(self.settings.updates);}
+    Err(e)=>{self.save_debounce.complete(false);host::message(&format!("{}: {e}",self.tr("无法保存设置，更新未安装","Settings could not be saved; update not installed")));return;}
+   }
    match p.stage.launch(&p.asset.tag,p.asset.size,p.asset.sha256){Ok(())=>{self.quit=true;return},Err(e)=>host::message(&format!("{}: {e}",self.tr("无法安装更新，原程序未替换","Update could not be installed; original retained")))}
   }
-  if !self.inactive(){
-   if let Some(n)=self.update_checker.take_notice(){if !self.update_ui.busy(){self.update_ui.start(self.host.control as usize,self.settings.english,Some(n),false);}}
+  if !self.inactive()&&!self.update_ui.busy(){
+   if let Some(n)=self.update_checker.take_notice(){self.update_ui.start(self.host.control as usize,self.settings.english,Some(n),false);}
   }
  }
  fn check_update_manual(&mut self){
@@ -104,9 +107,18 @@ impl App{
   self.save_debounce.take();
   if self.mode.benchmark(){return;}
   match self.settings.save(){
-   Ok(())=>self.update_checker.set_enabled(self.settings.updates),
-   Err(e)=>{if !old_updates&&self.settings.updates{self.settings.updates=false;self.update_checker.set_enabled(false);}host::message(&format!("Settings could not be saved: {e}"));}
+   Ok(())=>{self.save_debounce.complete(true);self.update_checker.set_enabled(self.settings.updates);}
+   Err(e)=>{
+    self.save_debounce.complete(false);
+    if !old_updates&&self.settings.updates{self.settings.updates=false;self.update_checker.set_enabled(false);}
+    // A live setting may still be effective. A modern dialog exposes a persistent
+    // unsaved warning and explicit retry, rather than blocking each slider event.
+    if !self.dialog.as_ref().is_some_and(|d|d.is_open()&&d.is_modern()){
+     host::message(&format!("{}: {e}",self.tr("部分设置仅在本次运行生效，保存失败。请打开设置重试。","Some settings are active for this session only. Open Settings to retry saving.")));
+    }
+   }
   }
+  if let Some(d)=self.dialog.as_mut(){d.ack_save(self.save_debounce.failed);}
  }
  fn flush_pending_settings(&mut self){
   if self.save_debounce.take(){let old_updates=self.settings.updates;self.persist_settings(old_updates);}
@@ -135,7 +147,7 @@ impl App{
   // Report actual state to the UI, including the recovery-to-System cursor path.
   self.settings==new
  }
- fn apply_settings(&mut self,new:Settings){let old=self.settings;if old==new{self.flush_pending_settings();return;}let old_hz=self.hz();self.settings=new;if let Err(e)=self.pet.config(&self.settings){self.settings=old;let _=self.pet.config(&old);host::message(&e);self.refresh_status();return}if !self.settings.sounds{self.pet.stop()}
+ fn apply_settings(&mut self,new:Settings){let old=self.settings;if old==new{if self.save_debounce.failed{self.persist_settings(old.updates);}else{self.flush_pending_settings();}return;}let old_hz=self.hz();self.settings=new;if let Err(e)=self.pet.config(&self.settings){self.settings=old;let _=self.pet.config(&old);host::message(&e);self.refresh_status();return}if !self.settings.sounds{self.pet.stop()}
   if self.inactive(){self.pet.cancel_bake();self.bake=BakeStatus::default();}let hz=self.hz();self.pet.set_cap_hz(hz);if hz!=old_hz&&!self.sleeping&&!self.inactive(){self.next=self.last+1./f64::from(hz);}if !self.settings.updates{self.update_checker.set_enabled(false);self.update_ui.cancel_auto();}let now=host::now();if !self.settings.auto_quiet&&self.quiet{self.quiet=false;if !self.paused{self.resume_active(now);}}else if self.settings.auto_quiet&&!old.auto_quiet{self.update_auto_quiet(now,true);}self.apply_pointer(false);self.persist_settings(old.updates);self.dirty=true;self.refresh_status();}
  fn pause(&mut self){if self.mode.benchmark(){return;}let t=host::now();self.paused=!self.paused;if self.paused{self.suspend(t);}else if !self.quiet{self.update_auto_quiet(t,true);if !self.quiet{self.resume_active(t);}}self.refresh_status();}
  fn effects(&mut self,e:InputEffects,t:f64){self.dirty|=e.dirty;for a in e.actions{match a{InputAction::PawLeft=>self.pet.play(8,t),InputAction::PawRight=>self.pet.play(9,t),InputAction::PawBoth=>self.pet.play(10,t),InputAction::Roll=>self.pet.play(15,t),InputAction::DragStart=>{self.pet.drag(true,t);self.apply_pointer(false);},InputAction::Drop=>{self.pet.drag(false,t);self.apply_pointer(false);}}}}
@@ -173,7 +185,8 @@ impl App{
       }
      }return;
     }
-    if w==modern_settings::APPLY_MODERN{
+    if w==modern_settings::RETRY_SAVE&&l==0{if self.save_debounce.failed||self.save_debounce.deadline.is_some(){self.persist_settings(self.settings.updates);}else if let Some(d)=self.dialog.as_mut(){d.ack_save(false);}return;}
+     if w==modern_settings::APPLY_MODERN{
      if let Some(draft)=modern_settings::decode_apply(l){
       self.apply_settings(self.settings.with_preferences_from(draft));
       if let Some(d)=self.dialog.as_mut(){d.ack_preferences(&self.settings);}
@@ -214,10 +227,10 @@ impl App{
    if !self.mode.benchmark()&&!self.cursor.alive(){let _=self.cursor.restore();return Err("cursor recovery stopped; application exits safely".into())}
    if !self.inactive(){
     if t-self.last_repair>=2.{self.repair_overlay();self.refresh_rate(true);self.refresh_audio(false);self.last_repair=t;}
-    if self.sleeping&&self.sleep_reclaim_at.is_some_and(|deadline|t>=deadline){self.pet.release_render_resources();self.sleep_reclaim_at=None;}
+    if self.sleeping&&self.sleep_reclaim_at.is_some_and(|deadline|t>=deadline){self.pet.release_render_resources();self.sleep_reclaim_at=Some(f64::INFINITY);}
     if self.sleeping&&t>=self.next_probe{self.next_probe=t+1.;if self.mode==Mode::Idle {if t-self.start>=18.{self.dirty=true}}else if !self.mode.benchmark(){if let Some(p)=host::cursor_pos(){if self.input.cursor_changed(p){let f=self.input.sample(p,None);self.effects(f,t);}}}}
     if self.mode==Mode::Sleep&&self.sleep_probe.wake_trigger.is_none()&&t-self.start>=60.{self.sleep_probe.wake_trigger=Some(host::now());self.dirty=true;}
-    if self.dirty{if self.sleeping{self.frames=0;self.last_tip=t;self.worst=0.;self.sleeping=false;self.sleep_reclaim_at=None;}self.next=self.next.min(self.last+self.interval());self.dirty=false;}
+    if self.dirty{if self.sleeping{self.frames=0;self.last_tip=t;self.worst=0.;self.sleeping=false;}self.next=self.next.min(self.last+self.interval());self.dirty=false;}
     if !self.sleeping&&t>=self.next{
      let p=if self.mode.benchmark(){self.benchmark_position(t)}else{host::cursor_pos().unwrap_or_else(||{let p=self.pet.state();(p.x,p.y)})};
      if !self.mode.benchmark(){let pressed=unsafe{host::GetAsyncKeyState(1)}<0;let f=self.input.sample(p,Some(pressed));self.effects(f,t);}
@@ -225,17 +238,37 @@ impl App{
      if !self.mode.benchmark()&&self.settings.pointer==PointerMode::SystemDot&&!self.input.dragging{self.dot.show(p)?}else{self.dot.hide()}
      if self.total>0{let gap=t-self.last;self.shortest=self.shortest.min(gap);self.worst=self.worst.max(gap);if self.mode.benchmark(){self.intervals.push(gap)}}
      self.total+=1;self.frames+=1;self.last=t;self.next=desktop_policy::advance_deadline(slot,self.interval(),period,host::now());self.dirty=false;
-     if period==0.{self.measured_fps=None;self.sleeping=true;self.sleep_reclaim_at=Some(t+30.);self.next_probe=t+1.;self.pet.clear();self.scheduler.disarm();if !self.mode.benchmark(){self.tooltip(self.tr("熟睡中","Sleeping"));}}
-     else if !self.mode.benchmark()&&t-self.last_tip>=2.{self.measured_fps=Some(self.frames as f64/(t-self.last_tip));let tip=if self.bake.state==1{self.hint()}else{format!("{:.1} FPS · {:.0}ms",self.frames as f64/(t-self.last_tip),self.worst*1000.)};self.tooltip(&tip);self.frames=0;self.worst=0.;self.last_tip=t;}
+     if period==0.{self.measured_fps=None;self.sleeping=true;let reloaded=self.pet.settle_static_sleep();
+       // Keep the original 30s reclaim under tiny moves. If size/monitor
+       // changes actually recreate a native frame after reclamation,
+       // arm a new deadline, without renewing it on subsequent jitter.
+       self.sleep_reclaim_at=desktop_policy::settled_reclaim_deadline(self.sleep_reclaim_at,t,reloaded);
+       self.next_probe=t+1.;self.scheduler.disarm();if !self.mode.benchmark(){self.tooltip(self.tr("熟睡中","Sleeping"));}}
+     else {self.sleep_reclaim_at=None;}
+     if period!=0.&&!self.mode.benchmark()&&t-self.last_tip>=2.{self.measured_fps=Some(self.frames as f64/(t-self.last_tip));let tip=if self.bake.state==1{self.hint()}else{format!("{:.1} FPS · {:.0}ms",self.frames as f64/(t-self.last_tip),self.worst*1000.)};self.tooltip(&tip);self.frames=0;self.worst=0.;self.last_tip=t;}
     }
    }
    // Acknowledge a replacement only after the initialized UI has survived
    // a pump/first rendered frame (or valid fullscreen-quiet startup).
    if self.total>0||self.inactive(){if let Some(nonce)=update_health.take(){crate::update_install::signal_health(nonce);}}
-   let now=host::now();let extra=self.cursor.guard_handle();let bake_wait=if self.inactive(){None}else{self.pet.bake_delay_remaining()};let wake=if self.inactive()||self.sleeping{
-    // Active local bake polling only; truly idle pet uses ordinary one-second waits (no active timer).
-    let timeout=if self.quiet{Some(Duration::from_secs_f64((self.last_quiet_check+QUIET_POLL-now).max(0.001)))}else if self.paused{None}else{let ordinary:f64=if self.bake.state==1{0.25}else{1.};let wait=if self.settings.auto_quiet&&!self.mode.benchmark(){ordinary.min((self.last_quiet_check+QUIET_POLL-now).max(0.001))}else{ordinary};Some(Duration::from_secs_f64(wait))};self.scheduler.wait_idle(cap_timeout(self.save_debounce.cap_wait(now,timeout),bake_wait),extra.as_slice())
-   }else{{let deadline=if self.mode==Mode::Sleep&&self.sleep_probe.wake_trigger.is_none(){self.next.min(self.start+60.)}else{self.next};self.scheduler.wait(cap_timeout(self.save_debounce.cap_wait(now,Some(Duration::from_secs_f64((deadline-now).max(0.)))),bake_wait),extra.as_slice())}}.map_err(|e|e.to_string())?;
+    let now=host::now();let extra=self.cursor.guard_handle();let active=!self.inactive();
+    let render_deadline=(active&&!self.sleeping).then_some(self.next);
+    let bake_wait=if active{self.pet.bake_delay_remaining()}else{None};
+    let deferred=cap_timeout(self.save_debounce.cap_wait(now,None),bake_wait).map(|d|now+d.as_secs_f64());
+    // A multi-second static rest can delay neither the fullscreen fallback
+    // nor bake handoff/repair. These wakes do not request a rendered frame.
+    let maintenance=[
+     (!self.mode.benchmark()&&(self.quiet||(!self.paused&&self.settings.auto_quiet))).then_some(self.last_quiet_check+QUIET_POLL),
+     (active&&self.settings.baked&&self.bake.state<=1).then_some(self.next_bake_poll),
+     active.then_some(self.last_repair+2.),
+     (active&&self.sleeping).then_some(self.next_probe),
+     if active&&self.sleeping{self.sleep_reclaim_at}else{None},
+     self.dialog.as_ref().filter(|d|d.is_open()).map(|_|self.last_ui_status+1.),
+     (self.mode==Mode::Sleep&&self.sleep_probe.wake_trigger.is_none()).then_some(self.start+60.),
+     deferred,
+    ];
+    let (render_timer,timeout)=desktop_policy::plan_wait(now,render_deadline,&maintenance);
+    let wake=if render_timer{self.scheduler.wait(timeout,extra.as_slice())}else{self.scheduler.wait_idle(timeout,extra.as_slice())}.map_err(|e|e.to_string())?;
    if matches!(wake,Wake::External(_)){let _=self.cursor.restore();return Err("cursor recovery exited".into())}
   }self.flush_pending_settings();Ok(())
  }
@@ -245,7 +278,12 @@ pub fn entry()->i32{
  let args:Vec<String>=std::env::args().skip(1).collect();if let Some(code)=crate::update_install::helper_entry(&args){return code;}let update_health=crate::update_install::health_arg(&args);if args.first().map(String::as_str)==Some("--guard"){return crate::cursor::guard_entry(&args[1..])}if args.first().map(String::as_str)==Some("--restore"){return if crate::cursor::restore_scheme(){0}else{1}}
  let mode=match args.first().map(String::as_str){Some("--benchmark")=>Mode::Bench,Some("--benchmark-baked"|"--benchmark-30")=>Mode::Baked,Some("--benchmark-idle")=>Mode::Idle,Some("--benchmark-sleep")=>Mode::Sleep,Some("--benchmark-fps30")=>Mode::Fps30,Some("--benchmark-auto")=>Mode::Auto,Some("--cc-update-health") if update_health.is_some()=>Mode::Normal,Some("--startup"|"--elevated")|None=>Mode::Normal,_=>{host::message("Unknown command. Use --benchmark, --benchmark-baked, --benchmark-idle, --benchmark-sleep, --benchmark-fps30, --benchmark-auto, or --restore.");return 2}};
  let run=||->Result<(),String>{
-  let _single=Single::get(mode.benchmark(),args.first().map(String::as_str)==Some("--elevated"))?;
+  let handoff=update_health.as_deref().map(crate::update_install::validate_health).transpose()?;
+  let reuse=handoff.as_ref().is_some_and(|h|h.reuse_instance);
+  crate::update_install::startup_gate(reuse)?;
+  let _single=if reuse{Single::join_verified_update()?}else{Single::get(mode.benchmark(),args.first().map(String::as_str)==Some("--elevated")||handoff.is_some())?};
+  crate::update_install::startup_gate(reuse)?;
+  if !mode.benchmark()&&handoff.is_none()&&crate::update_install::recover_interrupted()?{return Ok(())}
   // Restore/guard commands returned above: those safety paths are independent
   // of even a damaged asset. For the desktop path, fail before creating host
   // windows, mutating the pointer, loading preferences or starting network.
@@ -259,7 +297,7 @@ pub fn entry()->i32{
   // retains only compact metadata after this temporary validation owner drops.
   drop(validated_pack);
   app.asset_init_ms=asset_init_ms;
-  if !mode.benchmark(){let _=std::thread::Builder::new().name("catcursor-update-cleanup".into()).spawn(crate::update_install::cleanup_finished);}
+  if !mode.benchmark()&&update_health.is_none(){let _=std::thread::Builder::new().name("catcursor-update-cleanup".into()).spawn(crate::update_install::cleanup_finished);}
   app.run(update_health.as_deref())
  };
  match std::panic::catch_unwind(run){Ok(Ok(()))=>0,Ok(Err(e))=>{if mode.benchmark(){let _=std::fs::write("benchmark-error.txt",&e);}else if update_health.is_none(){host::message(&e)}1},Err(_)=>{if !mode.benchmark()&&update_health.is_none(){host::message("ChasePaw stopped safely. Cursor recovery is armed when needed.")}1}}
@@ -273,6 +311,7 @@ pub fn entry()->i32{
   let capped=d.cap_wait(1.15,None).unwrap();assert!((capped.as_secs_f64()-0.1).abs()<1e-9);
   assert_eq!(d.cap_wait(1.15,Some(Duration::from_millis(10))),Some(Duration::from_millis(10)));
   assert!(d.take());assert!(!d.take());assert_eq!(d.cap_wait(2.,None),None);
+   d.complete(false);assert!(d.failed);assert!(!d.due(3.));d.defer(3.);assert!(d.failed);assert!(d.due(3.16));d.complete(true);assert!(!d.failed);assert!(!d.due(4.));
  }
  #[test]fn pending_bake_caps_idle_wait_without_changing_quiet_policy(){
   let delay=Some(Duration::from_millis(200));

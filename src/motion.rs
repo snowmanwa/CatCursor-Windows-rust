@@ -10,6 +10,22 @@ pub(crate) trait MotionFrames{
  fn smoothed_frame(&mut self,_id:u32,_pose:&[f64;70],_scale:f64)->Result<Rc<Frame>,String>{Err("pose transition backend unavailable".into())}
  fn end_transition(&mut self){}
 }
+const MAX_SETTLED_FRAME_AND_DIB_BYTES:usize=1024*1024;
+pub(crate) struct SettledFrame{id:u32,scale:u64,frame:Rc<Frame>}
+impl SettledFrame{
+ pub(crate) fn from_draw(d:&Draw)->Option<Self>{
+  (!d.transient&&d.frame.allocated_bytes().saturating_add(d.frame.pixels.len())<=MAX_SETTLED_FRAME_AND_DIB_BYTES).then(||Self{id:d.id,scale:d.scale.to_bits(),frame:Rc::clone(&d.frame)})
+ }
+ pub(crate) fn same_draw(&self,d:&Draw)->bool{self.id==d.id&&self.scale==d.scale.to_bits()&&Rc::ptr_eq(&self.frame,&d.frame)}
+ fn lookup(&self,id:u32,scale:f64)->Option<Rc<Frame>>{(self.id==id&&self.scale==scale.to_bits()).then(||Rc::clone(&self.frame))}
+}
+pub(crate) struct ReuseSettled<'a,F>{pub supply:&'a mut F,pub settled:Option<&'a SettledFrame>}
+impl<F:MotionFrames> MotionFrames for ReuseSettled<'_,F>{
+ fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{if let Some(f)=self.settled.and_then(|s|s.lookup(id,scale)){Ok(f)}else{self.supply.frame(id,scale)}}
+ fn gait_pose(&mut self,id:u32,scale:f64)->Result<[f64;70],String>{self.supply.gait_pose(id,scale)}
+ fn smoothed_frame(&mut self,id:u32,pose:&[f64;70],scale:f64)->Result<Rc<Frame>,String>{self.supply.smoothed_frame(id,pose,scale)}
+ fn end_transition(&mut self){self.supply.end_transition();}
+}
 struct PlainFrames<F>(F);
 impl<F> MotionFrames for PlainFrames<F> where F:FnMut(u32,f64)->Result<Rc<Frame>,String>{fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{(self.0)(id,scale)}}
 #[path="motion_rest.rs"]mod rest;
@@ -102,10 +118,9 @@ impl Motion{
   else if speed>2.5{clip=if speed>20.{Clip::Run}else{Clip::Walk};self.phase=(self.phase+dt*if speed>20.{2.27}else{1.39}).rem_euclid(1.);progress=self.phase;}
   else if quiet>0.85{hz=15.;}
   let id=render::sprite_id(coat,clip,self.angle,progress);
-  let target=frame.frame(id,scale)?;
   let follow=1.-(-dt*if self.drag{28.}else if self.tight.enabled{32.}else{15.}).exp();
   if changed{self.x=ntx;self.y=nty;}else if !ignored_asleep_move{self.x+=(ntx-self.x)*follow;self.y+=(nty-self.y)*follow;if speed<2.5{self.x=ntx;self.y=nty;}}
-  let (f,transient)=self.mix.present(clip,id,target,interactive,scale,t,dt,frame);
+  let (f,transient)=self.mix.present(clip,id,interactive,scale,t,dt,frame)?;
   let (show_x,show_y)=self.display_position(clip,&f,interactive,screen,(px,py),scale);
   let alpha=((u32::from(opacity.clamp(10,100))*255+50)/100)as u8;let cat=Draw{id,scale,frame:f,x:show_x,y:show_y,alpha,transient};
   let yarn=if self.drag||t-self.released<0.9{if self.drag{self.vx=(0.65*self.vx+0.35*dx/dt).clamp(-1100.*s,1100.*s);self.vy=(0.65*self.vy+0.35*dy/dt).clamp(-1100.*s,1100.*s);if self.angle.sin()>0.08{self.flipped=true}else if self.angle.sin()< -0.08{self.flipped=false;}self.ball_x=bcx;self.ball_y=bcy+15.75*s;}
@@ -129,4 +144,29 @@ impl Motion{
  #[test]fn sleep_jitter_and_slow_wake(){let mut m=Motion::default();m.set_cap_hz(120);assert!((sample(&mut m,(400,400),0.).period-1./120.).abs()<1e-12);assert_eq!(sample(&mut m,(400,400),1.2).period,1./12.);assert_eq!(sample(&mut m,(400,400),8.2).period,0.);let a=sample(&mut m,(403,400),8.3);assert_eq!(a.clip,Clip::Sleep);assert_eq!(a.period,0.);let b=sample(&mut m,(407,400),8.5);assert_eq!(b.clip,Clip::Wake);assert!(m.wake_full);assert_eq!(b.period,1./120.);assert_eq!(sample(&mut m,(407,400),10.).clip,Clip::Wake);assert_ne!(sample(&mut m,(407,400),11.4).clip,Clip::Wake);}
  #[test]fn fast_wake_and_cap(){let mut m=Motion::default();m.set_cap_hz(30);sample(&mut m,(300,300),0.);sample(&mut m,(300,300),8.2);let a=sample(&mut m,(340,300),8.3);assert_eq!(a.clip,Clip::Wake);assert!(!m.wake_full);assert_eq!(a.period,1./30.);assert_eq!(sample(&mut m,(340,300),8.5).clip,Clip::Wake);assert_ne!(sample(&mut m,(340,300),8.57).clip,Clip::Wake);}
  #[test]fn slow_wake_can_cut_to_fast(){let mut m=Motion::default();sample(&mut m,(300,300),0.);sample(&mut m,(300,300),8.2);sample(&mut m,(307,300),8.3);assert!(m.wake_full);sample(&mut m,(340,300),8.35);assert!(!m.wake_full);assert!(m.wake_active(8.35));}
+}
+
+#[cfg(test)]
+mod settled_frame_tests {
+ use super::*;
+ struct Count(usize);
+ impl MotionFrames for Count{fn frame(&mut self,id:u32,_:f64)->Result<Rc<Frame>,String>{self.0+=1;Ok(Rc::new(Frame::from_pixels(1,1,0,0,vec![0,0,0,(id%256)as u8])?))}}
+ #[test]
+ fn legacy_sleep_jitter_uses_exact_only_then_wakes(){
+  for coat in 2..12u8{
+   let mut motion=Motion::default();let mut source=Count(0);let screen=Screen{key:1,left:0,top:0,right:1920,bottom:1080,dpi:1.};
+   let p=(600,400);let first=motion.tick_with_frames(p,0.,1./60.,screen,coat,78,100,false,&mut source).unwrap();assert!(first.period>0.);
+   // Allow orientation to settle before entering zero-rate sleep.
+   for i in 1..=82{let _=motion.tick_with_frames(p,i as f64*0.1,0.1,screen,coat,78,100,false,&mut source).unwrap();}
+   let asleep=motion.tick_with_frames(p,8.3,0.1,screen,coat,78,100,false,&mut source).unwrap();assert_eq!(asleep.period,0.);
+   let saved=SettledFrame::from_draw(&asleep.cat).unwrap();let count=source.0;
+   assert!(saved.lookup(asleep.cat.id,f64::from_bits(asleep.cat.scale.to_bits()+1)).is_none());
+   for i in 0..16{let q=(p.0+if i%2==0{2}else{-2},p.1);let v=motion.tick_with_frames(q,8.4+i as f64*0.05,0.05,screen,coat,78,91,false,&mut ReuseSettled{supply:&mut source,settled:Some(&saved)}).unwrap();
+    assert_eq!(v.period,0.,"coat {coat}");assert!(Rc::ptr_eq(&v.cat.frame,&asleep.cat.frame));assert_eq!(v.cat.alpha,232);
+   }
+   assert_eq!(source.0,count,"hidden sleep render was repeated for coat {coat}");
+   let wake=motion.tick_with_frames((p.0+9,p.1),9.3,0.05,screen,coat,78,91,false,&mut ReuseSettled{supply:&mut source,settled:Some(&saved)}).unwrap();
+   assert!(wake.period>0.);assert_eq!(wake.clip,Clip::Wake);assert!(source.0>count);
+  }
+ }
 }

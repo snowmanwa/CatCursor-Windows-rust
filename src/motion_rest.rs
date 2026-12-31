@@ -68,7 +68,26 @@ impl Default for RestState{fn default()->Self{Self{push_speed:0.,push_phase:0.,t
 pub(super) struct GaitMix{pose:[f64;70],mixing:bool,until:f64,last_id:Option<u32>,last_kind:Option<Clip>}
 impl Default for GaitMix{fn default()->Self{Self{pose:[0.;70],mixing:false,until:-1.,last_id:None,last_kind:None}}}
 impl GaitMix{
- pub(super) fn present<F:MotionFrames>(&mut self,clip:Clip,id:u32,target:Rc<Frame>,interactive:bool,scale:f64,t:f64,dt:f64,supply:&mut F)->(Rc<Frame>,bool){
+ pub(super) fn present<F:MotionFrames>(&mut self,clip:Clip,id:u32,interactive:bool,scale:f64,t:f64,dt:f64,supply:&mut F)->Result<(Rc<Frame>,bool),String>{
+  // Avoid fetching the target bitmap if the successfully mixed pose is
+  // shown instead. Ordinary lookup still precedes native session release.
+  let ordinary=|supply:&mut F|->Result<(Rc<Frame>,bool),String>{let target=supply.frame(id,scale)?;supply.end_transition();Ok((target,false))};
+  if interactive||!stable(clip){self.mixing=false;self.until=-1.;self.last_kind=if interactive{None}else{Some(clip)};self.last_id=Some(id);return ordinary(supply);}
+  if self.last_kind!=Some(clip){
+   if self.last_kind.is_some_and(stable)&&!self.mixing{if let Some(prev)=self.last_id{if let Ok(pose)=supply.gait_pose(prev,scale){self.pose=pose;self.mixing=true;}}}
+   self.last_kind=Some(clip);if self.mixing{self.until=self.until.max(t+0.12f64.max(5.*0.035));}
+  }
+  if !self.mixing{self.last_id=Some(id);return ordinary(supply);}
+  let Ok(pose)=supply.gait_pose(id,scale)else{self.mixing=false;self.until=-1.;self.last_id=Some(id);return ordinary(supply)};
+  let step=if dt>0.{dt}else{1./60.};let alpha=(1.-(-step/0.035).exp()).max(0.);
+  crate::clip_index::advance_gait_pose(&mut self.pose,&pose,alpha);self.last_id=Some(id);
+  if t>=self.until{self.mixing=false;self.until=-1.;return ordinary(supply);}
+  match supply.smoothed_frame(id,&self.pose,scale){Ok(f)=>Ok((f,true)),Err(_)=>{self.mixing=false;self.until=-1.;ordinary(supply)}}
+ }
+
+ // Frozen v1.0.0 eager path used only by the actual native comparison.
+ #[cfg(test)]
+ pub(super) fn present_eager_v100<F:MotionFrames>(&mut self,clip:Clip,id:u32,target:Rc<Frame>,interactive:bool,scale:f64,t:f64,dt:f64,supply:&mut F)->(Rc<Frame>,bool){
   if interactive||!stable(clip){self.mixing=false;self.until=-1.;self.last_kind=if interactive{None}else{Some(clip)};self.last_id=Some(id);supply.end_transition();return(target,false);}
   if self.last_kind!=Some(clip){
    if self.last_kind.is_some_and(stable)&&!self.mixing{if let Some(prev)=self.last_id{if let Ok(pose)=supply.gait_pose(prev,scale){self.pose=pose;self.mixing=true;}}}
@@ -404,8 +423,8 @@ impl Motion {
   else{r.sleeping=!r.rejoining&&matches!(clip,NkSleep|NkSleepOnBack|NkSleepTurn);r.seated=r.rest_start>=0.&&matches!(clip,NkSit|NkSitDown);r.lying_down=r.rest_start>=0.&&matches!(clip,NkLieDown|NkDoze|NkEarFlickLeft|NkEarFlickRight);}
   if r.seated||r.lying_down||r.sleeping{r.rest_clip=Some(clip);r.rest_progress=progress;}
   if !is_available(self.coat,clip){return Err(format!("upstream-selected absent clip {:?} for coat {}",clip,self.coat));}
-  let id=render::sprite_id(self.coat,clip,self.angle,progress);let target=frames.frame(id,scale)?;
-  let(f,transient)=self.mix.present(clip,id,target,interactive,scale,t,dt,frames);
+  let id=render::sprite_id(self.coat,clip,self.angle,progress);
+  let(f,transient)=self.mix.present(clip,id,interactive,scale,t,dt,frames)?;
   let(show_x,show_y)=self.display_position(clip,&f,interactive,screen,(px,py),scale);
   let alpha=((u32::from(opacity.clamp(10,100))*255+50)/100)as u8;let cat=Draw{id,scale,frame:f,x:show_x,y:show_y,alpha,transient};
   let r=&mut self.state;
@@ -470,15 +489,54 @@ impl Motion {
    let a=m.display_position(NkIdle,&frame(),false,screen,(0.,0.),0.55);
    assert_eq!((m.x,m.y),(0.,0.));assert!(a.1>=88.);let b=m.envelope.place((0.,0.),a,24.5,88.).unwrap();assert!((a.0-b.0).abs()<1e-9);assert!((a.1-b.1).abs()<1e-9);
  }
+ #[test]fn lazy_transition_matches_eager_v100_command_bits(){
+  use crate::{rig_render::LiveRig,draw_sink::DrawSink,clip_index};
+  struct Commands{rig:LiveRig,last:Option<DrawSink>,ordinary:usize,smoothed:usize}
+  impl Commands{fn new()->Self{Self{rig:LiveRig::new(),last:None,ordinary:0,smoothed:0}}}
+  // Use actual packed-asset command generation, not a replacement renderer.
+  // The dummy Frame is only a carrier for the mix selection in this Linux
+  // unit test; native tests separately compare the real output pixels.
+  impl MotionFrames for Commands{
+   fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{self.ordinary+=1;self.last=Some(self.rig.command_buffer(id,scale)?);Ok(frame())}
+   fn gait_pose(&mut self,id:u32,_:f64)->Result<[f64;70],String>{LiveRig::gait_pose(id)}
+   fn smoothed_frame(&mut self,id:u32,pose:&[f64;70],scale:f64)->Result<Rc<Frame>,String>{self.smoothed+=1;self.last=Some(self.rig.smoothed_command_buffer(id,pose,scale)?);Ok(frame())}
+  }
+  let pack=crate::m2::embedded::embedded_pack().unwrap();clip_index::initialize_runtime(&pack).unwrap();
+  let mut samples=0;let mut avoided=0;
+  for coat in 0..15u8{for scale in [0.275,0.6825]{
+   let mut old=Commands::new();let mut new=Commands::new();let mut eager=GaitMix::default();let mut lazy=GaitMix::default();let mut clock=0.;
+   for clip in [Idle,Walk,Run,NkIdle,NkSlowWalk,NkLastStep,Walk,Idle].into_iter().filter(|&c|stable(c)&&c.meta_for(coat).is_some()){
+    let m=clip.meta_for(coat).unwrap();
+    for (i,gap) in [0.01,0.02,0.02,0.18].into_iter().enumerate(){
+     clock+=gap;let id=(clip as u32)<<16|((coat as u32)<<12)|((m.dirs/3)*m.count+((i as u32*7+3)%m.count));
+     let target=old.frame(id,scale).unwrap();let (_,ap)=eager.present_eager_v100(clip,id,target,false,scale,clock,gap,&mut old);
+     let (_,bp)=lazy.present(clip,id,false,scale,clock,gap,&mut new).unwrap();
+     assert_eq!(ap,bp);
+     let a=old.last.as_ref().unwrap();let b=new.last.as_ref().unwrap();
+     assert_eq!(a.buf.len(),b.buf.len(),"coat {coat} scale {scale} clip {clip:?} sample {i}");
+     for (j,(a,b)) in a.buf.iter().zip(&b.buf).enumerate(){assert_eq!(a.to_bits(),b.to_bits(),"command divergence coat {coat} scale {scale} clip {clip:?} sample {i} scalar {j}");}
+     assert_eq!(a.images.len(),b.images.len());for (a,b) in a.images.iter().zip(&b.images){assert_eq!((a.w,a.h),(b.w,b.h));assert!(a.pixels==b.pixels,"image command divergence coat {coat} clip {clip:?}");}
+     samples+=1;
+    }
+   }
+   assert_eq!(old.smoothed,new.smoothed);assert!(new.smoothed>0);assert_eq!(old.ordinary-new.ordinary,new.smoothed);
+   avoided+=old.ordinary-new.ordinary;
+  }}
+  println!("eager/lazy packed command-bit parity: {samples} exact samples, {avoided} discarded target generations avoided");
+ }
  #[test]fn pose_transition_generates_only_while_mixing(){
-   struct Fake{smoothed:usize,ended:usize}
-   impl MotionFrames for Fake{fn frame(&mut self,_:u32,_:f64)->Result<Rc<Frame>,String>{Ok(frame())}fn gait_pose(&mut self,id:u32,_:f64)->Result<[f64;70],String>{Ok([id as f64;70])}fn smoothed_frame(&mut self,_:u32,pose:&[f64;70],_:f64)->Result<Rc<Frame>,String>{assert!(pose[0]>1.&&pose[0]<2.);self.smoothed+=1;Ok(frame())}fn end_transition(&mut self){self.ended+=1;}}
-   let mut src=Fake{smoothed:0,ended:0};let mut mix=GaitMix::default();
-   assert!(!mix.present(Idle,1,frame(),false,0.5,0.,1./60.,&mut src).1);
-   assert!(mix.present(Walk,2,frame(),false,0.5,0.01,1./60.,&mut src).1);
-   assert!(mix.present(Walk,2,frame(),false,0.5,0.02,1./60.,&mut src).1);
-   assert!(!mix.present(Walk,2,frame(),false,0.5,0.2,1./60.,&mut src).1);
-   assert_eq!(src.smoothed,2);assert!(src.ended>=2);
+   struct Fake{ordinary:usize,smoothed:usize,ended:usize,fail_mix:bool}
+   impl MotionFrames for Fake{fn frame(&mut self,_:u32,_:f64)->Result<Rc<Frame>,String>{self.ordinary+=1;Ok(frame())}fn gait_pose(&mut self,id:u32,_:f64)->Result<[f64;70],String>{Ok([id as f64;70])}fn smoothed_frame(&mut self,_:u32,pose:&[f64;70],_:f64)->Result<Rc<Frame>,String>{assert!(pose[0]>1.&&pose[0]<2.);self.smoothed+=1;if self.fail_mix{Err("injected mixing failure".into())}else{Ok(frame())}}fn end_transition(&mut self){self.ended+=1;}}
+   let mut src=Fake{ordinary:0,smoothed:0,ended:0,fail_mix:false};let mut mix=GaitMix::default();
+   assert!(!mix.present(Idle,1,false,0.5,0.,1./60.,&mut src).unwrap().1);
+   assert!(mix.present(Walk,2,false,0.5,0.01,1./60.,&mut src).unwrap().1);
+   assert!(mix.present(Walk,2,false,0.5,0.02,1./60.,&mut src).unwrap().1);
+   assert!(!mix.present(Walk,2,false,0.5,0.2,1./60.,&mut src).unwrap().1);
+   assert_eq!(src.smoothed,2);assert_eq!(src.ordinary,2);assert!(src.ended>=2);
+   let mut mix=GaitMix::default();src.fail_mix=true;
+   assert!(!mix.present(Idle,1,false,0.5,1.,1./60.,&mut src).unwrap().1);
+   assert!(!mix.present(Walk,2,false,0.5,1.01,1./60.,&mut src).unwrap().1);
+   assert_eq!(src.ordinary,4);assert_eq!(src.smoothed,3);assert!(!mix.mixing);
  }
 }
 
@@ -509,6 +567,40 @@ mod native_runtime_contract{
      for &(_,x,y) in trace{lo_x=lo_x.min(x);hi_x=hi_x.max(x);lo_y=lo_y.min(y);hi_y=hi_y.max(y);}
      assert!((hi_x-lo_x).max(hi_y-lo_y)<=0.2,"settle jitter coat={coat}: {}",(hi_x-lo_x).max(hi_y-lo_y));
    }
+ }
+ #[test]
+ fn lazy_transition_matches_eager_v100_native_pixels(){
+  use crate::{rig_render::{LiveRig,RenderSession},clip_index};
+  struct Direct{session:RenderSession,ordinary:usize,smoothed:usize,last_pose:Option<[u64;70]>}
+  impl Direct{fn new()->Self{Self{session:RenderSession::new().unwrap(),ordinary:0,smoothed:0,last_pose:None}}}
+  impl MotionFrames for Direct{
+   fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{self.ordinary+=1;self.session.render(id,scale).map(Rc::new)}
+   fn gait_pose(&mut self,id:u32,_:f64)->Result<[f64;70],String>{LiveRig::gait_pose(id)}
+   fn smoothed_frame(&mut self,id:u32,pose:&[f64;70],scale:f64)->Result<Rc<Frame>,String>{self.smoothed+=1;self.last_pose=Some(pose.map(f64::to_bits));self.session.render_smoothed_gait(id,pose,scale).map(Rc::new)}
+  }
+  let pack=crate::m2::embedded::embedded_pack().unwrap();clip_index::initialize_runtime(&pack).unwrap();
+  let mut samples=0usize;let mut avoided=0usize;
+  for coat in 0..15u8{for scale in [0.275,0.6825]{
+   let mut old=Direct::new();let mut new=Direct::new();let mut eager=GaitMix::default();let mut lazy=GaitMix::default();let mut clock=0.;
+   for clip in [Idle,Walk,Run,NkIdle,NkSlowWalk,NkLastStep,Walk,Idle].into_iter().filter(|&c|stable(c)&&c.meta_for(coat).is_some()){
+    let m=clip.meta_for(coat).unwrap();
+    for (i,gap) in [0.01,0.02,0.02,0.18].into_iter().enumerate(){
+     clock+=gap;
+     let id=(clip as u32)<<16|((coat as u32)<<12)|((m.dirs/3)*m.count+((i as u32*7+3)%m.count));
+     let target=old.frame(id,scale).unwrap();
+     let (a,ap)=eager.present_eager_v100(clip,id,target,false,scale,clock,gap,&mut old);
+     let (b,bp)=lazy.present(clip,id,false,scale,clock,gap,&mut new).unwrap();
+     assert_eq!((a.x,a.y,a.width,a.height,ap),(b.x,b.y,b.width,b.height,bp),"coat {coat} scale {scale} clip {clip:?} sample {i}");
+     assert!(a.pixels==b.pixels,"BGRA mismatch coat {coat} scale {scale} clip {clip:?} sample {i}");
+     assert_eq!(old.last_pose,new.last_pose,"f64 mixing channels changed");
+     samples+=1;
+    }
+   }
+   assert_eq!(old.smoothed,new.smoothed,"transition count changed coat {coat}");assert!(new.smoothed>0);
+   assert_eq!(old.ordinary-new.ordinary,new.smoothed,"one hidden render skipped per successful transition frame");
+   avoided+=old.ordinary-new.ordinary;
+  }}
+  println!("eager/lazy native transition parity: {samples} exact crop/BGRA samples; {avoided} unused ordinary renders avoided, all 15 coats and two scales");
  }
  #[test]
  fn actual_native_all_15_pointer_top_fence_rest_wake_and_stop(){
