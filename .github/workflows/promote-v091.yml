@@ -1,0 +1,51 @@
+name: Enable v0.9.1 update notification channel
+on:
+  push:
+    branches: ['main']
+    paths: ['.github/workflows/promote-v091.yml']
+permissions:
+  contents: write
+jobs:
+  promote:
+    if: github.repository == 'snowmanwa/CatCursor-Windows-rust'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Promote the exact already-published official release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v0.9.1" > before.json
+          jq -e '.tag_name=="v0.9.1" and .draft==false and .prerelease==false and (.assets|length)==7 and any(.assets[]; .name=="CatCursor-Rust-v0.9.1-Windows-x64.exe" and .digest=="sha256:a5dca79cd850b55c89fd7ba395c99c2ae52d91cebf5b15331f757de572ec5719" and .size==5056000)' before.json
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v0.9.1" | jq -e '.object.sha=="fb32df3676c72a34ef5776082e4a26cc41306ce5" and .object.type=="commit"'
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e '.tag_name=="v0.8.0" or .tag_name=="v0.9.1"'
+          gh release edit v0.9.1 --repo "$GITHUB_REPOSITORY" --latest --notes-file docs/RELEASE-v0.9.1.md
+          verified=0
+          for i in {1..12}; do
+            if curl -fsS "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" > latest.json && jq -e '.tag_name=="v0.9.1" and .draft==false and .prerelease==false' latest.json; then
+              location=$(curl -sSI "https://github.com/$GITHUB_REPOSITORY/releases/latest" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p')
+              if [ "$location" = "https://github.com/$GITHUB_REPOSITORY/releases/tag/v0.9.1" ]; then verified=1; break; fi
+            fi
+            sleep 5
+          done
+          test "$verified" = 1
+          jq -S '[.assets[]|{id,name,size,digest}]|sort_by(.id)' before.json > before-assets.json
+          jq -S '[.assets[]|{id,name,size,digest}]|sort_by(.id)' latest.json > after-assets.json
+          cmp before-assets.json after-assets.json
+          jq '{tag_name,draft,prerelease,html_url,assets:[.assets[]|{id,name,size,digest}]}' latest.json
+          echo "Verified updater endpoint redirect: $location"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v091-update-channel-verification
+          path: |
+            before.json
+            latest.json
+            before-assets.json
+            after-assets.json
+          retention-days: 14

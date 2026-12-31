@@ -31,7 +31,7 @@ Tracks upstream v1.9.0, official CCPACK v1.0 and CCIR with one shared pack. Exis
 
 Native Windows Server CI: 3,630/3,630 upstream C++ vs Rust command, 600×600 BGRA and crop SHA; 540/540 transition before/after comparisons; official L2 1,641, batch4 645, degradation 7. Native UI, cache lifecycle and rollback jobs succeeded. Physical Windows 11 long-duration and DPI acceptance remains separate.
 
-[Native CI](https://github.com/snowmanwa/CatCursor-Windows-rust/actions/runs/52903310095) · [Exact comparison verification](https://github.com/snowmanwa/CatCursor-Windows-rust/actions/runs/52905225032) · [Release notes](docs/RELEASE-v0.9.1.md). Manual download; stop any previous instance first. Uncached targets require a first bake.
+[Native CI](https://github.com/snowmanwa/CatCursor-Windows-rust/actions/runs/52903310095) · [Exact comparison verification](https://github.com/snowmanwa/CatCursor-Windows-rust/actions/runs/52905225032) · [Release notes](docs/RELEASE-v0.9.1.md). The in-app update notification opens GitHub for manual download; stop any previous instance first. Uncached targets require a first bake.
 
 ## Build
 

@@ -23,7 +23,7 @@
 - 同步上游 v1.9.0；采用官方 CCPACK v1.0 和 CCIR，所有 15 款动物使用统一资产包。
 - 保留实时动作、五猫休息与推球、紧密跟随、三种指针、音效与音量、即时切换外观/尺寸/透明度、全屏静默、自启、明暗毛玻璃设置。
 - 保留多线程本地烘焙、16 MiB 热缓存预算、未缓存尺寸切换 200 ms 防抖以及旧缓存隔离。
-- 正式 EXE 来自已经验证的 Windows 原生构建。先退出旧版再运行，首次使用未烘焙的目标会建立新缓存；本版为手动下载。
+- 正式 EXE 来自已经验证的 Windows 原生构建。先退出旧版再运行，首次使用未烘焙的目标会建立新缓存；已启用更新提醒；用户可点击 GitHub 页面手动下载。
 
 ### 15 款动物 · 实际渲染
 
@@ -63,7 +63,7 @@ The Rust port uses the official upstream CatCursor Windows v1.9.0 CCPACK/CCIR as
 - [Original 600×600 renders](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.1/v091-native-pets.zip) · [3,630-sample comparison data](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.1/v091-exact-3630.csv.gz)
 - [Native CI](https://github.com/snowmanwa/CatCursor-Windows-rust/actions/runs/52903310095) · [Release notes](docs/RELEASE-v0.9.1.md)
 
-3,630 new-upstream / v0.9.0 command/BGRA/crop SHA comparisons and 540 transition before/after comparisons are exact. Official L2, batch4 and degradation checks also succeeded. Physical Windows 11 acceptance remains separate. This is an official manual-download release. Exit any running older instance before launching.
+3,630 new-upstream / v0.9.0 command/BGRA/crop SHA comparisons and 540 transition before/after comparisons are exact. Official L2, batch4 and degradation checks also succeeded. Physical Windows 11 acceptance remains separate. This is an official release. The in-app update notification opens GitHub for a manual download. Exit any running older instance before launching.
 
 ## Build from source / 源码构建
 
