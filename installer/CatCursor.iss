@@ -113,7 +113,7 @@ begin
   Result := not FileExists(P) or OwnedDisplayLink(P, ExpandConstant('{app}\CatCursorRust.exe'));
   if not Result then Log('Keeping foreign PawCursor desktop shortcut');
 end;
-function LegacyGroupLink(GroupName: String): String;
+function GroupDisplayLink(GroupName, LabelName: String): String;
 var Root, P: String;
 begin
   Result := '';
@@ -122,7 +122,7 @@ begin
   // Never enumerate/rewrite arbitrary shortcuts or remove a folder tree.
   try
     Root := AddBackslash(RemoveBackslashUnlessRoot(ExpandFileName(ExpandConstant('{userprograms}'))));
-    P := ExpandFileName(Root + GroupName + '\CatCursor Rust.lnk');
+    P := ExpandFileName(Root + GroupName + '\' + LabelName + '.lnk');
     if CompareText(Copy(P, 1, Length(Root)), Root) = 0 then Result := P;
   except Log('Invalid legacy Start menu group; leaving it unchanged'); end;
 end;
@@ -170,7 +170,7 @@ begin
   // exists and belongs to this payload. A conflicting foreign new label
   // must not cause us to remove the user's existing working old link.
   if UpgradeOwned and OwnedDisplayLink(NewMenu, Target) then begin
-    RemoveOwnedDisplayLink(LegacyGroupLink(OldGroup), Target);
+    RemoveOwnedDisplayLink(GroupDisplayLink(OldGroup, 'CatCursor Rust'), Target);
     RemoveOwnedDisplayLink(ExpandConstant('{group}\CatCursor Rust.lnk'), Target);
     RemoveOwnedDisplayLink(ExpandConstant('{userprograms}\CatCursor Rust\CatCursor Rust.lnk'), Target);
   end;
@@ -183,13 +183,17 @@ begin
   end;
 end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var Shell, Link: Variant; P, Target, Args, Actual, Command: String;
+var Shell, Link: Variant; P, Target, Args, Actual, Command, GroupName: String;
 begin
   if CurUninstallStep <> usUninstall then Exit;
   Target := ExpandConstant('{app}\CatCursorRust.exe');
   // New labels are uninsneveruninstall so a subsequently replaced foreign
   // display link is not blindly removed by the new installer's log.
-  RemoveOwnedDisplayLink(ExpandConstant('{group}\PawCursor.lnk'), Target);
+  // In uninstall code derive the installed group from its existing HKCU
+  // registration, rather than depending on the Setup wizard's group constant.
+  if RegQueryStringValue(HKCU64, UninstallKey, 'Inno Setup: Icon Group', GroupName) then
+    RemoveOwnedDisplayLink(GroupDisplayLink(GroupName, 'PawCursor'), Target);
+  RemoveOwnedDisplayLink(ExpandConstant('{userprograms}\PawCursor\PawCursor.lnk'), Target);
   RemoveOwnedDisplayLink(ExpandConstant('{userdesktop}\PawCursor.lnk'), Target);
   P := ExpandConstant('{userstartup}\CatCursorPure.lnk');
   if FileExists(P) then begin
