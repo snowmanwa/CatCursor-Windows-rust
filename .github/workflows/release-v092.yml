@@ -1,0 +1,85 @@
+name: Publish and promote verified v0.9.2 app updater
+on:
+  push:
+    branches: ['main']
+    paths: ['.github/workflows/release-v092.yml']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    if: github.repository == 'snowmanwa/CatCursor-Windows-rust'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify tested native release files and enable update channel
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          SOURCE=6685953b232182e64f08084ba1655dfb3db20455
+          RUN=52921891660
+          git merge-base --is-ancestor "$SOURCE" "$GITHUB_SHA"
+          git diff --exit-code "$SOURCE" "$GITHUB_SHA" -- src assets resources Cargo.toml Cargo.lock build.rs examples
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -e --arg source "$SOURCE" '.head_sha==$source and .status=="completed" and .conclusion=="success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?per_page=100" | jq -e '.jobs | length==8 and all(.[]; .conclusion=="success")'
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e '.tag_name=="v0.9.1" and .draft==false and .prerelease==false'
+          if gh release view v0.9.2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo 'Release already exists; refuse duplicate publish' >&2; exit 1; fi
+          mkdir verified roundtrip public-downloads
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18311258968/zip" > verified/v092-desktop-app.zip
+          echo '7e71bd61fd703394cc099076a196fa21511f612531abdd9c06bce853965a2815  verified/v092-desktop-app.zip' | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18310964026/zip" > verified/v092-render-smoke.zip
+          echo 'ff0471ede63893c14ce4a4318ee1edd7a2c5c9eece13d05fa3ea54146965c724  verified/v092-render-smoke.zip' | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18312725034/zip" > verified/v092-source-logic.zip
+          echo 'e93d7fed61e64e8c0f629853826f44a22dd355a3de3828debece90c4ca05c66c  verified/v092-source-logic.zip' | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18312410853/zip" > verified/v092-official-network.zip
+          echo '6377039d0d70f0ea60c404bf1fc43605fb885287f5077d9bcb350095685bad09  verified/v092-official-network.zip' | sha256sum -c -
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18312142343/zip" > verified/v092-samepack-cache-proof.zip
+          echo '2565988a36b0fff9e9a14c23d94ad7c729b5ba76be32274c41ec1a29a355c059  verified/v092-samepack-cache-proof.zip' | sha256sum -c -
+          python3 qa/v092/package-release.py
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+          gh release create v0.9.2 release-assets/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'CatCursor Rust v0.9.2 — 应用内更新 / In-app Updates' --draft --latest=false --notes-file docs/RELEASE-v0.9.2.md
+          gh release view v0.9.2 --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease | jq -e '.isDraft==true and .isPrerelease==false'
+          gh release download v0.9.2 --repo "$GITHUB_REPOSITORY" --dir roundtrip
+          cmp release-assets/SHA256SUMS.txt roundtrip/SHA256SUMS.txt
+          (cd roundtrip && sha256sum -c SHA256SUMS.txt)
+          gh release edit v0.9.2 --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v0.9.2" > public-release.json
+          jq -e '.tag_name=="v0.9.2" and .prerelease==false and .draft==false and (.assets|length)==6 and any(.assets[]; .name=="CatCursor-Rust-v0.9.2-Windows-x64.exe" and .size==5297152 and .digest=="sha256:1d0daec8966610470f3fb841d1eac062770463072306857712589482301b3076" and .state=="uploaded" and .browser_download_url=="https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.2/CatCursor-Rust-v0.9.2-Windows-x64.exe")' public-release.json
+          for file in release-assets/*; do
+            name=$(basename "$file")
+            curl --retry 2 -fLsS "https://github.com/$GITHUB_REPOSITORY/releases/download/v0.9.2/$name" -o "public-downloads/$name"
+          done
+          cmp release-assets/SHA256SUMS.txt public-downloads/SHA256SUMS.txt
+          (cd public-downloads && sha256sum -c SHA256SUMS.txt)
+          # User approved notification rollout. Promote only after public file hashes verify.
+          gh release edit v0.9.2 --repo "$GITHUB_REPOSITORY" --latest
+          for i in {1..12}; do
+            gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+            if jq -e '.tag_name=="v0.9.2" and .draft==false and .prerelease==false' latest.json; then break; fi
+            if [ "$i" -eq 12 ]; then echo 'Latest release metadata not yet verified'; exit 1; fi
+            sleep 3
+          done
+          jq -S '[.assets[]|{id,name,size,digest}]|sort_by(.id)' public-release.json > before-assets.json
+          jq -S '[.assets[]|{id,name,size,digest}]|sort_by(.id)' latest.json > latest-assets.json
+          cmp before-assets.json latest-assets.json
+          curl -fLsS -o /dev/null -w '%{url_effective}\n' "https://github.com/$GITHUB_REPOSITORY/releases/latest" | tee public-latest-url.txt
+          grep -Fx "https://github.com/$GITHUB_REPOSITORY/releases/tag/v0.9.2" public-latest-url.txt
+          jq '{tag_name,prerelease,draft,html_url,assets:[.assets[]|{name,size,digest,browser_download_url}]}' latest.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v092-release-verification
+          path: |
+            release-assets/SHA256SUMS.txt
+            release-assets/build-manifest.json
+            release-assets/v092-qa-summary.json
+            public-release.json
+            latest.json
+            public-latest-url.txt
+          retention-days: 14
