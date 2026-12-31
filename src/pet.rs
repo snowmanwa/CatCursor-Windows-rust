@@ -1,6 +1,6 @@
 //! Pure Rust pet assembly: procedural frames, native GDI DIB presentation, motion and audio.
 //! No C++ handle, C ABI renderer, prebuilt sprite binary, or embedded JavaScript.
-use crate::{audio_native::AudioPlayer,cache::FrameCache,config::Settings,host::{self,H,Point},motion::{Motion,Screen,Draw,SoundCue,TightFollow,MotionFrames,SettledFrame,ReuseSettled},render::Frame};
+use crate::{audio_native::AudioPlayer,cache::FrameCache,config::Settings,host::{self,H,Point},motion::{Motion,Screen,Draw,SoundCue,TightFollow,MotionFrames,SettledFrame,ReuseSettled},render::{Frame,dib_extent}};
 pub use crate::cache::BakeStatus;
 use std::{mem::size_of,ptr::{null_mut,copy_nonoverlapping},rc::Rc};
 #[derive(Default,Clone,Copy)] pub struct PetState{pub x:i32,pub y:i32,pub drag:i32,pub dpi:f64}
@@ -16,20 +16,38 @@ use std::{mem::size_of,ptr::{null_mut,copy_nonoverlapping},rc::Rc};
  fn GetSystemMetrics(i:i32)->i32;
  fn UpdateLayeredWindow(w:H,dc:H,p:*const Point,size:*const Size,src_dc:H,src:*const Point,key:u32,blend:*const Blend,flags:u32)->i32;
  fn SetWindowPos(w:H,after:H,x:i32,y:i32,width:i32,height:i32,flags:u32)->i32;
+ #[cfg(test)] fn GetWindowRect(w:H,r:*mut Rect)->i32;
 }
 #[link(name="shcore")] extern "system"{fn GetDpiForMonitor(m:H,kind:i32,x:*mut u32,y:*mut u32)->i32;}
 #[link(name="gdi32")] extern "system"{
  fn CreateCompatibleDC(dc:H)->H;fn DeleteDC(dc:H)->i32;fn SelectObject(dc:H,o:H)->H;fn DeleteObject(o:H)->i32;
  fn CreateDIBSection(dc:H,info:*const BitmapInfo,usage:u32,bits:*mut H,section:H,offset:u32)->H;
 }
-struct Layer{hwnd:H,dc:H,bitmap:H,old:H,bits:H,width:u32,height:u32,frame:Option<(u32,u64)>,shown:bool,last:Option<(i32,i32,u8)>}
+struct Layer{hwnd:H,dc:H,bitmap:H,old:H,bits:H,width:u32,height:u32,bitmap_scale:Option<u64>,frame:Option<(u32,u64,u32,u32)>,shown:bool,last:Option<(i32,i32,u8)>,#[cfg(test)] allocations:u64}
 impl Layer{
- fn new(hwnd:H)->Result<Self,String>{let dc=unsafe{CreateCompatibleDC(null_mut())};if dc.is_null(){return Err(host::err("pet DC"))}Ok(Self{hwnd,dc,bitmap:null_mut(),old:null_mut(),bits:null_mut(),width:0,height:0,frame:None,shown:false,last:None})}
- fn clear_bitmap(&mut self){unsafe{if !self.old.is_null(){SelectObject(self.dc,self.old);}if !self.bitmap.is_null(){DeleteObject(self.bitmap);}}self.old=null_mut();self.bitmap=null_mut();self.bits=null_mut();self.width=0;self.height=0;self.frame=None;self.last=None;}
- fn bitmap(&mut self,width:u32,height:u32)->Result<(),String>{if width==self.width&&height==self.height&&!self.bits.is_null(){return Ok(())}if width==0||height==0||width>4096||height>4096{return Err("invalid pet frame dimensions".into())}self.clear_bitmap();let info=BitmapInfo{header:BitmapHeader{size:size_of::<BitmapHeader>() as u32,w:width as i32,h:-(height as i32),planes:1,bpp:32,compression:0,image_size:0,xppm:0,yppm:0,used:0,important:0},color:0};unsafe{self.bitmap=CreateDIBSection(null_mut(),&info,0,&mut self.bits,null_mut(),0);if self.bitmap.is_null()||self.bits.is_null(){self.clear_bitmap();return Err(host::err("pet DIB"))}let old=SelectObject(self.dc,self.bitmap);if old.is_null()||old as isize==-1{self.clear_bitmap();return Err(host::err("pet SelectObject"))}self.old=old;}self.width=width;self.height=height;Ok(())}
- fn show(&mut self,d:&Draw)->Result<(),String>{let f=&d.frame;let needed=(f.width as usize).checked_mul(f.height as usize).and_then(|v|v.checked_mul(4)).ok_or("pet frame overflow")?;if f.pixels.len()!=needed||!d.x.is_finite()||!d.y.is_finite(){return Err("bad pet frame".into())}
-  self.bitmap(f.width,f.height)?;let key=(d.id,d.scale.to_bits());let changed=d.transient||self.frame!=Some(key);
-  if changed{unsafe{copy_nonoverlapping(f.pixels.as_ptr(),self.bits.cast::<u8>(),needed);}self.frame=if d.transient{None}else{Some(key)};}
+ fn new(hwnd:H)->Result<Self,String>{let dc=unsafe{CreateCompatibleDC(null_mut())};if dc.is_null(){return Err(host::err("pet DC"))}Ok(Self{hwnd,dc,bitmap:null_mut(),old:null_mut(),bits:null_mut(),width:0,height:0,bitmap_scale:None,frame:None,shown:false,last:None,#[cfg(test)] allocations:0})}
+ fn clear_bitmap(&mut self){unsafe{if !self.old.is_null(){SelectObject(self.dc,self.old);}if !self.bitmap.is_null(){DeleteObject(self.bitmap);}}self.old=null_mut();self.bitmap=null_mut();self.bits=null_mut();self.width=0;self.height=0;self.bitmap_scale=None;self.frame=None;self.last=None;}
+ fn bitmap(&mut self,width:u32,height:u32,scale:u64,exact:bool)->Result<(),String>{
+  let previous=(self.bitmap_scale==Some(scale)&&!self.bits.is_null()).then_some((self.width,self.height));
+  let (cw,ch)=dib_extent((width,height),previous,exact).ok_or("invalid pet frame dimensions")?;
+  if previous==Some((cw,ch)){return Ok(())}
+  self.clear_bitmap();
+  let info=BitmapInfo{header:BitmapHeader{size:size_of::<BitmapHeader>() as u32,w:cw as i32,h:-(ch as i32),planes:1,bpp:32,compression:0,image_size:0,xppm:0,yppm:0,used:0,important:0},color:0};
+  unsafe{self.bitmap=CreateDIBSection(null_mut(),&info,0,&mut self.bits,null_mut(),0);if self.bitmap.is_null()||self.bits.is_null(){self.clear_bitmap();return Err(host::err("pet DIB"))}let old=SelectObject(self.dc,self.bitmap);if old.is_null()||old as isize==-1{self.clear_bitmap();return Err(host::err("pet SelectObject"))}self.old=old;}
+  self.width=cw;self.height=ch;self.bitmap_scale=Some(scale);
+  #[cfg(test)] {self.allocations+=1;}
+  Ok(())
+ }
+ fn show(&mut self,d:&Draw,exact:bool)->Result<(),String>{let f=&d.frame;let needed=(f.width as usize).checked_mul(f.height as usize).and_then(|v|v.checked_mul(4)).ok_or("pet frame overflow")?;if f.pixels.len()!=needed||!d.x.is_finite()||!d.y.is_finite(){return Err("bad pet frame".into())}
+  self.bitmap(f.width,f.height,d.scale.to_bits(),exact)?;let key=(d.id,d.scale.to_bits(),f.width,f.height);let changed=d.transient||self.frame!=Some(key);
+  if changed{
+    // A top-down 32-bit DIB's row pitch is its allocated width × 4.
+    // Only the visible crop is submitted; ULW psize below is never the
+    // capacity. Padding is outside the actual layered window rectangle.
+    let row=f.width as usize*4;let pitch=self.width as usize*4;
+    unsafe{if row==pitch{copy_nonoverlapping(f.pixels.as_ptr(),self.bits.cast::<u8>(),needed);}else{for y in 0..f.height as usize{copy_nonoverlapping(f.pixels.as_ptr().add(y*row),self.bits.cast::<u8>().add(y*pitch),row);}}}
+    self.frame=if d.transient{None}else{Some(key)};
+   }
   let dst=((d.x.round() as i32).saturating_add(f.x),(d.y.round() as i32).saturating_add(f.y),d.alpha);if !changed&&self.last==Some(dst)&&self.shown&&host::is_visible(self.hwnd){return Ok(())}
   let pos=Point{x:dst.0,y:dst.1};let size=Size{w:f.width as i32,h:f.height as i32};let src=Point::default();let blend=Blend{op:0,flags:0,alpha:d.alpha,format:1};
   if unsafe{UpdateLayeredWindow(self.hwnd,null_mut(),&pos,&size,self.dc,&src,0,&blend,2)}==0{return Err(host::err("pet layered update"))}if !self.shown||!host::is_visible(self.hwnd){unsafe{host::ShowWindow(self.hwnd,4);}}self.shown=true;self.last=Some(dst);Ok(())
@@ -75,7 +93,7 @@ impl Pet{
   Ok(())
  }
  fn cue(&mut self,s:SoundCue){if s.stop_happy{self.audio.stop_happy();}if s.start_happy&&self.settings.sounds&&self.audible{self.audio.turn(self.settings.coat,2.6);}}
- pub fn render(&mut self,p:(i32,i32),t:f64,dt:f64)->Result<f64,String>{let sc=screen(self.motion.placement_screen_point(p,t,self.settings.size));if self.settings.baked{self.cache.set_target(self.settings.coat,sc.scale(self.settings.size));}let settings=self.settings;let cache=&mut self.cache;let step=self.motion.tick_with_frames(p,t,dt,sc,settings.coat,settings.size,settings.opacity,settings.sounds&&self.audible,&mut ReuseSettled{supply:&mut *cache,settled:self.settled.as_ref()})?;self.settled_reused=self.settled.as_ref().is_some_and(|s|s.same_draw(&step.cat));self.settled=if step.period==0.&&step.yarn.is_none(){SettledFrame::from_draw(&step.cat)}else{None};cache.set_sleep_cache(self.motion.deep_sleep());self.cue(step.cues);self.cat.show(&step.cat)?;if let Some(yarn)=step.yarn{let was_hidden=!self.yarn.shown;self.yarn.show(&yarn)?;if was_hidden{unsafe{SetWindowPos(self.cat.hwnd,-1isize as H,0,0,0,0,0x1|0x2|0x10|0x200);}}}else{self.yarn.hide();}Ok(step.period)}
+ pub fn render(&mut self,p:(i32,i32),t:f64,dt:f64)->Result<f64,String>{let sc=screen(self.motion.placement_screen_point(p,t,self.settings.size));if self.settings.baked{self.cache.set_target(self.settings.coat,sc.scale(self.settings.size));}let settings=self.settings;let cache=&mut self.cache;let step=self.motion.tick_with_frames(p,t,dt,sc,settings.coat,settings.size,settings.opacity,settings.sounds&&self.audible,&mut ReuseSettled{supply:&mut *cache,settled:self.settled.as_ref()})?;self.settled_reused=self.settled.as_ref().is_some_and(|s|s.same_draw(&step.cat));self.settled=if step.period==0.&&step.yarn.is_none(){SettledFrame::from_draw(&step.cat)}else{None};cache.set_sleep_cache(self.motion.deep_sleep());self.cue(step.cues);self.cat.show(&step.cat,step.period==0.)?;if let Some(yarn)=step.yarn{let was_hidden=!self.yarn.shown;self.yarn.show(&yarn,false)?;if was_hidden{unsafe{SetWindowPos(self.cat.hwnd,-1isize as H,0,0,0,0,0x1|0x2|0x10|0x200);}}}else{self.yarn.hide();}Ok(step.period)}
  pub fn set_cap_hz(&mut self,hz:u32){self.motion.set_cap_hz(hz);}
  pub fn screen_key(&self)->Option<usize>{self.motion.screen_key()}
  pub fn play(&mut self,action:i32,t:f64){if let Some(cue)=self.motion.trigger(action,t){self.cue(cue);}}
@@ -102,3 +120,70 @@ impl Pet{
  pub fn volume(&mut self,up:bool,audible:bool,t:f64){self.set_audible(audible);if self.motion.drag{return}self.play(14,t);if self.settings.sounds&&self.audible{self.audio.call(self.settings.coat,up,t,audible);}}
 }
 impl Drop for Pet{fn drop(&mut self){self.cache.cancel();self.stop();self.hide();}}
+
+#[cfg(test)]
+mod dib_native_tests{
+ use super::*;
+ use crate::render::{self,Clip,RenderSession,DIB_SLACK_BYTES};
+ use sha2::{Digest,Sha256};
+ use std::io::Write;
+ fn actual_visible_sha(layer:&Layer,d:&Draw)->String{
+  let f=&d.frame;let row=f.width as usize*4;let pitch=layer.width as usize*4;
+  assert!(layer.width>=f.width&&layer.height>=f.height);
+  let mut rect=Rect::default();assert_ne!(unsafe{GetWindowRect(layer.hwnd,&mut rect)},0);
+  let x=(d.x.round()as i32).saturating_add(f.x);let y=(d.y.round()as i32).saturating_add(f.y);
+  assert_eq!((rect.left,rect.top,rect.right,rect.bottom),(x,y,x+f.width as i32,y+f.height as i32));
+  assert_eq!(layer.last,Some((x,y,d.alpha)));
+  let mut h=Sha256::new();
+  // Hash actual native window rect, original crop, submitted source alpha
+  // and the exact visible source BGRA (not inaccessible compositor pixels).
+  for i in [rect.left,rect.top,rect.right,rect.bottom,f.x,f.y,f.width as i32,f.height as i32]{h.update(i.to_le_bytes());}
+  h.update([layer.last.unwrap().2]);
+  for j in 0..f.height as usize{
+   let actual=unsafe{std::slice::from_raw_parts(layer.bits.cast::<u8>().add(j*pitch),row)};
+   assert!(actual==&f.pixels[j*row..(j+1)*row],"visible BGRA stride/copy mismatch row {j}");
+   h.update(actual);
+  }
+  format!("{:x}",h.finalize())
+ }
+ #[test]
+ fn native_bounded_dib_matches_exact_window_and_stride(){
+  let pack=crate::initialize_asset_runtime().unwrap();let host=host::Host::new(true).unwrap();
+  let mut old=Layer::new(host.cat).unwrap();let mut new=Layer::new(host.yarn).unwrap();let mut session=RenderSession::new().unwrap();
+  let mut proof=std::env::var_os("CHASEPAW_DIB_PROOF").map(|p|std::io::BufWriter::new(std::fs::File::create(p).unwrap()));
+  if let Some(f)=proof.as_mut(){writeln!(f,"size,dpi,scale_bits,clip,id,crop_x,crop_y,width,height,dst_x,dst_y,alpha,baseline_sha256,candidate_sha256,baseline_allocations,candidate_allocations").unwrap();}
+  let mut samples=0usize;
+  // 48 is a renderer diagnostic scale; the existing UI still offers 55/78/116.
+  for size in [48u16,55,78,116]{for dpi in [1.,1.25,1.5,1.75,2.]{
+   let scale=dpi*f64::from(size)/200.;let prior=(old.allocations,new.allocations);
+   for (clip,n) in [(Clip::Walk,24u32),(Clip::Run,20u32)]{for i in 0..n{
+    let id=render::sprite_id(0,clip,-0.7853981633974483,f64::from(i)/f64::from(n));
+    let frame=Rc::new(session.render(id,scale).unwrap());
+    let alpha=[26u8,158,255][i as usize%3];
+    let d=Draw{id,scale,frame,x:320.25+f64::from(i%7),y:300.75+f64::from(i%5),alpha,transient:false};
+    old.show(&d,true).unwrap();new.show(&d,false).unwrap();
+    assert_eq!((old.width,old.height),(d.frame.width,d.frame.height));
+    let slack=(u64::from(new.width)*u64::from(new.height)-u64::from(d.frame.width)*u64::from(d.frame.height))*4;
+    assert!(slack<=DIB_SLACK_BYTES,"allocated padding over budget");
+    let a=actual_visible_sha(&old,&d);let b=actual_visible_sha(&new,&d);
+    assert_eq!(a,b,"size {size} dpi {dpi} {clip:?} id {id:08x}");
+    if let Some(f)=proof.as_mut(){let (x,y,alpha)=new.last.unwrap();writeln!(f,"{size},{dpi},{:016x},{clip:?},{id:08x},{},{},{},{},{x},{y},{alpha},{a},{b},{},{}",scale.to_bits(),d.frame.x,d.frame.y,d.frame.width,d.frame.height,old.allocations,new.allocations).unwrap();}
+    samples+=1;
+   }}
+   assert!(new.allocations-prior.1<old.allocations-prior.0,"no capacity reuse size {size} dpi {dpi}");
+  }}
+  // Actual legacy static sleep frame: precise size preserves the existing
+  // 1 MiB settled frame + DIB budget, and pure position/alpha changes reuse it.
+  let scale=0.39;let id=render::sprite_id(2,Clip::Sleep,-0.7853981633974483,0.);let frame=Rc::new(session.render(id,scale).unwrap());
+  let mut d=Draw{id,scale,frame,x:321.25,y:303.75,alpha:255,transient:false};
+  old.show(&d,true).unwrap();new.show(&d,true).unwrap();assert_eq!((new.width,new.height),(d.frame.width,d.frame.height));
+  assert_eq!(actual_visible_sha(&old,&d),actual_visible_sha(&new,&d));
+  assert!(SettledFrame::from_draw(&d).is_some());
+  let count=new.allocations;
+  for i in 0..8{d.x=321.25+f64::from(i%2);d.alpha=158+i as u8;old.show(&d,true).unwrap();new.show(&d,true).unwrap();assert_eq!(actual_visible_sha(&old,&d),actual_visible_sha(&new,&d));}
+  assert_eq!(count,new.allocations,"static alpha/position changed backing DIB");
+  assert!(new.allocations<old.allocations);
+  println!("native layered crop/position/alpha & visible BGRA SHA exact: {samples} gait samples, 20 size/DPI-scale combinations; exact old allocations {}, bounded candidate allocations {}; 9 static sleep checks",old.allocations,new.allocations);
+  new.clear_bitmap();assert!(new.bitmap.is_null()&&new.bits.is_null()&&new.bitmap_scale.is_none()&&new.frame.is_none()&&new.last.is_none());drop(pack);
+ }
+}
