@@ -339,7 +339,7 @@ impl State{
   SendMessageW(self.child(LANGUAGE_ID),0x14e,self.draft.english as usize,0);SendMessageW(self.child(OPACITY_ID),0x405,1,self.draft.opacity as isize);
   EnableWindow(self.child(SHAPES_ID),(self.draft.pointer==PointerMode::Laser)as i32);
   for id in TIGHT_FIRST..=TIGHT_LAST{EnableWindow(self.child(id),(self.draft.tight_available()&&(id==TIGHT_FIRST||self.draft.tight_follow)) as i32);}EnableWindow(self.child(PREVIEW_ID),(!self.quiet&&!self.paused&&self.applied.sounds&&self.draft.sounds)as i32);EnableWindow(self.child(APPLY_ID),self.apply_ready()as i32);
-  SetWindowTextW(self.main,wide(&format!("{} · v{}",self.tr("CatCursor 设置","CatCursor Settings"),env!("CARGO_PKG_VERSION"))).as_ptr());self.repaint();
+  SetWindowTextW(self.main,wide(&format!("{} · v{}",self.tr("PawCursor 设置","PawCursor Settings"),env!("CARGO_PKG_VERSION"))).as_ptr());self.repaint();
  }
  unsafe fn repaint(&self){if !self.main.is_null(){InvalidateRect(self.main,null(),0);}if !self.panel.is_null(){InvalidateRect(self.panel,null(),0);}for (_,h)in &self.controls{InvalidateRect(*h,null(),0);}}
  // Target only appearance controls. Slider drag never resets every button,
@@ -588,7 +588,7 @@ impl ModernWindow{
  fn open(instance:HINSTANCE,owner:HWND,s:&Settings,paused:bool,startup:bool,hint:&str)->io::Result<Self>{unsafe{
   reg(instance.0,MAIN,wnd_proc)?;reg(instance.0,PANEL,panel_proc)?;let state=Box::new(RefCell::new(State::new(owner.0,instance.0,s,paused,startup,hint)));let ptr=(&*state as *const RefCell<State>)as H;
   let screen_w=GetSystemMetrics(0).max(640);let screen_h=GetSystemMetrics(1).max(480);let w=1020.min(screen_w-24).max(500);let h=780.min(screen_h-36).max(400);
-  let win=CreateWindowExW(0x40000|0x10000,wide(MAIN).as_ptr(),wide("CatCursor 设置").as_ptr(),0x00cf0000|WS_CLIPCHILDREN,(screen_w-w)/2,(screen_h-h)/2,w,h,owner.0,null_mut(),instance.0,ptr);
+  let win=CreateWindowExW(0x40000|0x10000,wide(MAIN).as_ptr(),wide("PawCursor 设置").as_ptr(),0x00cf0000|WS_CLIPCHILDREN,(screen_w-w)/2,(screen_h-h)/2,w,h,owner.0,null_mut(),instance.0,ptr);
   if win.is_null(){return Err(io::Error::last_os_error())}let result={let mut st=state.borrow_mut();st.main=win;st.init(ptr)};if let Err(e)=result{DestroyWindow(win);return Err(e)}
   let mut mi=MonitorInfo{size:std::mem::size_of::<MonitorInfo>()as u32,monitor:Rect::default(),work:Rect::default(),flags:0};if GetMonitorInfoW(MonitorFromWindow(win,2),&mut mi)!=0{let st=state.borrow();let dw=st.px(1020).min((mi.work.w()-16).max(400));let dh=st.px(780).min((mi.work.h()-16).max(360));drop(st);SetWindowPos(win,null_mut(),mi.work.l+(mi.work.w()-dw)/2,mi.work.t+(mi.work.h()-dh)/2,dw,dh,0x4|0x10);}
   ShowWindow(win,1);SetForegroundWindow(win);Ok(Self{hwnd:HWND(win),state})

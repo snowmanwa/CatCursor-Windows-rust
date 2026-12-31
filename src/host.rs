@@ -74,7 +74,7 @@ impl Host{
   let c=wide(CLASS);let class=WndClass{style:0,proc:Some(wnd_proc),cls_extra:0,wnd_extra:0,instance,icon:null_mut(),cursor:null_mut(),background:null_mut(),menu:null(),class:c.as_ptr()};
   if RegisterClassW(&class)==0{return Err(err("RegisterClassW"));}
   let mut host=Self{instance,control:null_mut(),cat:null_mut(),yarn:null_mut(),dot:null_mut(),hook:null_mut(),registered:true,wts:false,tray:None};
-  let title=wide("CatCursor Rust");let make=|ex|CreateWindowExW(WS_EX_TOOLWINDOW|ex,c.as_ptr(),title.as_ptr(),WS_POPUP,0,0,1,1,null_mut(),null_mut(),instance,null_mut());
+  let title=wide("PawCursor");let make=|ex|CreateWindowExW(WS_EX_TOOLWINDOW|ex,c.as_ptr(),title.as_ptr(),WS_POPUP,0,0,1,1,null_mut(),null_mut(),instance,null_mut());
   host.control=make(0);if host.control.is_null(){return Err(err("control window"));}CONTROL.store(host.control as isize,Ordering::Relaxed);
   host.yarn=make(OVERLAY);host.cat=make(OVERLAY);host.dot=make(OVERLAY);if [host.yarn,host.cat,host.dot].iter().any(|w|w.is_null()){return Err(err("overlay window"));}
   let cc=CommonControls{size:size_of::<CommonControls>() as u32,classes:0x4|0x4000};let _=InitCommonControlsEx(&cc);
@@ -83,7 +83,7 @@ impl Host{
    host.wts=WTSRegisterSessionNotification(host.control,0)!=0;
    TASKBAR.store(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),Ordering::Relaxed);
    host.hook=SetWinEventHook(3,3,null_mut(),Some(foreground),0,0,2);
-   let mut tray:IconData=zeroed();tray.size=size_of::<IconData>() as u32;tray.window=host.control;tray.id=1;tray.flags=1|2|4;tray.callback=MSG_TRAY;tray.icon=LoadIconW(instance,101usize as *const u16);set_wide(&mut tray.tip,"CatCursor Rust");
+   let mut tray:IconData=zeroed();tray.size=size_of::<IconData>() as u32;tray.window=host.control;tray.id=1;tray.flags=1|2|4;tray.callback=MSG_TRAY;tray.icon=LoadIconW(instance,101usize as *const u16);set_wide(&mut tray.tip,"PawCursor");
    if Shell_NotifyIconW(0,&mut tray)==0{return Err(err("tray icon"));}host.tray=Some(tray);
   }
   Ok(host)
@@ -141,4 +141,4 @@ impl Drop for Host{fn drop(&mut self){let _=listen(false);STATE.with(|s|{let mut
  if !self.hook.is_null(){UnhookWinEvent(self.hook);}if self.wts{WTSUnRegisterSessionNotification(self.control);}if let Some(mut t)=self.tray.take(){Shell_NotifyIconW(2,&mut t);}CONTROL.store(0,Ordering::Relaxed);
  for w in [self.dot,self.cat,self.yarn,self.control]{if !w.is_null(){DestroyWindow(w);}}if self.registered{UnregisterClassW(wide(CLASS).as_ptr(),self.instance);}
 }}}
-pub fn message(text:&str){unsafe{MessageBoxW(null_mut(),wide(text).as_ptr(),wide("CatCursor Rust").as_ptr(),0x10);}}
+pub fn message(text:&str){unsafe{MessageBoxW(null_mut(),wide(text).as_ptr(),wide("PawCursor").as_ptr(),0x10);}}

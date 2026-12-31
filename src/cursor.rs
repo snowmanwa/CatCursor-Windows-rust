@@ -36,7 +36,7 @@ const RECOVERY:&str="Local\\CatCursorRust.Recovery.v1";
 }
 struct Handle(H);impl Handle{fn take(h:H)->Result<Self,String>{if h.is_null(){Err(host::err("Win32 handle"))}else{Ok(Self(h))}}}impl Drop for Handle{fn drop(&mut self){if !self.0.is_null(){unsafe{CloseHandle(self.0);}}}}
 pub struct Single{_handle:Handle}
-impl Single{pub fn get(_benchmark:bool,elevated:bool)->Result<Self,String>{let name=host::wide("Local\\CatCursor.Windows");for _ in 0..if elevated{150}else{1}{unsafe{let h=Handle::take(CreateMutexW(null(),0,name.as_ptr()))?;if GetLastError()!=183{return Ok(Self{_handle:h})}}std::thread::sleep(Duration::from_millis(40));}Err("CatCursor is already running. Close the other instance first.".into())}}
+impl Single{pub fn get(_benchmark:bool,elevated:bool)->Result<Self,String>{let name=host::wide("Local\\CatCursor.Windows");for _ in 0..if elevated{150}else{1}{unsafe{let h=Handle::take(CreateMutexW(null(),0,name.as_ptr()))?;if GetLastError()!=183{return Ok(Self{_handle:h})}}std::thread::sleep(Duration::from_millis(40));}Err("PawCursor is already running. Close the other instance first.".into())}}
 pub fn restore_scheme()->bool{unsafe{SystemParametersInfoW(SPI_SETCURSORS,0,null_mut(),0)!=0}}
 fn acquire(m:H,timeout:u32)->bool{matches!(unsafe{WaitForSingleObject(m,timeout)},WAIT_OBJECT_0|WAIT_ABANDONED)}
 pub fn guard_entry(args:&[String])->i32{

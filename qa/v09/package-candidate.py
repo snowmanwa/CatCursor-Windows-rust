@@ -3,11 +3,11 @@
 import argparse, hashlib, json, pathlib, subprocess, sys, zipfile, zlib, tomllib
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--exe',type=pathlib.Path,required=True);p.add_argument('--root',type=pathlib.Path,required=True);p.add_argument('--out',type=pathlib.Path,required=True);p.add_argument('--arch',choices=['x64','arm64'],default='x64')
 a=p.parse_args();root=a.root.resolve();a.out.mkdir(parents=True,exist_ok=True);raw=a.exe.read_bytes();assert raw[:2]==b'MZ','not PE';off=int.from_bytes(raw[60:64],'little');assert 64<=off<=len(raw)-26 and raw[off:off+4]==b'PE\0\0';machine=int.from_bytes(raw[off+4:off+6],'little');assert machine=={'x64':0x8664,'arm64':0xaa64}[a.arch] and int.from_bytes(raw[off+24:off+26],'little')==0x20b,'incorrect executable architecture';assert (root/'NOTICE.md').is_file(),'required NOTICE missing'
-version=tomllib.loads((root/'Cargo.toml').read_text(encoding='utf-8'))['package']['version'];assert version in ('0.9.0','0.9.1','0.9.2','0.9.3','0.9.4','0.9.5'),'unexpected candidate version'
+version=tomllib.loads((root/'Cargo.toml').read_text(encoding='utf-8'))['package']['version'];assert version in ('0.9.0','0.9.1','0.9.2','0.9.3','0.9.4','0.9.5','1.0.0'),'unexpected candidate version'
 sha=lambda b:hashlib.sha256(b).hexdigest();exe_hash=sha(raw);stem=f'CatCursor-Rust-v{version}-candidate-Windows-{a.arch}';exe_path=a.out/(stem+'.exe');exe_path.write_bytes(raw)
 head=subprocess.check_output(['git','-C',str(root),'rev-parse','HEAD'],text=True).strip()
-rollback_version='0.9.4' if version=='0.9.5' else ('0.9.3' if version=='0.9.4' else ('0.9.2' if version=='0.9.3' else ('0.9.1' if version=='0.9.2' else '0.9.0')))
-rollback_link='0.9.4' if version=='0.9.5' else ('0.9.3' if version=='0.9.4' else ('0.9.2' if version=='0.9.3' else ('0.9.1' if version=='0.9.2' else '0.8.1')))
+rollback_version='0.9.5' if version=='1.0.0' else '0.9.4' if version=='0.9.5' else ('0.9.3' if version=='0.9.4' else ('0.9.2' if version=='0.9.3' else ('0.9.1' if version=='0.9.2' else '0.9.0')))
+rollback_link='0.9.5' if version=='1.0.0' else '0.9.4' if version=='0.9.5' else ('0.9.3' if version=='0.9.4' else ('0.9.2' if version=='0.9.3' else ('0.9.1' if version=='0.9.2' else '0.8.1')))
 notes=(f'CatCursor Rust v{version} CI candidate - NOT RELEASED\r\n'
        'Exit previous instance before trying. Physical Windows 11/DPI acceptance is separate.\r\n'
        +('First native ARM64 release; no prior native ARM64 binary. x64 emulated version can be obtained manually if needed; ARM64 cache is separate.\r\n' if a.arch=='arm64' and version=='0.9.4' else f'If needed, exit and roll back to matching architecture v{rollback_version} (same asset pack); retain preferences and cache files.\r\n')

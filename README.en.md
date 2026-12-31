@@ -1,10 +1,10 @@
-# CatCursor Windows · Rust v0.9.5
+# PawCursor · Windows v1.0.0
 
 [中文](README.md) · [Release](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v0.9.5)
 
 Lightweight native Windows desktop pet in Rust, Win32 and software Direct2D. All 15 animals generate live drawing commands, without Electron, WebView2, Node.js or prerecorded animation playback.
 
-> **Name transition:** Starting with the next release, this project will be named **PawCursor (formerly CatCursor Rust)**. It continues the same independent community Rust port and is not an official CatCursor release. The current v0.9.5 name and downloads remain unchanged; the transition is intended to preserve compatibility with existing settings, caches, and the update channel.
+> **PawCursor (formerly CatCursor Rust) v1.0.0 test candidate:** this is the same independent community Rust port, not an official CatCursor release. This branch does not publish a release. Existing v0.9.5 links remain valid; rendering, audio, installed paths, settings and cache identity are preserved.
 
 ## Downloads
 

@@ -77,7 +77,7 @@ impl SettingsDialog {
  pub fn refresh(&mut self,s:&Settings,paused:bool,startup:bool,hint:&str){if !self.is_open(){return;}let h=self.hwnd.0;let en=s.english;unsafe{
   SetWindowLongPtrW(h,DWLP_USER,1);
   if !self.populated||self.english!=en{
-   let title=wide(tr(en,"猫猫光标 Rust · 设置","CatCursor Rust · Settings"));SetWindowTextW(h,title.as_ptr());
+   let title=wide(tr(en,"PawCursor · 设置","PawCursor · Settings"));SetWindowTextW(h,title.as_ptr());
    for(id,zh,eng)in[(L_LANGUAGE,"语言","Language"),(L_COAT,"动物","Animal"),(L_SIZE,"大小","Size"),(L_OPACITY,"动物和毛线球不透明度","Pet and Yarn Opacity"),(L_POINTER,"指针模式","Pointer Mode"),(L_RATE,"帧率上限","Frame rate"),(AUTO_QUIET,"全屏/游戏自动静默","Auto-Quiet in Fullscreen/Games"),(SHAPES,"指针形状随场景变化","Adaptive Pointer Shapes"),(SOUNDS,"动物音效","Animal Sounds"),(BAKED,"使用本地烘焙数据（低 CPU）","Use Local Baked Frames (Low CPU)"),(STARTUP,"开机静默自启","Launch Silently at Login"),(UPDATES,"更新提醒","Update Notifications"),(CLOSE,"关闭","Close")]{set_text(h,id,tr(en,zh,eng));}
    let labels=[tr(en,"紧密跟随","Tight Follow"),tr(en,"坐姿后直接跟随","Follow Directly After Sitting"),tr(en,"趴姿后直接跟随","Follow Directly After Lying"),tr(en,"睡醒后跳过伸展和慢追","Skip Stretch and Slow Follow on Wake"),tr(en,"停步后就近休息","Rest Nearby After Stopping"),tr(en,"眩晕转圈时继续跟随","Keep Following While Dizzy"),tr(en,"三花德文加快下板","Devon Leaves the Board Faster")];
    for(i,t)in labels.iter().enumerate(){set_text(h,TIGHT_FIRST+i as i32,t);}

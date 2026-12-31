@@ -1,6 +1,6 @@
 [package]
 name = "catcursor-rust"
-version = "0.9.5"
+version = "1.0.0"
 edition = "2021"
 default-run = "CatCursorRust"
 license = "MIT"
