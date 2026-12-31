@@ -10,7 +10,7 @@ rollback_version='0.9.4' if version=='0.9.5' else ('0.9.3' if version=='0.9.4' e
 rollback_link='0.9.4' if version=='0.9.5' else ('0.9.3' if version=='0.9.4' else ('0.9.2' if version=='0.9.3' else ('0.9.1' if version=='0.9.2' else '0.8.1')))
 notes=(f'CatCursor Rust v{version} CI candidate - NOT RELEASED\r\n'
        'Exit previous instance before trying. Physical Windows 11/DPI acceptance is separate.\r\n'
-       +('First native ARM64 release; no prior native ARM64 binary. x64 emulated version can be obtained manually if needed; ARM64 cache is separate.\r\n' if a.arch=='arm64' and version=='0.9.4' else f'If needed, exit and roll back to v{rollback_version} (same asset pack) or v0.8.1; retain preferences and cache files.\r\n')
+       +('First native ARM64 release; no prior native ARM64 binary. x64 emulated version can be obtained manually if needed; ARM64 cache is separate.\r\n' if a.arch=='arm64' and version=='0.9.4' else f'If needed, exit and roll back to matching architecture v{rollback_version} (same asset pack); retain preferences and cache files.\r\n')
        +f'Rollback: https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v{rollback_link}\r\n'
        f'Source commit: {head}\r\nPinned CatPack v1.0/1.9 upstream: 1fa709d38b43c91bc812a41a4413201d40fef061.\r\n')
 # Include exact third-party license bodies, deduplicated by content hash.
