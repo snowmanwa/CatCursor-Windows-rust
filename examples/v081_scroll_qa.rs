@@ -303,7 +303,10 @@ pub fn scroll_regression(){
   }}
  }
  // Separate actual English label/title checks and composited window evidence.
- set_language(&d,1);settle();brand_title_and_controls(&d,true,&format!("{out}/brand-en.txt"));
+ // Native window-only PrintWindow is supplementary title-bar evidence; the
+ // prior 168 scroll checks use actual screen BitBlt before forced redraw.
+ msg(panel,0x115,6,0);d.set_theme_for_test(false);let _=actual_screenshot(&d,&format!("{out}/brand-zh-native-window.bmp"));
+ set_language(&d,1);settle();brand_title_and_controls(&d,true,&format!("{out}/brand-en.txt"));let _=actual_screenshot(&d,&format!("{out}/brand-en-native-window.bmp"));
  establish_qa_foreground(root);for dark in [false,true]{d.set_theme_for_test(dark);msg(panel,0x115,6,0);settle();let top=capture_client(root,root);write_bmp(&top,&format!("{out}/brand-en-{}-top.bmp",if dark{"dark"}else{"light"}));msg(panel,0x115,7,0);settle();let bottom=capture_client(root,root);write_bmp(&bottom,&format!("{out}/brand-en-{}-bottom.bmp",if dark{"dark"}else{"light"}));}
  d.close();let _=raw();
  let summary=format!("mode={},cases={cases},checkpoints={points},live_diff_cases={visually_bad},unstable_clean_cases={unstable},bad_child_hits={hit_bad},bad_click_cases={click_bad},top_roundtrip_diff_cases={return_bad}",args[1]);println!("{summary}");std::fs::write(format!("{out}/summary.txt"),summary).unwrap();
