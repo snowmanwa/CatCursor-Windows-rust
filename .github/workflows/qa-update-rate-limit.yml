@@ -1,0 +1,71 @@
+name: Windows updater API restriction fallback QA (no release)
+on:
+  push:
+    branches: ['fix/v094-update-rate-limit']
+    paths: ['.github/workflows/qa-update-rate-limit.yml']
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify narrow source change and test metadata rejection paths
+        run: |
+          set -euo pipefail
+          git diff --name-only e4269ed1aee2b85e0ab691074952e375072a7619 HEAD | sort > changes.txt
+          printf '%s\n' '.github/workflows/qa-update-rate-limit.yml' 'src/update_download.rs' | sort | diff - changes.txt
+          cargo test --locked --release --bin CatCursorRust update_download::tests -- --test-threads=1 | tee linux-tests.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: updater-rate-limit-linux
+          path: |
+            changes.txt
+            linux-tests.log
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native tests and actual WinHTTP official release verification
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $(if('${{ matrix.arch }}' -eq 'arm64'){'Arm64'}else{'X64'})){throw 'Native architecture mismatch'}
+          ./qa/v092/init-msvc.ps1 -TargetArch '${{ matrix.arch }}'
+          New-Item -ItemType Directory evidence|Out-Null
+          git rev-parse HEAD|Set-Content evidence/source.txt
+          Get-CimInstance Win32_OperatingSystem|Select Caption,Version,BuildNumber|ConvertTo-Json|Set-Content evidence/os.json
+          rustc -vV|Set-Content evidence/rustc.txt
+          cargo test --locked --release --target '${{ matrix.target }}' --bin CatCursorRust update_download::tests -- --test-threads=1 2>&1|Tee-Object evidence/updater-tests.log
+          if($LASTEXITCODE -ne 0){throw 'Native strict metadata safety tests failed'}
+          cargo test --locked --release --target '${{ matrix.target }}' --bin CatCursorRust update_install::tests -- --test-threads=1 2>&1|Tee-Object evidence/installer-tests.log
+          if($LASTEXITCODE -ne 0){throw 'Native updater rollback tests failed'}
+          # Current release is pinned; this proof is not intended after a newer stable release.
+          curl.exe -fLsS --retry 2 'https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.4/build-manifest.json' -o evidence/build-manifest.json
+          if($LASTEXITCODE -ne 0 -or (Get-FileHash evidence/build-manifest.json -Algorithm SHA256).Hash.ToLowerInvariant() -ne '0b9a98193c0eb58e86ab7b07cb1d7147b96bb7ee243fb222cefe8b6b6297a695'){throw 'Official release manifest hash mismatch or unavailable'}
+          curl.exe -fLsS --retry 2 'https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.4/SHA256SUMS.txt' -o evidence/SHA256SUMS.txt
+          if($LASTEXITCODE -ne 0){throw 'Official checksum file unavailable'}
+          cargo test --locked --release --target '${{ matrix.target }}' --bin CatCursorRust update_download::tests::native_official_v094_manifest_fallback -- --exact --ignored --nocapture --test-threads=1 2>&1|Tee-Object evidence/official-fallback.log
+          if($LASTEXITCODE -ne 0 -or (Get-Content -Raw evidence/official-fallback.log) -notmatch 'NATIVE_FALLBACK_EXACT: ${{ matrix.arch }}'){throw 'Actual native fallback verification failed'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: updater-rate-limit-${{ matrix.arch }}
+          path: evidence/
