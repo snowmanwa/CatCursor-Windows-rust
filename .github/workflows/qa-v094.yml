@@ -1,0 +1,102 @@
+name: v0.9.4 title icon native QA
+on:
+  push:
+    branches: ['dev/v0.9.4-title-icon']
+    paths: ['.github/workflows/qa-v094.yml', 'src/**', 'qa/**']
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Ensure production changes are confined to settings title icon and version metadata
+        run: |
+          python - <<'PY'
+          import hashlib, pathlib, subprocess
+          base='a8c16291703cc5b4df519e7224d6fe45012c58b9'
+          changes=set(subprocess.check_output(['git','diff','--name-only',base,'HEAD'],text=True).splitlines())
+          allowed={'src/modern_settings.rs','examples/v081_native_live_qa.rs','examples/v081_scroll_qa.rs','Cargo.toml','Cargo.lock','resources/app.rc','qa/v09/run-native.ps1','qa/v09/package-candidate.py','.github/workflows/qa-v094.yml'}
+          assert changes<=allowed, changes-allowed
+          assert hashlib.sha256(pathlib.Path('assets/animal-pack/animals.ccpack.deflate').read_bytes()).hexdigest()=='c8bf41104df309bdfb4b149171354d844dea98170bd482b33d5799cd1ffed51f'
+          for p in ['Cargo.toml','Cargo.lock','resources/app.rc']:
+              old=subprocess.check_output(['git','show',base+':'+p],text=True)
+              assert pathlib.Path(p).read_text()==old.replace('0.9.3','0.9.4').replace('0,9,3,0','0,9,4,0'),p
+          print('Production assets, render, audio, cache and update engine unchanged; version metadata only.')
+          PY
+          cargo test --locked --release --bin CatCursorRust -- --test-threads=1
+          cargo test --locked --release --bin ccpack-adapter
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Real Windows popup contract, app tests, UI scroll, build and package
+        shell: pwsh
+        run: |
+          ./qa/v09/run-native.ps1 -Mode app -ExpectedVersion 0.9.4
+          if($LASTEXITCODE -ne 0){throw 'native QA failed'}
+          $log=Get-Content -Raw 'v09-app/cargo-test.log'
+          if($log -notmatch '(?m)^test app::tray_shortcuts_and_native_menu_contract \.\.\. ok\r?$'){throw 'missing passed actual Win32 menu test'}
+          $live=Get-Content -Raw 'v09-app/ui-proof/native-live.log'
+          $icons=Get-Content -Raw 'v09-app/ui-proof/scroll.log'
+          if($live -notmatch 'TITLE_ICON_NATIVE_PASS' -or ([regex]::Matches($icons,'TITLE_ICON_DPI_PASS:')).Count -ne 24){throw 'actual window icon assertions missing'}
+          $scroll=Get-Content -Raw 'v09-app/ui-proof/scroll/summary.txt'
+          if($scroll -notmatch 'checkpoints=168' -or $scroll -notmatch 'live_diff_cases=0' -or $scroll -notmatch 'bad_click_cases=0'){throw 'settings scroll regression'}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v094-candidate
+          path: v09-app/candidate/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v094-native-evidence
+          path: |
+            v09-app/cargo-test.log
+            v09-app/cargo-build.log
+            v09-app/runner-os.json
+            v09-app/rust-version.txt
+            v09-app/ui-proof/scroll/summary.txt
+            v09-app/ui-proof/scroll/**/*.png
+            v09-app/ui-proof/native-live.log
+            v09-app/ui-proof/scroll.log
+            v09-app/ui-proof/v081-live-light.bmp
+            v09-app/ui-proof/v081-live-dark.bmp
+            v09-app/app-proof/**/benchmark.txt
+            v09-app/app-proof/**/process.csv
+  render:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Native 540 exact command/crop samples
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          ./qa/v092/init-msvc.ps1
+          New-Item -Force -ItemType Directory v094-render|Out-Null
+          Invoke-WebRequest 'https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.1/v091-exact-transitions540.csv' -OutFile v094-render/v091-exact-transitions540.csv
+          if((Get-FileHash v094-render/v091-exact-transitions540.csv -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'fe02b5c379290029dcf1520257d67080a374eabb31a9a648b37e16bd8bade857'){throw 'baseline hash mismatch'}
+          cargo run --locked --release --target x86_64-pc-windows-msvc --example v091_smoothed_digest_probe | Tee-Object v094-render/candidate.json
+          if($LASTEXITCODE -ne 0){throw 'native render probe failed'}
+          python qa/v092/check-render-ledger.py --baseline v094-render/v091-exact-transitions540.csv --candidate v094-render/candidate.json --out v094-render
+          if($LASTEXITCODE -ne 0){throw 'exact native command/crop regression'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v094-render-proof
+          path: v094-render/

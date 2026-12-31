@@ -210,7 +210,7 @@ fn cache_case(){
 }
 pub fn run(){
  let owner=Owner::new();let mut s=Settings::default();let mut startup=false;
- let mut d=SettingsWindow::open(owner.inst,owner.h,&s,false,startup,"").unwrap();assert!(d.is_modern());assert!(d.is_open());no_event();
+ let mut d=SettingsWindow::open(owner.inst,owner.h,&s,false,startup,"").unwrap();assert!(d.is_modern());assert!(d.is_open());assert!(d.title_icon_contract_for_test(),"native title bar icon must use the loaded application icon");println!("TITLE_ICON_NATIVE_PASS: small and large resource handles bound to actual HWND");no_event();
  println!("native settings DPI={}",unsafe{GetDpiForWindow(d.hwnd().0)});
  for base in [CARD_FIRST,POINTER_FIRST,SIZE_FIRST,RATE_FIRST]{let n=if base==CARD_FIRST{15}else{3};for i in 0..n{let c=ctrl(&d,base+i);assert_eq!(class(c),"button");assert_ne!(unsafe{GetWindowLongPtrW(c,-16)}&0x10000,0);}}
  assert_eq!(class(ctrl(&d,OPACITY_ID)),"msctls_trackbar32");
@@ -241,8 +241,8 @@ pub fn run(){
  // Stage remains dirty across live ACK and scroll. Capture actual rendered light/dark window.
  assert!(is_enabled(&d,APPLY_ID));
  let panel=unsafe{GetParent(ctrl(&d,OPACITY_ID))};
- d.set_theme_for_test(false);let light=actual_screenshot(&d,"v081-live-light.bmp");msg(panel,0x115,7,0);let _=actual_screenshot(&d,"v081-live-light-bottom.bmp");msg(panel,0x115,6,0);
- d.set_theme_for_test(true);let dark=actual_screenshot(&d,"v081-live-dark.bmp");assert!(light-dark>45.);msg(panel,0x115,7,0);let _=actual_screenshot(&d,"v081-live-dark-bottom.bmp");msg(panel,0x115,6,0);
+ d.set_theme_for_test(false);assert!(d.title_icon_contract_for_test());let light=actual_screenshot(&d,"v081-live-light.bmp");msg(panel,0x115,7,0);let _=actual_screenshot(&d,"v081-live-light-bottom.bmp");msg(panel,0x115,6,0);
+ d.set_theme_for_test(true);assert!(d.title_icon_contract_for_test());let dark=actual_screenshot(&d,"v081-live-dark.bmp");assert!(light-dark>45.);msg(panel,0x115,7,0);let _=actual_screenshot(&d,"v081-live-dark-bottom.bmp");msg(panel,0x115,6,0);
  no_event();assert!(is_enabled(&d,APPLY_ID));apply_preferences(&mut d,&mut s,&mut startup,Some(true));
  assert_eq!((s.coat,s.size,s.pointer,s.opacity),(12,116,PointerMode::Laser,99));
  assert_eq!((s.rate,s.shapes,s.sounds,s.baked,s.auto_quiet,s.updates,s.english),(RateMode::Fps30,false,false,true,false,false,true));

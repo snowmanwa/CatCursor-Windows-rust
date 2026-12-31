@@ -69,6 +69,8 @@ const WS_CHILD:u32=0x40000000;const WS_VISIBLE:u32=0x10000000;const WS_TABSTOP:u
 const LAYOUT_MOVE_FLAGS:u32=0x4|0x10|0x8|0x100; // NOZORDER | NOACTIVATE | NOREDRAW | NOCOPYBITS
 const LAYOUT_INVALIDATE_FLAGS:u32=0x1|0x80|0x400; // INVALIDATE | ALLCHILDREN | FRAME, deliberately no UPDATENOW/ERASENOW
 unsafe fn queue_layout_repaint(w:H){if !w.is_null(){RedrawWindow(w,null(),null_mut(),LAYOUT_INVALIDATE_FLAGS);}}
+const APP_ICON:usize=101; // Existing resources/app.rc icon, also used by the tray.
+const WM_SETICON:u32=0x0080;
 const WM_PAINT:u32=0xf;const WM_ERASEBKGND:u32=0x14;const WM_NCCREATE:u32=0x81;const WM_NCDESTROY:u32=0x82;const WM_COMMAND:u32=0x111;const WM_DRAWITEM:u32=0x2b;const WM_HSCROLL:u32=0x114;const WM_VSCROLL:u32=0x115;const WM_MOUSEWHEEL:u32=0x20a;const WM_SIZE:u32=5;
 #[repr(C)]#[derive(Clone,Copy,Default)]struct Rect{l:i32,t:i32,r:i32,b:i32}
 impl Rect{fn new(x:i32,y:i32,w:i32,h:i32)->Self{Self{l:x,t:y,r:x+w.max(0),b:y+h.max(0)}}fn w(self)->i32{self.r-self.l}fn h(self)->i32{self.b-self.t}fn inset(self,n:i32)->Self{Self{l:self.l+n,t:self.t+n,r:self.r-n,b:self.b-n}}}
@@ -95,7 +97,7 @@ impl Rect{fn new(x:i32,y:i32,w:i32,h:i32)->Self{Self{l:x,t:y,r:x+w.max(0),b:y+h.
  fn GetFocus()->H;fn IsChild(parent:H,child:H)->i32;fn GetComboBoxInfo(w:H,info:*mut ComboInfo)->i32;fn GetClientRect(w:H,r:*mut Rect)->i32;fn GetDpiForWindow(w:H)->u32;fn SetWindowPos(w:H,after:H,x:i32,y:i32,cx:i32,cy:i32,flags:u32)->i32;
  fn ShowWindow(w:H,cmd:i32)->i32;fn SetForegroundWindow(w:H)->i32;fn EnableWindow(w:H,on:i32)->i32;fn SetWindowTextW(w:H,t:*const u16)->i32;fn SendMessageW(w:H,m:u32,a:usize,b:isize)->isize;fn PostMessageW(w:H,m:u32,a:usize,b:isize)->i32;
  fn InvalidateRect(w:H,r:*const Rect,erase:i32)->i32;fn RedrawWindow(w:H,r:*const Rect,region:H,flags:u32)->i32;fn BeginPaint(w:H,p:*mut PaintStruct)->H;fn EndPaint(w:H,p:*const PaintStruct)->i32;fn FillRect(dc:H,r:*const Rect,b:H)->i32;fn DrawTextW(dc:H,s:*const u16,n:i32,r:*mut Rect,flags:u32)->i32;
- fn LoadCursorW(i:H,name:*const u16)->H;fn IsDialogMessageW(w:H,m:*mut MSG)->i32;fn SetScrollInfo(w:H,bar:i32,s:*const ScrollInfo,redraw:i32)->i32;fn GetScrollInfo(w:H,bar:i32,s:*mut ScrollInfo)->i32;
+ fn LoadCursorW(i:H,name:*const u16)->H;fn LoadIconW(i:H,name:*const u16)->H;fn LoadImageW(i:H,name:*const u16,kind:u32,cx:i32,cy:i32,flags:u32)->H;fn DestroyIcon(icon:H)->i32;fn IsDialogMessageW(w:H,m:*mut MSG)->i32;fn SetScrollInfo(w:H,bar:i32,s:*const ScrollInfo,redraw:i32)->i32;fn GetScrollInfo(w:H,bar:i32,s:*mut ScrollInfo)->i32;
  fn SetTimer(w:H,id:usize,ms:u32,cb:H)->usize;fn KillTimer(w:H,id:usize)->i32;fn MonitorFromWindow(w:H,flags:u32)->H;fn GetMonitorInfoW(m:H,i:*mut MonitorInfo)->i32;fn GetSystemMetrics(i:i32)->i32;fn SystemParametersInfoW(action:u32,param:u32,value:H,flags:u32)->i32;
 }
 #[link(name="gdi32")]extern "system"{
@@ -233,11 +235,27 @@ const CENTER:u32=1|4|0x20|0x8000;const LEFT:u32=4|0x20|0x8000;const WRAP:u32=0x1
 unsafe fn gradient(dc:H,r:Rect,a:u32,b:u32){let strips=32;for i in 0..strips{let c=|sh:u32|{let x=((a>>sh)&255)as i32;let y=((b>>sh)&255)as i32;(x+(y-x)*i/(strips-1))as u32};let t=r.t+r.h()*i/strips;let bot=r.t+r.h()*(i+1)/strips;solid(dc,Rect{l:r.l,t,r:r.r,b:bot},c(0)|(c(8)<<8)|(c(16)<<16));}}
 struct State{
  main:H,panel:H,owner:H,instance:H,controls:Vec<(i32,H)>,applied:Settings,draft:Settings,live:LiveDraft,pref_pending:Option<Settings>,startup_pending:Option<bool>,action_failed:bool,startup:bool,startup_draft:bool,paused:bool,quiet:bool,hint:String,fps:Option<f64>,elapsed:f64,
- dpi:u32,dark:bool,theme_override:Option<bool>,glass:bool,glass_wanted:bool,glass_fault:bool,glass_controls:bool,glass_override:Option<bool>,pal:Palette,font:H,small:H,bold:H,large:H,panel_brush:H,images:Vec<H>,image_bits:Vec<*const u32>,image_dc:H,mask_pet:Option<Scratch>,
+ dpi:u32,icon_dpi:u32,title_icons:[H;2],dark:bool,theme_override:Option<bool>,glass:bool,glass_wanted:bool,glass_fault:bool,glass_controls:bool,glass_override:Option<bool>,pal:Palette,font:H,small:H,bold:H,large:H,panel_brush:H,images:Vec<H>,image_bits:Vec<*const u32>,image_dc:H,mask_pet:Option<Scratch>,
  left:i32,preview:i32,scroll:i32,scroll_max:i32,total:i32,sections:[Rect;4],panel_w:i32,view_h:i32,cols:i32,card_y:i32,row_display:i32,row_pref:i32
 }
 impl State{
- fn new(owner:H,instance:H,s:&Settings,paused:bool,startup:bool,hint:&str)->Self{let dark=!light_system();Self{main:null_mut(),panel:null_mut(),owner,instance,controls:vec![],applied:*s,draft:*s,live:LiveDraft::default(),pref_pending:None,startup_pending:None,action_failed:false,startup,startup_draft:startup,paused,quiet:false,hint:hint.into(),fps:None,elapsed:0.,dpi:96,dark,theme_override:None,glass:false,glass_wanted:false,glass_fault:false,glass_controls:true,glass_override:None,pal:Palette::get(dark),font:null_mut(),small:null_mut(),bold:null_mut(),large:null_mut(),panel_brush:null_mut(),images:vec![],image_bits:vec![],image_dc:null_mut(),mask_pet:None,left:240,preview:200,scroll:0,scroll_max:0,total:0,sections:[Rect::default();4],panel_w:772,view_h:600,cols:4,card_y:42,row_display:0,row_pref:0}}
+ fn new(owner:H,instance:H,s:&Settings,paused:bool,startup:bool,hint:&str)->Self{let dark=!light_system();Self{main:null_mut(),panel:null_mut(),owner,instance,controls:vec![],applied:*s,draft:*s,live:LiveDraft::default(),pref_pending:None,startup_pending:None,action_failed:false,startup,startup_draft:startup,paused,quiet:false,hint:hint.into(),fps:None,elapsed:0.,dpi:96,icon_dpi:0,title_icons:[null_mut();2],dark,theme_override:None,glass:false,glass_wanted:false,glass_fault:false,glass_controls:true,glass_override:None,pal:Palette::get(dark),font:null_mut(),small:null_mut(),bold:null_mut(),large:null_mut(),panel_brush:null_mut(),images:vec![],image_bits:vec![],image_dc:null_mut(),mask_pet:None,left:240,preview:200,scroll:0,scroll_max:0,total:0,sections:[Rect::default();4],panel_w:772,view_h:600,cols:4,card_y:42,row_display:0,row_pref:0}}
+ // Load exact small/large raster sizes from the existing multi-resolution ICO.
+ // These LoadImageW handles are owned, not LR_SHARED; replace only after the
+ // HWND accepts the new icon, and release them when the settings window closes.
+ unsafe fn sync_title_icons(&mut self){
+  if self.main.is_null()||self.icon_dpi==self.dpi{return}
+  let mut ready=true;
+  for (kind,dip) in [(0usize,16),(1usize,32)]{
+   let size=self.px(dip).max(1);
+   let icon=LoadImageW(self.instance,APP_ICON as *const u16,1,size,size,0);
+   if icon.is_null(){ready=false;continue}
+   SendMessageW(self.main,WM_SETICON,kind,icon as isize);
+   let old=std::mem::replace(&mut self.title_icons[kind],icon);
+   if !old.is_null(){DestroyIcon(old);}
+  }
+  if ready{self.icon_dpi=self.dpi;}
+ }
  fn tr<'a>(&self,z:&'a str,e:&'a str)->&'a str{if self.draft.english{e}else{z}}
  fn coat_name(&self,i:usize)->&'static str{if self.draft.english{COAT_EN[i.min(COAT_COUNT-1)]}else{COAT_ZH[i.min(COAT_COUNT-1)]}}
  fn px(&self,v:i32)->i32{((v as i64*self.dpi as i64+if v>=0{48}else{-48})/96)as i32}
@@ -297,7 +315,7 @@ impl State{
   let lang=self.child(LANGUAGE_ID);for t in ["简体中文","English"]{SendMessageW(lang,0x143,0,wide(t).as_ptr()as isize);}
   for (_,h) in &self.controls{if SetWindowSubclass(*h,Some(glass_child),1,ptr as usize)==0{self.glass_controls=false;}}
   if !self.glass_controls{for (_,h) in &self.controls{RemoveWindowSubclass(*h,Some(glass_child),1);}}
-  self.image_init()?;self.dpi=GetDpiForWindow(self.main).max(96);self.fonts();self.theme(true);self.sync();self.layout();SetTimer(self.main,2,1000,null_mut());Ok(())
+  self.image_init()?;self.dpi=GetDpiForWindow(self.main).max(96);self.sync_title_icons();self.fonts();self.theme(true);self.sync();self.layout();SetTimer(self.main,2,1000,null_mut());Ok(())
  }
  fn label(&self,id:i32)->String{match id{
   CARD_FIRST..=CARD_LAST=>self.coat_name((id-CARD_FIRST)as usize).into(),
@@ -416,7 +434,7 @@ impl State{
   if info_changed||old_applied.coat!=s.coat||old_applied.pointer!=s.pointer||old_applied.baked!=s.baked{InvalidateRect(self.main,null(),0);}
  }
 }
-impl Drop for State{fn drop(&mut self){unsafe{for h in self.images.drain(..){DeleteObject(h);}if !self.image_dc.is_null(){DeleteDC(self.image_dc);}for h in [self.font,self.small,self.bold,self.large,self.panel_brush]{if !h.is_null(){DeleteObject(h);}}}}}
+impl Drop for State{fn drop(&mut self){unsafe{for h in self.title_icons{if !h.is_null(){DestroyIcon(h);}}for h in self.images.drain(..){DeleteObject(h);}if !self.image_dc.is_null(){DeleteDC(self.image_dc);}for h in [self.font,self.small,self.bold,self.large,self.panel_brush]{if !h.is_null(){DeleteObject(h);}}}}}
 impl State{
  unsafe fn main_paint(&self,dc:H,r:Rect,glass:bool){if !glass{gradient(dc,r,self.pal.base,self.pal.base2);}let h=self.dip(r.h());let p=self.pal.paint();let footer=(h-58).max(0);
   solid(dc,self.pr(Rect::new(self.left,0,1,footer)),p.border);
@@ -558,13 +576,13 @@ unsafe fn common(w:H,m:u32,a:usize,b:isize,main:bool)->Option<isize>{
  if m==WM_VSCROLL&&!main{if let Ok(mut st)=cell.try_borrow_mut(){st.scroll_msg(a);}return Some(0)}
  if m==WM_MOUSEWHEEL{if let Ok(mut st)=cell.try_borrow_mut(){let d=((a>>16)&0xffff)as u16 as i16 as i32;let n=st.scroll-d*48/120;st.scroll_to(n);}return Some(0)}
  if m==WM_SIZE&&main{if let Ok(mut st)=cell.try_borrow_mut(){if !st.panel.is_null(){st.layout();}}return Some(0)}
- if m==0x02e0&&main&&b!=0{if let Ok(mut st)=cell.try_borrow_mut(){let proposed=&*(b as *const Rect);st.dpi=((a&0xffff)as u32).clamp(72,768);SetWindowPos(w,null_mut(),proposed.l,proposed.t,proposed.w(),proposed.h(),LAYOUT_MOVE_FLAGS);st.fonts();st.layout();}return Some(0)}
+ if m==0x02e0&&main&&b!=0{if let Ok(mut st)=cell.try_borrow_mut(){let proposed=&*(b as *const Rect);st.dpi=((a&0xffff)as u32).clamp(72,768);st.sync_title_icons();SetWindowPos(w,null_mut(),proposed.l,proposed.t,proposed.w(),proposed.h(),LAYOUT_MOVE_FLAGS);st.fonts();st.layout();}return Some(0)}
  if main&&(m==0x1a||m==0x31a||m==0x15||m==0x31e||m==0x113&&a==2){if let Ok(mut st)=cell.try_borrow_mut(){st.theme(m==0x31e);}return Some(0)}
  None
 }
 unsafe extern "system" fn wnd_proc(w:H,m:u32,a:usize,b:isize)->isize{match std::panic::catch_unwind(||common(w,m,a,b,true)){Ok(Some(r))=>r,_=>DefWindowProcW(w,m,a,b)}}
 unsafe extern "system" fn panel_proc(w:H,m:u32,a:usize,b:isize)->isize{match std::panic::catch_unwind(||common(w,m,a,b,false)){Ok(Some(r))=>r,_=>DefWindowProcW(w,m,a,b)}}
-unsafe fn reg(instance:H,name:&str,proc:unsafe extern "system" fn(H,u32,usize,isize)->isize)->io::Result<()>{let n=wide(name);let wc=WndClass{style:0,proc:Some(proc),cls_extra:0,wnd_extra:0,instance,icon:null_mut(),cursor:LoadCursorW(null_mut(),32512usize as*const u16),background:null_mut(),menu:null(),class:n.as_ptr()};if RegisterClassW(&wc)==0{let e=io::Error::last_os_error();if e.raw_os_error()!=Some(1410){return Err(e)}}Ok(())}
+unsafe fn reg(instance:H,name:&str,proc:unsafe extern "system" fn(H,u32,usize,isize)->isize)->io::Result<()>{let n=wide(name);let wc=WndClass{style:0,proc:Some(proc),cls_extra:0,wnd_extra:0,instance,icon:if name==MAIN{LoadIconW(instance,APP_ICON as *const u16)}else{null_mut()},cursor:LoadCursorW(null_mut(),32512usize as*const u16),background:null_mut(),menu:null(),class:n.as_ptr()};if RegisterClassW(&wc)==0{let e=io::Error::last_os_error();if e.raw_os_error()!=Some(1410){return Err(e)}}Ok(())}
 struct ModernWindow{hwnd:HWND,state:Box<RefCell<State>>}
 impl ModernWindow{
  fn open(instance:HINSTANCE,owner:HWND,s:&Settings,paused:bool,startup:bool,hint:&str)->io::Result<Self>{unsafe{
@@ -591,7 +609,7 @@ enum Inner{Modern(ModernWindow),Legacy(SettingsDialog)}
 /// Drop-in wrapper: a failure to create the modern window leaves the proven legacy settings available.
 pub struct SettingsWindow{inner:Inner}
 impl SettingsWindow{
- pub fn open(instance:HINSTANCE,owner:HWND,s:&Settings,paused:bool,startup:bool,hint:&str)->io::Result<Self>{let inner=match ModernWindow::open(instance,owner,s,paused,startup,hint){Ok(w)=>Inner::Modern(w),Err(_)=>Inner::Legacy(SettingsDialog::open(instance,owner,s,paused,startup,hint)?)};Ok(Self{inner})}
+ pub fn open(instance:HINSTANCE,owner:HWND,s:&Settings,paused:bool,startup:bool,hint:&str)->io::Result<Self>{let inner=match ModernWindow::open(instance,owner,s,paused,startup,hint){Ok(w)=>Inner::Modern(w),Err(_)=>{let d=SettingsDialog::open(instance,owner,s,paused,startup,hint)?;unsafe{let icon=LoadIconW(instance.0,APP_ICON as *const u16);if !icon.is_null(){SendMessageW(d.hwnd().0,WM_SETICON,0,icon as isize);SendMessageW(d.hwnd().0,WM_SETICON,1,icon as isize);}}Inner::Legacy(d)}};Ok(Self{inner})}
  pub fn is_modern(&self)->bool{matches!(&self.inner,Inner::Modern(_))}
  pub fn hwnd(&self)->HWND{match &self.inner{Inner::Modern(w)=>w.hwnd,Inner::Legacy(w)=>w.hwnd()}}
  pub fn is_open(&self)->bool{match &self.inner{Inner::Modern(w)=>w.is_open(),Inner::Legacy(w)=>w.is_open()}}
@@ -608,6 +626,8 @@ impl SettingsWindow{
  #[doc(hidden)]pub fn glass_alpha_probe_for_test(&self)->Vec<GlassAudit>{match &self.inner{Inner::Modern(w)=>unsafe{w.state.borrow().audit_glass()},_=>Vec::new()}}
  #[doc(hidden)]pub fn backdrop_active_for_test(&self)->bool{match &self.inner{Inner::Modern(w)=>w.state.borrow().glass,_=>false}}
  #[doc(hidden)]pub fn set_glass_for_test(&mut self,force:Option<bool>){if let Inner::Modern(w)=&mut self.inner{let mut s=w.state.borrow_mut();s.glass_override=force;s.glass_fault=false;unsafe{s.theme(true);}}}
+ /// Inspect the actual WM_GETICON handles and the owned resource handles.
+ #[doc(hidden)]pub fn title_icon_contract_for_test(&self)->bool{match &self.inner{Inner::Modern(w)=>unsafe{let st=w.state.borrow();st.icon_dpi==st.dpi&&st.title_icons.iter().enumerate().all(|(kind,icon)|!icon.is_null()&&SendMessageW(w.hwnd.0,0x007f,kind,0)as H==*icon)},_=>false}}
  /// The actual native child HWND, exposed for isolated UI QA (not a fake control model).
  #[doc(hidden)]pub fn control_for_test(&self,id:i32)->HWND{match &self.inner{Inner::Modern(w)=>HWND(w.state.borrow().child(id)),_=>HWND(null_mut())}}
 

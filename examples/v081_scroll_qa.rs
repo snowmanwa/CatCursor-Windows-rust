@@ -243,6 +243,7 @@ pub fn scroll_regression(){
    let proposed=Rect{l:x,t:y,r:x+w,b:y+h};
    if simulated{msg(root,0x02e0,(sim as usize)|((sim as usize)<<16),(&proposed as *const Rect)as isize);}else{assert_ne!(unsafe{SetWindowPos(root,null_mut(),x,y,w,h,0x4|0x10)},0);}
    d.set_theme_for_test(dark);
+   assert!(d.title_icon_contract_for_test(),"title icon lost at DPI {sim}, dark={dark}");println!("TITLE_ICON_DPI_PASS: dpi={sim}, dark={dark}, narrow={narrow}, simulated={simulated}");
    let case=format!("{}-dpi{sim}-{}-{}{}",
     if simulated{"sim"}else{"actual"},if dark{"dark"}else{"light"},if narrow{"narrow"}else{"wide"},if w<((desired_w as f64*scale).round()as i32)||h<((desired_h as f64*scale).round()as i32){"-constrained"}else{""});
    let path=format!("{out}/{case}");std::fs::create_dir(&path).unwrap();cases+=1;
