@@ -1,0 +1,64 @@
+name: Independent input and wait-list runtime experiment
+on:
+  push:
+    branches: ['opt/v101-input-hotfix']
+    paths: ['.github/workflows/qa-v101-input-hotfix.yml']
+permissions:
+  contents: read
+jobs:
+  logic:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Exact pinned source and full Linux tests
+        shell: bash
+        run: |
+          git diff --exit-code 280069033b49619b2ac2d0d5740afe5368496857 HEAD -- src Cargo.toml Cargo.lock assets resources
+          rustc -vV
+          cargo test --locked --release --bin CatCursorRust -- --nocapture --test-threads=1
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Native timing, deterministic input and native wait outcomes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git diff --exit-code 280069033b49619b2ac2d0d5740afe5368496857 HEAD -- src Cargo.toml Cargo.lock assets resources
+          if($LASTEXITCODE -ne 0){throw 'experiment source changed'}
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $(if('${{ matrix.arch }}' -eq 'arm64'){'Arm64'}else{'X64'})){throw 'native architecture required'}
+          ./qa/v092/init-msvc.ps1 -TargetArch '${{ matrix.arch }}'
+          New-Item -ItemType Directory evidence|Out-Null
+          rustc -vV|Set-Content evidence/rustc.txt
+          git rev-parse HEAD|Set-Content evidence/commit.txt
+          Get-CimInstance Win32_OperatingSystem|Select Caption,Version,BuildNumber|ConvertTo-Json|Set-Content evidence/os.json
+          Get-CimInstance Win32_Processor|Select Name,NumberOfCores,NumberOfLogicalProcessors|ConvertTo-Json|Set-Content evidence/cpu.json
+          cargo test --locked --release --target '${{ matrix.target }}' --bin CatCursorRust -- --nocapture --test-threads=1 2>&1|Tee-Object evidence/full-native-tests.log
+          if($LASTEXITCODE -ne 0){throw 'complete native suite failed'}
+          cargo test --locked --release --target '${{ matrix.target }}' --bin CatCursorRust native_button_query_microbenchmark -- --ignored --nocapture --test-threads=1 2>&1|Tee-Object evidence/button-query-native.log
+          if($LASTEXITCODE -ne 0){throw 'button query did not pass native isolated timing'}
+          cargo test --locked --release --target '${{ matrix.target }}' --bin CatCursorRust native_wait_list_microbenchmark -- --ignored --nocapture --test-threads=1 2>&1|Tee-Object evidence/wait-list-native.log
+          if($LASTEXITCODE -ne 0){throw 'small wait list did not pass native isolated timing'}
+          [ordered]@{frozen_experiment='280069033b49619b2ac2d0d5740afe5368496857';native_arch='${{ matrix.arch }}';scope='actual GetAsyncKeyState read-only query, deterministic input state, native wait outcomes, isolated handle-list preparation; not whole-app CPU or physical input/DPI';physical_win11_tested=$false;button_transactions=8;button_eager_queries=2000000;button_lazy_queries=0;wait_list_repetitions_per_path_and_extra_count=8000000}|ConvertTo-Json|Set-Content evidence/summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: input-native-${{ matrix.arch }}
+          path: evidence
