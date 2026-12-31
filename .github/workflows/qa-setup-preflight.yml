@@ -1,0 +1,31 @@
+name: Installer preflight on already published x64 binary (not a release)
+on:
+  push:
+    branches: ['dev/v0.9.4-title-icon']
+    paths: ['installer/**','.github/workflows/qa-setup-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile and exercise installer in a disposable native runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory -Force preflight | Out-Null
+          $exe=Join-Path (Resolve-Path preflight) 'CatCursorRust.exe'
+          Invoke-WebRequest 'https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.3/CatCursor-Rust-v0.9.3-Windows-x64.exe' -OutFile $exe
+          if((Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a170cf73c79bcca16e46cc845268ddcefd561a1e38c54c1b909ec052d9124dba'){throw 'Wrong preflight app'}
+          ./installer/Build-Setup.ps1 -Arch x64 -Exe $exe -OutDir preflight
+          ./installer/Test-Setup.ps1 -Arch x64 -Setup preflight/CatCursor-Rust-v0.9.3-Windows-x64-Setup.exe -Exe $exe -OutDir preflight/evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-preflight-evidence
+          path: |
+            preflight/evidence/
