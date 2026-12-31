@@ -1,10 +1,12 @@
 # 发布规范 / Release contract
 
-每次 Windows x64 版本发布必须同时提供：
+每次正式发行按已验证的架构提供同一份实际通过测试的应用二进制：
 
-- `CatCursor-Rust-vX.Y.Z-Windows-x64.exe`：独立可执行文件，无需解压。
-- `CatCursor-Rust-vX.Y.Z-Windows-x64.zip`：便携包（同一个 `CatCursorRust.exe`、许可证、说明与 SHA256.txt）。
+- `CatCursor-Rust-vX.Y.Z-Windows-{x64|arm64}.exe`：独立可执行文件，无需解压。
+- `CatCursor-Rust-vX.Y.Z-Windows-{x64|arm64}.zip`：便携包，内含同一 EXE、完整许可及说明。
+- `CatCursor-Rust-vX.Y.Z-Windows-{x64|arm64}-Setup.exe`：可选 per-user 安装程序，实际安装后的 EXE 和第三方许可字节必须等同原包。
+- 独立 EXE 资产名须保持稳定，应用内更新按运行架构取用。验收 PE Machine、PE32+、SHA-256、文件长度，拒绝错架构。Setup 本身可使用 Inno 的 x86 引导程序；验收实际安装的应用架构。
+- 原始 x64 命令和裁剪像素对照严格零差异，不以阈值回归代替。跨架构实际 D2D 类型化参数、像素、ARM64 自身重复验证单独列出；报告原始跨架构 f64 差异。
+- 验证实际安装、启动、覆盖安装、卸载保留数据、错架构拒绝、许可与哈希，不把云端虚拟机描述为实体设备。
 
-两个文件必须来自实际通过测试的同一构建，不分开重新编译。上传前校验 ZIP SHA-256 和单独 EXE SHA-256，且解压 ZIP 的 EXE 后再次检查哈希完全一致。发版工作流应直接上传两项资产；如果 ZIP 已发布、需要补充独立 EXE，可从 Actions 手动运行 [Publish standalone verified EXE](../.github/workflows/release-standalone-exe.yml)，填入已发布版本与两个已测试 SHA-256。禁止覆盖校验不一致的既有资产。
-
-发布后验证两个公开下载链接及资产摘要，下载区/更新公告同时列出 EXE 与 ZIP。保留原版许可证与归属说明。未验证的实体设备测试必须明确保留为遗留项。
+以已通过的 CI 构建物打包，不分开重新编译不同发行资产，不得覆盖校验不一致的既有资产。公开发布后下载所有资产、校验哈希、确认 latest 后推送升级。历史版本的临时 QA 和发布脚本从主分支清理，原 Git 标签和证据保留。当前测试入口见 [QA 说明](../qa/README.md)。
