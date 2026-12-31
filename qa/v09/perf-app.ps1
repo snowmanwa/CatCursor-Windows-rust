@@ -12,7 +12,10 @@ param(
   [switch]$LegacyV081,
   [string]$OldCacheFrom='',
   [ValidateRange(10,120)][int]$WarmRestartSeconds=15,
-  [switch]$ControlledWarmOnly
+  [switch]$ControlledWarmOnly,
+  [ValidateSet('all','active60','idle','baked-warm','warm-seed','normal-cold')][string]$ControlledPhase='all',
+  [string]$WarmSeedPath='',
+  [string]$WarmSeedSha256=''
 )
 # No network/update checks, auto-start, cursor modification or input injection.
 # The only launched executables are the caller's verified target and whatever
@@ -30,7 +33,14 @@ $packDigest='ee308dd4f1e6eba407d1772a8059b5c6f21d306ec557a9655b1f90bc3854894f'
 $magic='CCRP0009';$rev='frame-cache-v9-'+$packDigest;$headerBytes=88
 if($LegacyV081){$magic='CCRP0008';$rev='frame-cache-v8';$headerBytes=24}
 if($LegacyV081 -and $OldCacheFrom){throw 'OldCacheFrom is only for the candidate migration test'}
-if($ControlledWarmOnly -and ($OldCacheFrom -or $MotionProbeSeconds)){throw 'Warm repeat cannot replace migration or real motion tests'}
+if($ControlledWarmOnly){
+  if($ControlledPhase -ne 'all'){throw 'Choose one controlled selector'}
+  $ControlledPhase='baked-warm'
+}
+if($ControlledPhase -ne 'all' -and ($OldCacheFrom -or $MotionProbeSeconds)){throw 'Controlled phase cannot replace migration or real motion tests'}
+if($WarmSeedPath -or $WarmSeedSha256){
+  if($ControlledPhase -ne 'baked-warm' -or !$WarmSeedPath -or $WarmSeedSha256 -notmatch '^[a-fA-F0-9]{64}$'){throw 'A seed must be an exact SHA-verified committed pack for warm-only repetitions'}
+}
 # Refuse to touch unrelated instances or compete for the app's singleton/tray.
 $leaf=[IO.Path]::GetFileNameWithoutExtension($Exe)
 $other=@(Get-Process | Where-Object{$_.ProcessName -like 'CatCursor*' -or $_.ProcessName -eq $leaf})
@@ -322,6 +332,9 @@ function Normal-Monitor{
       if($coldRows.Count -gt 0){$coldRows.ToArray()|Export-Csv -LiteralPath (Join-Path $coldDir 'all-samples.csv') -NoTypeInformation -Encoding utf8}
     }
     ConvertTo-Json -InputObject $pack -Depth 3 -Compress | Set-Content -LiteralPath (Join-Path $dir 'baked-pack.json') -Encoding utf8
+    # Cold-only repeats measure the same actual commit endpoint, then exit.
+    # They do not replace the original full post-bake monitor/restart test.
+    if($ControlledPhase -eq 'normal-cold'){return}
     if($MotionProbeSeconds -gt 0){
       Write-Host "Optional motion observation ($MotionProbeSeconds s): move the cursor normally, then leave it still. No input is injected."
       $motionDir=Join-Path $out 'selected-coat-motion';New-Item -ItemType Directory $motionDir|Out-Null
@@ -409,30 +422,50 @@ try{
   $cpu=@(Get-CimInstance -ClassName Win32_Processor|ForEach-Object {$_.Name})
   $gpu=@(Get-CimInstance -ClassName Win32_VideoController|ForEach-Object{[pscustomobject]@{name=$_.Name;width=$_.CurrentHorizontalResolution;height=$_.CurrentVerticalResolution;hz=$_.CurrentRefreshRate}})
   ConvertTo-Json -InputObject ([ordered]@{exe_sha256=$actual;os=$os.Caption;build=$os.BuildNumber;cpu=$cpu;logical_processors=[Environment]::ProcessorCount;gpu=$gpu;coat=$Coat;size=$Size;cache_revision=$rev;sample_seconds=$SampleSeconds;monitor_seconds=$MonitorSeconds;motion_probe_seconds=$MotionProbeSeconds}) -Depth 4 -Compress | Set-Content -LiteralPath (Join-Path $out 'machine.json') -Encoding utf8
-  if(!$ControlledWarmOnly){
-  Benchmark 'active60' '--benchmark' (Join-Path $out 'active-appdata') 13 $false
-  Benchmark 'idle' '--benchmark-idle' (Join-Path $out 'idle-appdata') 23 $false
-  Benchmark 'sleep-wake' '--benchmark-sleep' (Join-Path $out 'sleep-appdata') 68 $false
-  Benchmark 'baked-cold' '--benchmark-baked' (Join-Path $out 'cold-appdata') 13 $false
+  if($ControlledPhase -in @('all','active60')){Benchmark 'active60' '--benchmark' (Join-Path $out 'active-appdata') 13 $false}
+  if($ControlledPhase -in @('all','idle')){Benchmark 'idle' '--benchmark-idle' (Join-Path $out 'idle-appdata') 23 $false}
+  if($ControlledPhase -eq 'all'){
+    Benchmark 'sleep-wake' '--benchmark-sleep' (Join-Path $out 'sleep-appdata') 68 $false
+    Benchmark 'baked-cold' '--benchmark-baked' (Join-Path $out 'cold-appdata') 13 $false
   }
-  # Production benchmark always defaults to black/78, irrespective of prefs.
-  # Prepare this exact cache separately before warm benchmark.
-  $warmHome=Join-Path $out 'benchmark-warm-appdata';$warmDir=Join-Path $out 'benchmark-warm-prepare'
-  New-Item -ItemType Directory $warmDir|Out-Null
-  Write-Prefs $warmHome 0 78 $true;$env:LOCALAPPDATA=$warmHome
-  $p=$null
-  try{$p=Launch $warmDir ''; $pack=Wait-Pack $p $warmHome 0;ConvertTo-Json -InputObject $pack -Depth 3 -Compress | Set-Content -LiteralPath (Join-Path $warmDir 'baked-pack.json') -Encoding utf8}
-  finally{Stop-Owned $p 'warm-prepare'}
-  $warmHash=(Get-FileHash -LiteralPath $pack.path -Algorithm SHA256).Hash.ToLowerInvariant()
-  $warmTicks=(Get-Item -LiteralPath $pack.path).LastWriteTimeUtc.Ticks
-  Benchmark 'baked-warm' '--benchmark-baked' $warmHome 13 $true
-  $warmAfter=Find-Pack $warmHome 0
-  if(!$warmAfter){throw 'Expected exact warm pack missing after benchmark'}
-  $warmAfterTicks=(Get-Item -LiteralPath $warmAfter.path).LastWriteTimeUtc.Ticks
-  $warmSame=($warmAfter.sha256 -eq $warmHash -and $warmAfterTicks -eq $warmTicks)
-  [ordered]@{expectedSha256=$warmHash;sha256=$warmAfter.sha256;expectedTicks=[string]$warmTicks;actualTicks=[string]$warmAfterTicks;unchanged=$warmSame}|ConvertTo-Json -Compress|Set-Content (Join-Path $warmDir 'warm-cache-unchanged.json')
-  if(!$warmSame){throw 'Controlled warm benchmark rewrote exact cache'}
-  if(!$ControlledWarmOnly){Normal-Monitor; Warm-Restart}
+  if($ControlledPhase -in @('all','baked-warm','warm-seed')){
+    # Prepare an exact black/78 pack, or copy one measured from the same
+    # executable on this runner. Every timed warm process is still fresh.
+    $warmHome=Join-Path $out 'benchmark-warm-appdata';$warmDir=Join-Path $out 'benchmark-warm-prepare'
+    New-Item -ItemType Directory $warmDir|Out-Null
+    Write-Prefs $warmHome 0 78 $true;$env:LOCALAPPDATA=$warmHome
+    if($WarmSeedPath){
+      $seed=(Resolve-Path -LiteralPath $WarmSeedPath).Path
+      $seedHash=(Get-FileHash -LiteralPath $seed -Algorithm SHA256).Hash.ToLowerInvariant()
+      $seedTicks=(Get-Item -LiteralPath $seed).LastWriteTimeUtc.Ticks
+      if($seedHash -ne $WarmSeedSha256.ToLowerInvariant()){throw 'Source warm seed SHA mismatch'}
+      $dst=Join-Path $warmHome ('CatCursorPure/'+$rev)
+      New-Item -ItemType Directory -Path $dst -Force|Out-Null
+      Copy-Item -LiteralPath $seed -Destination (Join-Path $dst ([IO.Path]::GetFileName($seed)))
+      $pack=Find-Pack $warmHome 0
+      if(!$pack -or $pack.sha256 -ne $seedHash){throw 'Copied seed failed target/header/digest/SHA validation'}
+      if((Get-FileHash -LiteralPath $seed -Algorithm SHA256).Hash.ToLowerInvariant() -ne $seedHash -or (Get-Item -LiteralPath $seed).LastWriteTimeUtc.Ticks -ne $seedTicks){throw 'Source warm seed changed during copy'}
+      $pack['seedSource']=$seed;$pack['seedSha256']=$seedHash
+    }else{
+      $p=$null
+      try{$p=Launch $warmDir ''; $pack=Wait-Pack $p $warmHome 0}
+      finally{Stop-Owned $p 'warm-prepare'}
+    }
+    ConvertTo-Json -InputObject $pack -Depth 3 -Compress | Set-Content -LiteralPath (Join-Path $warmDir 'baked-pack.json') -Encoding utf8
+    if($ControlledPhase -ne 'warm-seed'){
+      $warmHash=(Get-FileHash -LiteralPath $pack.path -Algorithm SHA256).Hash.ToLowerInvariant()
+      $warmTicks=(Get-Item -LiteralPath $pack.path).LastWriteTimeUtc.Ticks
+      Benchmark 'baked-warm' '--benchmark-baked' $warmHome 13 $true
+      $warmAfter=Find-Pack $warmHome 0
+      if(!$warmAfter){throw 'Expected exact warm pack missing after benchmark'}
+      $warmAfterTicks=(Get-Item -LiteralPath $warmAfter.path).LastWriteTimeUtc.Ticks
+      $warmSame=($warmAfter.sha256 -eq $warmHash -and $warmAfterTicks -eq $warmTicks)
+      [ordered]@{expectedSha256=$warmHash;sha256=$warmAfter.sha256;expectedTicks=[string]$warmTicks;actualTicks=[string]$warmAfterTicks;unchanged=$warmSame}|ConvertTo-Json -Compress|Set-Content (Join-Path $warmDir 'warm-cache-unchanged.json')
+      if(!$warmSame){throw 'Controlled warm benchmark rewrote exact cache'}
+    }
+  }
+  if($ControlledPhase -in @('all','normal-cold')){Normal-Monitor}
+  if($ControlledPhase -eq 'all'){Warm-Restart}
 }finally{
   $env:LOCALAPPDATA=$oldHome
   $all.ToArray()|Export-Csv -LiteralPath (Join-Path $out 'all-samples.csv') -NoTypeInformation -Encoding utf8

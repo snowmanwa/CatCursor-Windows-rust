@@ -1,0 +1,67 @@
+name: v0.9 sustained same-machine performance (candidate only)
+on:
+  push:
+    branches: ['dev/v0.9-ccpack']
+    paths: ['qa/v09/sustained-perf.ps1', '.github/workflows/v09-sustained-perf.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sustained-native:
+    if: github.ref == 'refs/heads/dev/v0.9-ccpack'
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: v09-desktop-app
+          path: desktop-proof
+          run-id: 52889737026
+          github-token: ${{ github.token }}
+      - name: Verify the exact already-tested candidate and published baseline
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $candidate=(Get-ChildItem desktop-proof -Recurse -Filter 'CatCursor-Rust-v0.9.0-candidate-Windows-x64.exe' | Select-Object -First 1).FullName
+          $manifest=(Get-ChildItem desktop-proof -Recurse -Filter 'build-manifest.json' | Select-Object -First 1).FullName
+          $zip=(Get-ChildItem desktop-proof -Recurse -Filter 'CatCursor-Rust-v0.9.0-candidate-Windows-x64.zip' | Select-Object -First 1).FullName
+          if(!$candidate -or !$manifest -or !$zip){throw 'Native candidate artifact missing'}
+          $meta=Get-Content $manifest -Raw|ConvertFrom-Json
+          $new='583fcce6b989572e03d1e06f0de8b5dd80acd4396f616d3f0fdd27aac72295ca'
+          $old='7d150ec223de1edf87e12266faa4ff184fbe0cd4fa71bc8467a565353e052d5e'
+          if($meta.source_commit -ne 'a10341b26ecb7ed0cf2c7d4b24a341e53d29470d' -or $meta.exe.sha256 -ne $new){throw 'Candidate provenance mismatch'}
+          if((Get-FileHash $candidate -Algorithm SHA256).Hash.ToLower() -ne $new){throw 'Candidate executable SHA mismatch'}
+          if((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne 'c95e8b68ff55f8e8f7ab34768abbf9e6137a2ea951a20d32ad737ef695a1584b'){throw 'Candidate ZIP SHA mismatch'}
+          New-Item -ItemType Directory test-binaries,provenance | Out-Null
+          Copy-Item $candidate test-binaries/candidate.exe
+          Copy-Item $manifest provenance/build-manifest.json
+          Invoke-WebRequest 'https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.8.1/CatCursor-Rust-v0.8.1-Windows-x64.exe' -OutFile test-binaries/legacy.exe
+          if((Get-FileHash test-binaries/legacy.exe -Algorithm SHA256).Hash.ToLower() -ne $old){throw 'Legacy SHA mismatch'}
+          "OLD_SHA=$old" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "NEW_SHA=$new" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          git rev-parse HEAD | Set-Content provenance/qa-commit.txt
+          '52889737026, a10341b26ecb7ed0cf2c7d4b24a341e53d29470d; both verified executable SHA. No renderer rebuild or changes.' | Set-Content provenance/source.txt
+      - name: Eighteen alternating pairs per CPU mode, four real fresh cold bakes
+        shell: pwsh
+        run: |
+          ./qa/v09/sustained-perf.ps1 -LegacyExe test-binaries/legacy.exe -LegacySha256 $env:OLD_SHA -CandidateExe test-binaries/candidate.exe -CandidateSha256 $env:NEW_SHA -OutDir "$PWD/sustained" -Pairs 18 -ColdPairs 4
+      - name: Preserve every trial, machine data and aggregate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v09-sustained-native-perf
+          path: |
+            provenance/**
+            sustained/**/*.json
+            sustained/**/*.csv
+            sustained/**/*.txt
+            !sustained/**/*appdata/**
+          retention-days: 14
+          if-no-files-found: warn
