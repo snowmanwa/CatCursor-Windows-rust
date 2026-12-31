@@ -8,6 +8,10 @@ param(
  [Parameter(Mandatory)][string]$ThirdPartyLicenses,
  [Parameter(Mandatory)][string]$SourceCommit,
  [string]$OldAssetDir,
+ [string]$OldCacheProbe,
+ [string]$NewCacheProbe,
+ [string]$OldCacheSourceCommit,
+ [string]$NewCacheSourceCommit,
  [ValidateRange(30,600)][int]$CacheTimeoutSeconds=240
 )
 $ErrorActionPreference='Stop'
@@ -33,8 +37,9 @@ $setupInfo=[Diagnostics.FileVersionInfo]::GetVersionInfo($Setup)
 $setupMetadata=[ordered]@{ProductName=$setupInfo.ProductName;FileDescription=$setupInfo.FileDescription;ProductVersion=$setupInfo.ProductVersion;FileVersion=$setupInfo.FileVersion;OriginalFilename=$setupInfo.OriginalFilename}
 $setupMetadata|ConvertTo-Json|Tee-Object (Join-Path $reportDir 'setup-metadata.json')
 $setupProduct=([string]$setupInfo.ProductName).Trim();$setupDescription=([string]$setupInfo.FileDescription).Trim()
-Check ($setupProduct -eq 'ChasePaw' -or $setupDescription -eq 'ChasePaw Setup') 'Candidate Setup PE brand missing after trimming padding'
-Check ($nativeInfo.FileDescription -eq 'ChasePaw for Windows') 'Candidate native FileDescription brand mismatch'
+Check ($setupProduct -ceq 'ChasePaw' -and $setupDescription -ceq 'ChasePaw Setup') 'Candidate Setup PE brand missing after trimming padding'
+Check ((Split-Path $Setup -Leaf) -ceq "ChasePaw-v1.0.0-Windows-$Arch-Setup.exe") 'Candidate brand filename mismatch'
+Check ($nativeInfo.FileDescription -ceq 'ChasePaw for Windows') 'Candidate native FileDescription brand mismatch'
 
 # Authenticate the old setup/payload against immutable public v0.9.5 manifest
 # and checksum-file byte digests. Optional supplied files still get every check.
@@ -71,6 +76,12 @@ function Verify-OldAsset([string]$name,$meta){
 $oldExe=Verify-OldAsset $oldExeName $entry.exe
 $oldSetup=Verify-OldAsset $oldSetupName $entry.setup
 $oldSha=Hash $oldExe;$oldSetupSha=Hash $oldSetup
+$useSourceCache=[bool]($OldCacheProbe -or $NewCacheProbe)
+if($useSourceCache){
+ Check ($OldCacheProbe -and $NewCacheProbe -and $OldCacheSourceCommit -ceq $manifest.source_commit -and $NewCacheSourceCommit -ceq $SourceCommit) 'Cache probes must use pinned old public source and the exact tested new source'
+ $OldCacheProbe=(Resolve-Path -LiteralPath $OldCacheProbe).Path;$NewCacheProbe=(Resolve-Path -LiteralPath $NewCacheProbe).Path
+ Check ((Machine $OldCacheProbe) -eq $m -and (Machine $NewCacheProbe) -eq $m) 'Cache probe is not native architecture'
+}
 Check ((Machine $oldExe) -eq $m -and ([Diagnostics.FileVersionInfo]::GetVersionInfo($oldExe)).ProductVersion -eq '0.9.5') 'Old official EXE architecture/version mismatch'
 
 $profile=[Environment]::GetFolderPath('LocalApplicationData')
@@ -116,25 +127,38 @@ function Get-Link([string]$path){
  $l=$ws.CreateShortcut($path)
  return [pscustomobject]@{target=[string]$l.TargetPath;args=[string]$l.Arguments;sha=(Hash $path)}
 }
-function Owned-Link([string]$path,[string]$target,[string]$args=''){
+function Owned-Link([string]$path,[string]$target,[string]$expectedArguments=''){
  $l=Get-Link $path
  if(-not $l -or -not $l.target){return $false}
- return ((SamePath $l.target $target) -and $l.args -ceq $args)
+ return ((SamePath $l.target $target) -and $l.args -ceq $expectedArguments)
 }
 function Menu-Link([string]$group,[string]$label){return Join-Path (Join-Path $programs $group) ($label+'.lnk')}
-function Write-Link([string]$p,[string]$target,[string]$args){
- $l=$ws.CreateShortcut($p);$l.TargetPath=$target;$l.Arguments=$args;$l.Save()
+function Write-Link([string]$p,[string]$target,[string]$argumentsValue){
+ $l=$ws.CreateShortcut($p);$l.TargetPath=$target;$l.Arguments=$argumentsValue;$l.Save()
+ $readBack=$ws.CreateShortcut($p);Check ((SamePath $readBack.TargetPath $target) -and $readBack.Arguments -ceq $argumentsValue) 'Startup/display shortcut fixture did not preserve the requested arguments and path'
 }
 function Startup-Fixture([string]$target){
+ $script:startupTarget=$target
  $script:startupCommand='"'+$target+'" --startup'
  $run.SetValue($runName,$script:startupCommand,[Microsoft.Win32.RegistryValueKind]::String)
  Write-Link $startup $target '--startup'
  $script:startupHash=Hash $startup
 }
-function Verify-Startup{
- Check ((Test-Path -LiteralPath $startup) -and (Hash $startup) -eq $script:startupHash -and $run.GetValue($runName) -ceq $script:startupCommand) 'Startup fixture was modified or removed'
+function Snapshot-Startup([string]$stage){
+ $link=$null;if(Test-Path -LiteralPath $startup){$l=$ws.CreateShortcut($startup);$link=[ordered]@{target=$l.TargetPath;arguments=$l.Arguments;sha256=(Hash $startup)}}
+ $reg=@{};foreach($view in @([Microsoft.Win32.RegistryView]::Registry32,[Microsoft.Win32.RegistryView]::Registry64)){
+  $b=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser,$view)
+  try{$k=$b.OpenSubKey($runKey);if($k){try{$reg[$view.ToString()]=$k.GetValue($runName)}finally{$k.Dispose()}}else{$reg[$view.ToString()]=$null}}finally{$b.Dispose()}
+ }
+ $snapshot=[ordered]@{stage=$stage;link=$link;run=$reg;existing_handle_value=$run.GetValue($runName);expected=$script:startupCommand}
+ $snapshot|ConvertTo-Json -Depth 4 -Compress|Tee-Object -FilePath (Join-Path $reportDir 'startup-diagnostics.jsonl') -Append|Write-Host
+ return $snapshot
 }
-$startupHash=$null;$startupCommand=$null;$files=@{}
+function Verify-Startup{
+ Check ((Test-Path -LiteralPath $startup) -and (Hash $startup) -eq $script:startupHash -and (Owned-Link $startup $script:startupTarget '--startup')) 'Startup fixture bytes or exact target/arguments changed'
+ $fresh=$base.OpenSubKey($runKey);try{Check ($null -ne $fresh -and $fresh.GetValue($runName) -ceq $script:startupCommand) 'Legacy Run fixture changed or removed'}finally{if($fresh){$fresh.Dispose()}}
+}
+$startupHash=$null;$startupCommand=$null;$startupTarget=$null;$files=@{}
 function Snapshot-Data{
  $s=@{}
  foreach($root in @($data,$legacyData,$upstreamData)){if(Test-Path -LiteralPath $root){foreach($file in (Get-ChildItem -LiteralPath $root -Recurse -File)){$s[$file.FullName]=Hash $file.FullName}}}
@@ -181,6 +205,24 @@ function Run-NativeSmoke([string]$path){
   Check ($p.ExitCode -eq 0 -and (Test-Path -LiteralPath (Join-Path $smoke 'benchmark.txt'))) 'New installed EXE failed native startup'
   Copy-Item -LiteralPath (Join-Path $smoke 'benchmark.txt') -Destination (Join-Path $reportDir 'native-smoke-benchmark.txt')
  }finally{$env:LOCALAPPDATA=$old}
+}
+function Invoke-CacheProbe([string]$probe,[string]$mode,[string]$label){
+ $prevLocal=$env:LOCALAPPDATA;$prevMark=$env:CHASEPAW_CACHE_QA
+ $stdout=Join-Path $reportDir ($label+'.json');$stderr=Join-Path $reportDir ($label+'.log')
+ $env:LOCALAPPDATA=$profile;$env:CHASEPAW_CACHE_QA='upgrade-v095-v100'
+ try{
+  $p=Start-Process -FilePath $probe -ArgumentList $mode -WorkingDirectory $qa -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+  if(-not $p.WaitForExit(360000)){Stop-Process -Id $p.Id -Force;throw ('Native cache helper timed out: '+$label)}
+  Check ($p.ExitCode -eq 0) ('Native cache helper failed: '+$label+' '+(Get-Content -LiteralPath $stderr -Raw))
+  $proof=Get-Content -LiteralPath $stdout -Raw|ConvertFrom-Json
+  Check ($proof.mode -ceq $mode -and $proof.architecture -ceq $Arch -and $proof.coat -eq 6 -and $proof.frames -eq 1698 -and $proof.file_unchanged_by_reads -and -not $proof.native_renderer_fallback -and $proof.frames_bgra_crop_sha256 -match '^[a-f0-9]{64}$') 'Native cache helper proof mismatch'
+  $cacheRoot=Join-Path $data ([string]$proof.namespace);$actualPath=Join-Path $cacheRoot ('cat-6-'+[string]$proof.scale_bits+'.ccrp')
+  Check ($proof.namespace -match '^frame-cache-v9-[a-f0-9]{64}(-arm64)?$' -and (SamePath $proof.path $actualPath) -and (Hash $actualPath) -eq $proof.pack_sha256 -and (Get-Item -LiteralPath $actualPath).Length -eq [int64]$proof.pack_bytes) 'Actual cache file/namespace/hash mismatch'
+  return $proof
+ }finally{
+  if($null -eq $prevLocal){Remove-Item Env:LOCALAPPDATA -ErrorAction SilentlyContinue}else{$env:LOCALAPPDATA=$prevLocal}
+  if($null -eq $prevMark){Remove-Item Env:CHASEPAW_CACHE_QA -ErrorAction SilentlyContinue}else{$env:CHASEPAW_CACHE_QA=$prevMark}
+ }
 }
 function Generate-OldCache([string]$dir){
  # Normal, real installed v0.9.5 run on the disposable profile, with
@@ -235,10 +277,15 @@ try{
  Verify-Installed $defaultDir $oldSha '0.9.5' 'CatCursor Rust' 'CatCursor Rust'
  Check ((Owned-Link (Menu-Link 'CatCursor Rust' 'CatCursor Rust') $defaultApp) -and (Owned-Link $legacyDesktop $defaultApp)) 'Old official shortcuts not created'
  $legacyMenuHash=Hash (Menu-Link 'CatCursor Rust' 'CatCursor Rust');$legacyDesktopHash=Hash $legacyDesktop
- $cache=Generate-OldCache $defaultDir
+ $warmCache=$null;$oldSourceCache=$null
+ if($useSourceCache){
+  $oldSourceCache=Invoke-CacheProbe $OldCacheProbe 'cold' 'actual-v095-source-cache'
+  $cache=[pscustomobject]@{provenance='pinned-v095-production-FrameCache';old_source_commit=$OldCacheSourceCommit;old_probe_sha256=(Hash $OldCacheProbe);path=$oldSourceCache.path;name=(Split-Path $oldSourceCache.path -Leaf);namespace=$oldSourceCache.namespace;count=$oldSourceCache.frames;bytes=$oldSourceCache.pack_bytes;pack_sha256=$oldSourceCache.asset_sha256;sha256=$oldSourceCache.pack_sha256;frames_bgra_crop_sha256=$oldSourceCache.frames_bgra_crop_sha256}
+ }else{$cache=Generate-OldCache $defaultDir}
  Check ((Hash $pref) -eq $prefHash) 'Old native run unexpectedly changed test preferences'
  $script:files=Snapshot-Data
  Startup-Fixture $defaultApp
+ $null=Snapshot-Startup 'old-fixture-before-upgrade'
  # Failed preflight leaves actual installed v095 and all fixture bytes intact.
  $created=$false;$mutex=[Threading.Mutex]::new($true,'Local\CatCursor.Windows',[ref]$created)
  try{Check $created 'Existing application mutex';Check ((Invoke-Setup $Setup '/TASKS=desktopicon /LANG=english' 'candidate-mutex-reject') -ne 0) 'Upgrade accepted while application running'}finally{if($created){$mutex.ReleaseMutex()};$mutex.Dispose()}
@@ -252,6 +299,7 @@ try{
  Check ((Invoke-Setup $Setup '/TASKS=desktopicon /LANG=english' 'candidate-upgrade-default') -eq 0) 'v095 -> v100 upgrade failed'
  Verify-Installed $defaultDir $sourceSha '1.0.0' 'ChasePaw' 'ChasePaw'
  Verify-Data;Verify-Startup
+ $null=Snapshot-Startup 'candidate-after-upgrade'
  Check ((Owned-Link (Menu-Link 'ChasePaw' 'ChasePaw') $defaultApp) -and (Owned-Link $newDesktop $defaultApp)) 'New owned display shortcuts incorrect'
  Check ((-not(Test-Path -LiteralPath (Menu-Link 'CatCursor Rust' 'CatCursor Rust'))) -and (-not(Test-Path -LiteralPath $legacyDesktop))) 'Duplicate old owned display shortcuts retained'
  $newMenuHash=Hash (Menu-Link 'ChasePaw' 'ChasePaw');$newDesktopHash=Hash $newDesktop
@@ -260,8 +308,16 @@ try{
  Verify-Installed $defaultDir $sourceSha '1.0.0' 'ChasePaw' 'ChasePaw';Verify-Data;Verify-Startup
  Check ((Hash (Menu-Link 'ChasePaw' 'ChasePaw')) -eq $newMenuHash -and (Hash $newDesktop) -eq $newDesktopHash) 'Rejected downgrade changed new display shortcuts'
  Run-NativeSmoke $defaultDir;Verify-Data
+ if($useSourceCache){
+  $warmCache=Invoke-CacheProbe $NewCacheProbe 'warm' 'actual-v100-warm-cache'
+  Check ($warmCache.pack_sha256 -ceq $oldSourceCache.pack_sha256 -and $warmCache.frames_bgra_crop_sha256 -ceq $oldSourceCache.frames_bgra_crop_sha256 -and $warmCache.namespace -ceq $oldSourceCache.namespace -and $warmCache.pack_bytes -eq $oldSourceCache.pack_bytes) 'New production cache did not read identical old pack and all actual frame bytes'
+  Verify-Data;Verify-Startup
+ }
+ $null=Snapshot-Startup 'after-native-smoke-before-uninstall'
  Uninstall $defaultDir 'candidate-uninstall-owned'
- Check ((-not(Test-Path -LiteralPath $startup)) -and ($run.GetValueNames() -notcontains $runName)) 'Owned legacy startup link/Run value not removed'
+ $after=Snapshot-Startup 'after-uninstall'
+ Check ($null -eq $after.link) 'Owned legacy startup link not removed'
+ Check ($null -eq $after.run.Registry32 -and $null -eq $after.run.Registry64) 'Owned legacy startup Run value not removed'
  Check ((-not(Test-Path -LiteralPath (Menu-Link 'ChasePaw' 'ChasePaw'))) -and (-not(Test-Path -LiteralPath $newDesktop))) 'Owned new display shortcuts not removed'
 
  # Custom old path/group must be reused without explicit /DIR or /GROUP.
@@ -282,7 +338,7 @@ try{
  Check ((Hash $newDesktop) -eq $script:foreignBrandHash) 'Foreign branded desktop link lost on uninstall'
  Check ((-not(Test-Path -LiteralPath (Menu-Link $customGroup 'ChasePaw'))) -and (-not(Test-Path -LiteralPath $legacyDesktop))) 'Owned custom upgrade links retained after uninstall'
 
- $summary=[ordered]@{source_commit=$SourceCommit;architecture=$Arch;official_old_release='v0.9.5';old_release_manifest_sha256=(Hash $oldManifest);old_release_checksums_sha256=(Hash $oldSums);old_setup_sha256=$oldSetupSha;old_exe_sha256=$oldSha;candidate_setup_sha256=$setupSha;candidate_exe_sha256=$sourceSha;wrong_arch_setup_sha256=$wrongSha;third_party_sha256=$licenseSha;actual_old_cache=$cache;preserved_data_files=$script:files.Count;default_in_place_upgrade=$true;custom_path_and_group_preserved=$true;same_appid_one_registration=$true;exact_payload_native_smoke=$true;owned_startup_unchanged_then_removed=$true;foreign_startup_preserved=$true;old_owned_shortcuts_migrated_without_duplicates=$true;foreign_new_display_link_preserved=$true;wrong_arch_rejected=$true;downgrade_rejected=$true;different_install_path_rejected=$true;mutex_failed_preflight_preserved_old_install=$true;uninstall_preserved_prefs_and_actual_cache=$true;transactional_mid_install_failure_tested=$false}
+ $summary=[ordered]@{source_commit=$SourceCommit;architecture=$Arch;official_old_release='v0.9.5';old_release_manifest_sha256=(Hash $oldManifest);old_release_checksums_sha256=(Hash $oldSums);old_setup_sha256=$oldSetupSha;old_exe_sha256=$oldSha;candidate_setup_sha256=$setupSha;candidate_exe_sha256=$sourceSha;wrong_arch_setup_sha256=$wrongSha;third_party_sha256=$licenseSha;actual_old_cache=$cache;old_normal_auto_bake_verified=(-not $useSourceCache);old_source_cache_probe_verified=$useSourceCache;new_warm_cache_read_verified=($null -ne $warmCache);new_warm_cache=$warmCache;new_cache_probe_sha256=if($useSourceCache){Hash $NewCacheProbe}else{$null};new_cache_source_commit=$NewCacheSourceCommit;preserved_data_files=$script:files.Count;default_in_place_upgrade=$true;custom_path_and_group_preserved=$true;same_appid_one_registration=$true;exact_payload_native_smoke=$true;owned_startup_unchanged_then_removed=$true;foreign_startup_preserved=$true;old_owned_shortcuts_migrated_without_duplicates=$true;foreign_new_display_link_preserved=$true;wrong_arch_rejected=$true;downgrade_rejected=$true;different_install_path_rejected=$true;mutex_failed_preflight_preserved_old_install=$true;uninstall_preserved_prefs_and_actual_cache=$true;transactional_mid_install_failure_tested=$false}
  $summary|ConvertTo-Json -Depth 8|Set-Content -Encoding utf8 (Join-Path $reportDir 'upgrade-proof.json')
  Write-Output ('UPGRADE_QA_PASS arch='+$Arch+' old='+$oldSha+' new='+$sourceSha+' real-cache='+$cache.sha256+' preflight=no-change downgrade=blocked wrong-arch=blocked registration=one')
 }finally{
