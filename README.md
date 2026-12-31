@@ -77,4 +77,8 @@ Windows + Visual Studio MSVC Build Tools + Windows SDK + Rust:
 
 ## License / 致谢
 
+猫咪形象与原始动画引擎由 [@bitan_builds](https://x.com/bitan_builds) 创作，特别感谢原作者。欢迎通过 [CatCursor 正版官网](https://www.catcursor.space/) 支持原作；本仓库为独立的社区 Rust 移植版，并非官方发行版本。
+
+The original cat character and animation engine were created by [@bitan_builds](https://x.com/bitan_builds). Please support the original creator at the [official CatCursor website](https://www.catcursor.space/). This repository is an independent community Rust port, not an official release.
+
 [MIT](LICENSE). 感谢 [libook/CatCursor-Windows](https://github.com/libook/CatCursor-Windows)、[ICLiuLi/CatCursor4Win](https://github.com/ICLiuLi/CatCursor4Win)（MIT）、[SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor) 与社区贡献者。第三方许可证见 [NOTICE.md](NOTICE.md)。
