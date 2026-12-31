@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 """Package the actual tested desktop EXE as a local CI artifact, never publish."""
-import argparse, hashlib, json, pathlib, subprocess, sys, zipfile, zlib, tomllib
-p=argparse.ArgumentParser(description=__doc__);p.add_argument('--exe',type=pathlib.Path,required=True);p.add_argument('--root',type=pathlib.Path,required=True);p.add_argument('--out',type=pathlib.Path,required=True);p.add_argument('--arch',choices=['x64','arm64'],default='x64')
+import argparse, hashlib, json, pathlib, subprocess, sys, zipfile, zlib, tomllib, re
+p=argparse.ArgumentParser(description=__doc__);p.add_argument('--exe',type=pathlib.Path,required=True);p.add_argument('--root',type=pathlib.Path,required=True);p.add_argument('--out',type=pathlib.Path,required=True);p.add_argument('--arch',choices=['x64','arm64'],default='x64');p.add_argument('--previous-tag',default=None,help='previous published numeric stable tag (new releases)')
 a=p.parse_args();root=a.root.resolve();a.out.mkdir(parents=True,exist_ok=True);raw=a.exe.read_bytes();assert raw[:2]==b'MZ','not PE';off=int.from_bytes(raw[60:64],'little');assert 64<=off<=len(raw)-26 and raw[off:off+4]==b'PE\0\0';machine=int.from_bytes(raw[off+4:off+6],'little');assert machine=={'x64':0x8664,'arm64':0xaa64}[a.arch] and int.from_bytes(raw[off+24:off+26],'little')==0x20b,'incorrect executable architecture';assert (root/'NOTICE.md').is_file(),'required NOTICE missing'
-version=tomllib.loads((root/'Cargo.toml').read_text(encoding='utf-8'))['package']['version'];assert version in ('0.9.0','0.9.1','0.9.2','0.9.3','0.9.4','0.9.5','1.0.0'),'unexpected candidate version'
-brand='ChasePaw' if version=='1.0.0' else 'CatCursor-Rust'
+version=tomllib.loads((root/'Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+def stable_version(value):
+ assert re.fullmatch(r'(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}',value),'expected numeric stable version'
+ return tuple(map(int,value.split('.')))
+v=stable_version(version)
+assert version in ('0.9.0','0.9.1','0.9.2','0.9.3','0.9.4','0.9.5') or v>=(1,0,0),'unexpected candidate version'
+brand='ChasePaw' if v>=(1,0,0) else 'CatCursor-Rust'
+if a.previous_tag is not None:
+ assert a.previous_tag.startswith('v') and stable_version(a.previous_tag[1:])<v,'previous tag must be an older stable release'
 sha=lambda b:hashlib.sha256(b).hexdigest();exe_hash=sha(raw);stem=f'{brand}-v{version}-candidate-Windows-{a.arch}';exe_path=a.out/(stem+'.exe');exe_path.write_bytes(raw)
 head=subprocess.check_output(['git','-C',str(root),'rev-parse','HEAD'],text=True).strip()
 rollback_version='0.9.5' if version=='1.0.0' else '0.9.4' if version=='0.9.5' else ('0.9.3' if version=='0.9.4' else ('0.9.2' if version=='0.9.3' else ('0.9.1' if version=='0.9.2' else '0.9.0')))
@@ -14,6 +21,21 @@ notes=(f'{brand.replace(chr(45),chr(32))} v{version} CI candidate - NOT RELEASED
        +('First native ARM64 release; no prior native ARM64 binary. x64 emulated version can be obtained manually if needed; ARM64 cache is separate.\r\n' if a.arch=='arm64' and version=='0.9.4' else f'If needed, exit and roll back to matching architecture v{rollback_version} (same asset pack); retain preferences and cache files.\r\n')
        +f'Rollback: https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v{rollback_link}\r\n'
        f'Source commit: {head}\r\nPinned CatPack v1.0/1.9 upstream: 1fa709d38b43c91bc812a41a4413201d40fef061.\r\n')
+# The candidate artifact may later be promoted byte-for-byte. Its user-facing
+# README must be accurate both before and after publication; candidate state
+# belongs exclusively in the outer build manifest. Keep historical output stable.
+if v>=(1,0,1):
+ previous=f'https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/{a.previous_tag}' if a.previous_tag else 'https://github.com/snowmanwa/CatCursor-Windows-rust/releases'
+ notes=(f'ChasePaw v{version} - native Windows {a.arch} portable package\r\n'
+        'Formerly CatCursor Rust. Exit your current instance before starting CatCursorRust.exe.\r\n'
+        'The embedded EXE is identical to the standalone application for this architecture.\r\n'
+        'Check SHA256.txt and the official release SHA256SUMS.txt. Unsigned executable.\r\n'
+        'Your preferences and cache remain in the existing per-user application data directory.\r\n'
+        'If you need to roll back, exit the program and use the matching older architecture.\r\n'
+        'For an installed copy, disable startup and uninstall the newer Setup before rolling back (user data is preserved).\r\n'
+        f'Previous release: {previous}\r\n'
+        f'Source commit: {head}\r\n'
+        'Pinned CatPack v1.0/1.9 upstream: 1fa709d38b43c91bc812a41a4413201d40fef061.\r\n')
 # Include exact third-party license bodies, deduplicated by content hash.
 # cargo metadata is target-filtered; no executables or runtime dependencies are added.
 platform={'x64':'x86_64-pc-windows-msvc','arm64':'aarch64-pc-windows-msvc'}[a.arch]
