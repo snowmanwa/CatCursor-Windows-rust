@@ -34,7 +34,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed={#ArchExpr}
 ArchitecturesInstallIn64BitMode={#ArchExpr}
 MinVersion=10.0.19041
-AppMutex=Local\CatCursor.Windows
+AppMutex=Local\CatCursor.Windows,Local\CatCursorRust.Update.Transaction,Local\CatCursorRust.Setup.Transaction
 CloseApplications=no
 RestartApplications=no
 UninstallDisplayName=ChasePaw
@@ -57,6 +57,8 @@ english.Newer=The destination already contains a newer ChasePaw version. Use the
 chinesesimplified.Newer=目标目录已有更新的 ChasePaw 版本，请保留现有程序或安装最新版本。
 english.OtherPath=An existing installation is registered at another location. Upgrade it in place, or uninstall it before choosing a new directory.
 chinesesimplified.OtherPath=已有安装记录位于其他目录。请在原目录升级，或先卸载旧版再选择新目录。
+english.Updating=ChasePaw or another installer is busy. Close it and retry.
+chinesesimplified.Updating=ChasePaw 正在运行、更新或执行安装。请关闭后重试。
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 [Files]
@@ -76,6 +78,58 @@ const UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\CatCur
 const RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
 var OldGroup: String;
 var UpgradeOwned: Boolean;
+    SetupGate: THandle;
+function GateCreate(Attributes: LongWord; InitialOwner: LongInt; Name: String): THandle;
+  external 'CreateMutexW@kernel32.dll stdcall';
+function GateLastError(): LongWord;
+  external 'GetLastError@kernel32.dll stdcall';
+function GateClose(Value: THandle): LongInt;
+  external 'CloseHandle@kernel32.dll stdcall';
+procedure ReleaseSetupGate;
+begin
+  if SetupGate <> 0 then begin
+    GateClose(SetupGate);
+    SetupGate := 0;
+  end;
+end;
+// A separate Setup existence gate closes the ordinary app-start race between
+// the initial AppMutex check and the actual file/registry changes. Recheck
+// the app/update gates after acquiring our gate; close ours on conflict.
+function AcquireSetupGate: Boolean;
+var LastError: LongWord;
+begin
+  Result := False;
+  if SetupGate <> 0 then begin
+    Result := True;
+    Exit;
+  end;
+  if CheckForMutexes('Local\CatCursor.Windows,Local\CatCursorRust.Update.Transaction,Local\CatCursorRust.Setup.Transaction') then Exit;
+  SetupGate := GateCreate(0, 0, 'Local\CatCursorRust.Setup.Transaction');
+  LastError := GateLastError();
+  if SetupGate = 0 then Exit;
+  if LastError = 183 then begin
+    ReleaseSetupGate;
+    Exit;
+  end;
+  if CheckForMutexes('Local\CatCursor.Windows,Local\CatCursorRust.Update.Transaction') then begin
+    ReleaseSetupGate;
+    Exit;
+  end;
+  Result := True;
+end;
+procedure DeinitializeSetup;
+begin
+  ReleaseSetupGate;
+end;
+function InitializeUninstall: Boolean;
+begin
+  Result := AcquireSetupGate;
+  if not Result then MsgBox(CustomMessage('Updating'), mbError, MB_OK);
+end;
+procedure DeinitializeUninstall;
+begin
+  ReleaseSetupGate;
+end;
 function SamePath(A, B: String): Boolean;
 begin
   Result := (A <> '') and (B <> '') and (CompareText(RemoveBackslashUnlessRoot(ExpandFileName(A)), RemoveBackslashUnlessRoot(ExpandFileName(B))) = 0);
@@ -158,6 +212,7 @@ begin
     else if ComparePackedVersion(Existing, Incoming) > 0 then
       Result := CustomMessage('Newer');
   end;
+  if (Result = '') and not AcquireSetupGate then Result := CustomMessage('Updating');
 end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var Target, NewMenu, NewDesktop: String;
@@ -181,6 +236,9 @@ begin
     RemoveOwnedDisplayLink(ExpandConstant('{userdesktop}\CatCursor Rust.lnk'), Target);
     RemoveOwnedDisplayLink(NewDesktop, Target);
   end;
+  // File and registration writes have finished; the postinstall Run action
+  // may now start the app normally.
+  ReleaseSetupGate;
 end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var Shell, Link: Variant; P, Target, Args, Actual, Command, GroupName: String;

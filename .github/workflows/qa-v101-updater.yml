@@ -1,0 +1,51 @@
+name: ChasePaw v101 updater reliability QA
+on:
+  push:
+    branches: ['opt/v101-updater']
+    paths:
+      - 'src/update_install.rs'
+      - 'src/app.rs'
+      - 'src/cursor.rs'
+      - 'src/installation.rs'
+      - '.github/workflows/qa-v101-updater.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native isolated updater tests and production compile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $(if('${{ matrix.arch }}' -eq 'arm64'){'Arm64'}else{'X64'})){throw 'Native architecture mismatch'}
+          ./qa/v092/init-msvc.ps1 -TargetArch '${{ matrix.arch }}'
+          New-Item -ItemType Directory evidence | Out-Null
+          git rev-parse HEAD | Set-Content evidence/commit.txt
+          rustc -vV | Set-Content evidence/rustc.txt
+          cargo test --locked --release --target '${{ matrix.target }}' --bin CatCursorRust update_install::tests -- --test-threads=1 --nocapture 2>&1 | Tee-Object evidence/update-install.log
+          if($LASTEXITCODE -ne 0){throw 'Native installer/update transaction test failure'}
+          cargo test --locked --release --target '${{ matrix.target }}' --bin CatCursorRust update_download::tests -- --test-threads=1 2>&1 | Tee-Object evidence/update-download.log
+          if($LASTEXITCODE -ne 0){throw 'Update download regression'}
+          cargo build --locked --release --target '${{ matrix.target }}' --bin CatCursorRust 2>&1 | Tee-Object evidence/build.log
+          if($LASTEXITCODE -ne 0){throw 'Production binary compile failure'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v101-updater-${{ matrix.arch }}
+          path: evidence/

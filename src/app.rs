@@ -83,8 +83,8 @@ impl App{
    if let Err(e)=self.settings.save(){host::message(&format!("{}: {e}",self.tr("无法保存设置，更新未安装","Settings could not be saved; update not installed")));return;}
    match p.stage.launch(&p.asset.tag,p.asset.size,p.asset.sha256){Ok(())=>{self.quit=true;return},Err(e)=>host::message(&format!("{}: {e}",self.tr("无法安装更新，原程序未替换","Update could not be installed; original retained")))}
   }
-  if !self.inactive(){
-   if let Some(n)=self.update_checker.take_notice(){if !self.update_ui.busy(){self.update_ui.start(self.host.control as usize,self.settings.english,Some(n),false);}}
+  if !self.inactive()&&!self.update_ui.busy(){
+   if let Some(n)=self.update_checker.take_notice(){self.update_ui.start(self.host.control as usize,self.settings.english,Some(n),false);}
   }
  }
  fn check_update_manual(&mut self){
@@ -245,7 +245,12 @@ pub fn entry()->i32{
  let args:Vec<String>=std::env::args().skip(1).collect();if let Some(code)=crate::update_install::helper_entry(&args){return code;}let update_health=crate::update_install::health_arg(&args);if args.first().map(String::as_str)==Some("--guard"){return crate::cursor::guard_entry(&args[1..])}if args.first().map(String::as_str)==Some("--restore"){return if crate::cursor::restore_scheme(){0}else{1}}
  let mode=match args.first().map(String::as_str){Some("--benchmark")=>Mode::Bench,Some("--benchmark-baked"|"--benchmark-30")=>Mode::Baked,Some("--benchmark-idle")=>Mode::Idle,Some("--benchmark-sleep")=>Mode::Sleep,Some("--benchmark-fps30")=>Mode::Fps30,Some("--benchmark-auto")=>Mode::Auto,Some("--cc-update-health") if update_health.is_some()=>Mode::Normal,Some("--startup"|"--elevated")|None=>Mode::Normal,_=>{host::message("Unknown command. Use --benchmark, --benchmark-baked, --benchmark-idle, --benchmark-sleep, --benchmark-fps30, --benchmark-auto, or --restore.");return 2}};
  let run=||->Result<(),String>{
-  let _single=Single::get(mode.benchmark(),args.first().map(String::as_str)==Some("--elevated"))?;
+  let handoff=update_health.as_deref().map(crate::update_install::validate_health).transpose()?;
+  let reuse=handoff.as_ref().is_some_and(|h|h.reuse_instance);
+  crate::update_install::startup_gate(reuse)?;
+  let _single=if reuse{Single::join_verified_update()?}else{Single::get(mode.benchmark(),args.first().map(String::as_str)==Some("--elevated")||handoff.is_some())?};
+  crate::update_install::startup_gate(reuse)?;
+  if !mode.benchmark()&&handoff.is_none()&&crate::update_install::recover_interrupted()?{return Ok(())}
   // Restore/guard commands returned above: those safety paths are independent
   // of even a damaged asset. For the desktop path, fail before creating host
   // windows, mutating the pointer, loading preferences or starting network.
@@ -259,7 +264,7 @@ pub fn entry()->i32{
   // retains only compact metadata after this temporary validation owner drops.
   drop(validated_pack);
   app.asset_init_ms=asset_init_ms;
-  if !mode.benchmark(){let _=std::thread::Builder::new().name("catcursor-update-cleanup".into()).spawn(crate::update_install::cleanup_finished);}
+  if !mode.benchmark()&&update_health.is_none(){let _=std::thread::Builder::new().name("catcursor-update-cleanup".into()).spawn(crate::update_install::cleanup_finished);}
   app.run(update_health.as_deref())
  };
  match std::panic::catch_unwind(run){Ok(Ok(()))=>0,Ok(Err(e))=>{if mode.benchmark(){let _=std::fs::write("benchmark-error.txt",&e);}else if update_health.is_none(){host::message(&e)}1},Err(_)=>{if !mode.benchmark()&&update_health.is_none(){host::message("ChasePaw stopped safely. Cursor recovery is armed when needed.")}1}}

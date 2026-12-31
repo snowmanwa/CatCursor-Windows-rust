@@ -20,6 +20,9 @@ type H=*mut c_void;
 #[link(name="advapi32")]extern "system"{
  fn RegGetValueW(key:H,sub:*const u16,name:*const u16,flags:u32,kind:*mut u32,data:*mut c_void,bytes:*mut u32)->i32;
  fn RegDeleteKeyValueW(key:H,sub:*const u16,name:*const u16)->i32;
+ fn RegOpenKeyExW(key:H,sub:*const u16,options:u32,access:u32,out:*mut H)->i32;
+ fn RegSetValueExW(key:H,name:*const u16,reserved:u32,kind:u32,data:*const u8,bytes:u32)->i32;
+ fn RegCloseKey(key:H)->i32;
 }
 #[link(name="version")]extern "system"{
  fn GetFileVersionInfoSizeW(path:*const u16,handle:*mut u32)->u32;
@@ -147,6 +150,43 @@ fn setup_location()->Option<PathBuf>{unsafe{
  p.is_absolute().then_some(p)
 }}
 fn setup_managed(exe:&Path)->bool{setup_location().is_some_and(|dir|same_path(&dir.join(NAME),exe))&&!temporary(exe)}
+// An in-app EXE replacement is not a Setup transaction. Updating only the
+// already-existing, owned uninstall display fields is safe after health; do
+// not create install registrations for portable copies, rewrite install paths,
+// change uninstall commands, shortcuts, or delete/replace licence files.
+fn install_value(key:H,name:&str)->Option<String>{unsafe{
+ let mut value=vec![0u16;32768];let mut size=(value.len()*2)as u32;
+ if RegGetValueW(key,std::ptr::null(),wide(name).as_ptr(),2,std::ptr::null_mut(),value.as_mut_ptr().cast(),&mut size)!=0||size as usize>value.len()*2||size%2!=0{return None}
+ String::from_utf16(nul_trim(&value[..size as usize/2])).ok()
+}}
+pub fn sync_installed_metadata(exe:&Path,tag:&str)->Result<bool,String>{
+ let version=tag.strip_prefix('v').ok_or("Missing update version")?;
+ let mut parts=[0u16;4];let v:Vec<_>=version.split('.').collect();
+ if v.len()!=3{return Err("Invalid update version".into())}
+ for(i,component)in v.into_iter().enumerate(){parts[i]=component.parse::<u16>().map_err(|_|"Invalid update version")?;}
+ if product_at(exe)!=Some(parts)||!setup_managed(exe){return Ok(false)}
+ struct Key(H);impl Drop for Key{fn drop(&mut self){unsafe{RegCloseKey(self.0);}}}
+ let mut raw=std::ptr::null_mut();
+ // Open an existing HKCU64 key; never create it.
+ let result=unsafe{RegOpenKeyExW(hkcu(),wide(SETUP_UNINSTALL_KEY).as_ptr(),0,0x0001|0x0002|0x0100,&mut raw)};
+ if result!=0||raw.is_null(){return Err(format!("Could not open owned installation metadata ({result})"))}
+ let key=Key(raw);
+ let Some(location)=install_value(key.0,"InstallLocation").map(PathBuf::from)else{return Ok(false)};
+ let Some(name)=install_value(key.0,"DisplayName")else{return Ok(false)};
+ if !location.is_absolute()||!same_path(&location.join(NAME),exe)||!matches!(name.as_str(),"CatCursor Rust"|"ChasePaw"){return Ok(false)}
+ let Some(uninstall)=install_value(key.0,"UninstallString")else{return Ok(false)};
+ // Inno's registration must name its own absolute uninstaller in that same
+ // directory. Do not trust custom commands or another application's key.
+ let uninstall=PathBuf::from(uninstall.strip_prefix('"').and_then(|s|s.strip_suffix('"')).unwrap_or(&uninstall));
+ let Some(filename)=uninstall.file_name().and_then(OsStr::to_str)else{return Ok(false)};
+ if !uninstall.is_absolute()||!filename.starts_with("unins")||!filename.ends_with(".exe")||!filename[5..filename.len()-4].bytes().all(|b|b.is_ascii_digit())||filename.len()<10||!uninstall.is_file()||!uninstall.parent().is_some_and(|d|same_path(d,&location)){return Ok(false)}
+ for (field,value) in [("DisplayVersion",version),("DisplayName",BRAND)]{
+    if install_value(key.0,field).as_deref()==Some(value){continue}
+    let value=wide(value);let result=unsafe{RegSetValueExW(key.0,wide(field).as_ptr(),0,1,value.as_ptr().cast(),(value.len()*2)as u32)};
+    if result!=0{return Err(format!("Could not update installation {field} ({result})"))}
+ }
+ Ok(true)
+}
 fn legacy_target()->Option<PathBuf>{unsafe{
  let mut value=vec![0u16;32768];let mut size=(value.len()*2)as u32;
  if RegGetValueW(hkcu(),wide(LEGACY_RUN).as_ptr(),wide(LEGACY_NAME).as_ptr(),2,std::ptr::null_mut(),value.as_mut_ptr().cast(),&mut size)!=0||size as usize>value.len()*2||size%2!=0{return None}
