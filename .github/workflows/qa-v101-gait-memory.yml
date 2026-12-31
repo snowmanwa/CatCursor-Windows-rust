@@ -1,0 +1,90 @@
+name: ChasePaw lossless gait memory module QA
+on:
+  push:
+    branches: ['qa/v101-gait-memory']
+    paths: ['.github/workflows/qa-v101-gait-memory.yml']
+permissions:
+  contents: read
+jobs:
+  native-gait:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exact two source variants, native tests and probes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $old='f02fb456fcdb69594ed6f04f665bcbc44fcd7cec'
+          $new='75b31d6a6fab4469260ec1e1af3c37872250f0dd'
+          $diff=@(git diff --name-only $old HEAD -- src assets Cargo.toml Cargo.lock build.rs)
+          if($diff.Count -ne 1 -or $diff[0] -ne 'src/clip_index.rs'){throw 'unexpected production difference'}
+          git diff --exit-code $new HEAD -- src assets Cargo.toml Cargo.lock build.rs
+          if($LASTEXITCODE -ne 0){throw 'hotfix source changed'}
+          New-Item -ItemType Directory gait-evidence|Out-Null
+          git diff $old $new -- src/clip_index.rs | Set-Content gait-evidence/production.diff
+          ./qa/v092/init-msvc.ps1 -TargetArch '${{ matrix.arch }}'
+          rustc -vV|Set-Content gait-evidence/rustc.txt
+          Get-CimInstance Win32_Processor | Select Name,NumberOfLogicalProcessors | ConvertTo-Json | Set-Content gait-evidence/cpu.json
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $(if('${{ matrix.arch }}' -eq 'arm64'){'Arm64'}else{'X64'})){throw 'wrong native architecture'}
+          Copy-Item qa/v101-gait-memory/probe.rs examples/gait_memory_probe.rs
+          Copy-Item qa/v101/render-proof.rs examples/gait_transition_probe.rs
+          foreach($which in 'old','new'){
+            $pin=if($which -eq 'old'){$old}else{$new}
+            python -c "import subprocess,pathlib,sys;pathlib.Path('src/clip_index.rs').write_bytes(subprocess.check_output(['git','show',sys.argv[1]+':src/clip_index.rs']))" $pin
+            if($LASTEXITCODE -ne 0){throw 'source checkout failed'}
+            $src=(Get-FileHash -Algorithm SHA256 src/clip_index.rs).Hash.ToLowerInvariant()
+            $pin | Set-Content "gait-evidence/$which-ref.txt"
+            $src | Set-Content "gait-evidence/$which-file-sha.txt"
+            cargo build --locked --release --target '${{ matrix.target }}' --target-dir "gait-target-$which" --example gait_memory_probe --example gait_transition_probe 2>&1|Tee-Object "gait-evidence/build-$which.log"
+            if($LASTEXITCODE -ne 0){throw "build failed $which"}
+            if($which -eq 'new'){
+              cargo test --locked --release --target '${{ matrix.target }}' --target-dir "gait-target-$which" --bin CatCursorRust clip_index::tests -- --test-threads=1 2>&1|Tee-Object "gait-evidence/clip-tests.log"
+              if($LASTEXITCODE -ne 0){throw 'lossless gait unit tests failed'}
+            }
+          }
+          git diff --exit-code $new -- src/clip_index.rs
+          if($LASTEXITCODE -ne 0){throw 'new source restoration failed'}
+      - name: Native transition equality and repeated gait evaluation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($which in 'old','new'){
+            $probe="gait-target-$which/${{ matrix.target }}/release/examples/gait_transition_probe.exe"
+            & $probe --transitions "gait-evidence/$which-transitions.jsonl"
+            if($LASTEXITCODE -ne 0){throw "native transition generation failed $which"}
+            Get-FileHash -Algorithm SHA256 $probe | ConvertTo-Json | Set-Content "gait-evidence/$which-transition-exe.json"
+          }
+          for($i=1;$i -le 4;$i++){
+            $order=if($i%2 -eq 1){@('old','new')}else{@('new','old')}
+            foreach($which in $order){
+              $probe="gait-target-$which/${{ matrix.target }}/release/examples/gait_memory_probe.exe"
+              & $probe "gait-evidence/pair-$i-$which.json"
+              if($LASTEXITCODE -ne 0){throw "gait evaluation probe failed $i $which"}
+              Start-Sleep -Milliseconds 500
+            }
+          }
+          python qa/v101-gait-memory/compare.py gait-evidence
+          if($LASTEXITCODE -ne 0){throw 'bit-exact or allocation checks failed'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gait-memory-${{ matrix.arch }}
+          path: gait-evidence
+          if-no-files-found: warn
