@@ -4,6 +4,8 @@
 
 Lightweight native Windows desktop pet in Rust, Win32 and software Direct2D. All 15 animals generate live drawing commands, without Electron, WebView2, Node.js or prerecorded animation playback.
 
+> **Name transition:** Starting with the next release, this project will be named **PawCursor (formerly CatCursor Rust)**. It continues the same independent community Rust port and is not an official CatCursor release. The current v0.9.5 name and downloads remain unchanged; the transition is intended to preserve compatibility with existing settings, caches, and the update channel.
+
 ## Downloads
 
 | Download | Windows x64 | Windows ARM64 (native) |
@@ -43,5 +45,7 @@ Lightweight native Windows desktop pet in Rust, Win32 and software Direct2D. All
 ## Build and provenance
 
 Install MSVC Build Tools, Windows SDK and Rust. Run `build-windows.ps1 -TargetArch x64` or `build-windows.ps1 -TargetArch arm64`. See [installer README](installer/README.md), [release contract](docs/RELEASING.md), [notices](NOTICE.md).
+
+The original cat character and animation engine were created by [@bitan_builds](https://x.com/bitan_builds). Please support the original creator at the [official CatCursor website](https://www.catcursor.space/). This is an independent community port.
 
 MIT; thanks to [libook/CatCursor-Windows](https://github.com/libook/CatCursor-Windows), [ICLiuLi/CatCursor4Win](https://github.com/ICLiuLi/CatCursor4Win), [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor) and contributors.
