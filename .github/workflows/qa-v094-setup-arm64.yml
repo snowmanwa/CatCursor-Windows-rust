@@ -1,0 +1,94 @@
+name: v0.9.4 exact ARM64 Setup and cross-architecture rejection
+on:
+  push:
+    branches: ['dev/v0.9.4-title-icon']
+    paths: ['.github/workflows/qa-v094-setup-arm64.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify independently tested ARM64 app and x64 installer artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          python installer/prepare-arm-setup.py
+          if($LASTEXITCODE -ne 0){throw 'Failed native prerequisites'}
+      - name: Build setup containing exact ARM64 binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir='setup-dual/arm64';$m=Get-Content -Raw "$dir/build-manifest.json"|ConvertFrom-Json
+          ./installer/Build-Setup.ps1 -Arch arm64 -Exe "$dir/$($m.exe.name)" -OutDir $dir -ThirdPartyLicenses "$dir/$($m.third_party_licenses.name)"
+          $setup="$dir/CatCursor-Rust-v0.9.4-Windows-arm64-Setup.exe"
+          [ordered]@{source_commit=$m.source_commit;architecture='arm64';exe_sha256=$m.exe.sha256;third_party_sha256=$m.third_party_licenses.sha256;setup_sha256=(Get-FileHash $setup).Hash.ToLowerInvariant();setup_bytes=(Get-Item $setup).Length;compiler_version='6.7.4'}|ConvertTo-Json|Set-Content -Encoding utf8 "$dir/setup-build-proof.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v094-setup-bundle-arm64
+          path: setup-dual/
+  arm-install:
+    needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: v094-setup-bundle-arm64
+          path: setup-dual
+      - name: Native ARM64 setup install and reject x64 installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir='setup-dual/arm64';$m=Get-Content -Raw "$dir/build-manifest.json"|ConvertFrom-Json
+          $p=Get-Content -Raw "$dir/setup-build-proof.json"|ConvertFrom-Json
+          $other=Get-Content -Raw 'setup-dual/x64/setup-build-proof.json'|ConvertFrom-Json
+          $exe="$dir/$($m.exe.name)";$setup="$dir/CatCursor-Rust-v0.9.4-Windows-arm64-Setup.exe";$license="$dir/$($m.third_party_licenses.name)";$bad='setup-dual/x64/CatCursor-Rust-v0.9.4-Windows-x64-Setup.exe'
+          if((Get-FileHash $exe).Hash.ToLowerInvariant() -ne $p.exe_sha256 -or (Get-FileHash $setup).Hash.ToLowerInvariant() -ne $p.setup_sha256 -or (Get-FileHash $license).Hash.ToLowerInvariant() -ne $p.third_party_sha256 -or (Get-FileHash $bad).Hash.ToLowerInvariant() -ne $other.setup_sha256){throw 'Setup bundle hash mismatch'}
+          ./installer/Test-Setup.ps1 -Arch arm64 -Setup $setup -Exe $exe -WrongArchSetup $bad -ThirdPartyLicenses $license -SourceCommit $m.source_commit -OutDir setup-evidence
+          if(!(Test-Path setup-evidence/setup-proof.json)){throw 'Setup proof missing'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v094-setup-final-proof-arm64
+          path: setup-evidence/
+  x64-wrong-arch:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: v094-setup-bundle-arm64
+          path: setup-dual
+      - name: Confirm ARM Setup refuses actual x64 Windows before installing anything
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_ACTIONS -ne 'true' -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'X64'){throw 'Not disposable x64 QA'}
+          $setup=(Resolve-Path 'setup-dual/arm64/CatCursor-Rust-v0.9.4-Windows-arm64-Setup.exe').Path
+          $p=Get-Content -Raw 'setup-dual/arm64/setup-build-proof.json'|ConvertFrom-Json
+          if((Get-FileHash $setup).Hash.ToLowerInvariant() -ne $p.setup_sha256){throw 'Incorrect ARM Setup'}
+          $dir=Join-Path $env:LOCALAPPDATA ('Programs\catcursor-wrong-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Force wrong-evidence|Out-Null
+          $log=Join-Path (Resolve-Path wrong-evidence) 'wrong-arm64-on-x64.log'
+          $proc=Start-Process $setup -ArgumentList ('/VERYSILENT /SUPPRESSMSGBOXES /SP- /NORESTART /DIR="'+$dir+'" /LOG="'+$log+'"') -Wait -PassThru
+          if($proc.ExitCode -eq 0 -or (Test-Path "$dir/CatCursorRust.exe")){throw 'ARM64 installer did not reject x64'}
+          [ordered]@{setup_sha256=$p.setup_sha256;native_os='x64';wrong_arch_rejected=$true;exit_code=$proc.ExitCode}|ConvertTo-Json|Set-Content -Encoding utf8 wrong-evidence/wrong-arch-proof.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v094-setup-x64-wrong-arch
+          path: wrong-evidence/
