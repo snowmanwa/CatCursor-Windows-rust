@@ -11,7 +11,7 @@ rustc -vV | Set-Content "$results/rust-version.txt"
 Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber | ConvertTo-Json | Set-Content "$results/runner-os.json"
 git rev-parse HEAD | Set-Content "$results/qa-head.txt"
 '0d0cb76eae286b4a0b499f3e39c40e15002a4918'|Set-Content "$results/candidate-source.txt"
-if((Get-Content Cargo.toml -Raw) -notmatch '(?m)^version = "1\.0\.0"$'){throw 'candidate package version is not 1.0.0'}
+if((Get-Content Cargo.toml -Raw) -notmatch '(?m)^version = "1\.0\.0"\r?$'){throw 'candidate package version is not 1.0.0'}
 cargo test --locked --release --target $target --bin CatCursorRust tray_shortcuts_and_native_menu_contract -- --test-threads=1 2>&1|Tee-Object "$results/native-menu-test.log"
 if($LASTEXITCODE -ne 0){throw 'real production HMENU unit contract failed'}
 $menuLog=Get-Content -Raw "$results/native-menu-test.log"
