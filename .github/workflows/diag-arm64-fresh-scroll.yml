@@ -1,0 +1,124 @@
+name: ARM64 fresh desktop scroll and exact candidate (diagnostic only)
+on:
+  push:
+    branches: ['diag/v094-arm64-fresh-scroll']
+    paths: ['.github/workflows/diag-arm64-fresh-scroll.yml']
+permissions:
+  contents: read
+jobs:
+  fresh-desktop-scroll:
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '29035a38b40c80079365504631257c638f52bea6'
+          persist-credentials: false
+      - name: Compile scroll only, then run strict live desktop regression first
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD).Trim() -ne '29035a38b40c80079365504631257c638f52bea6'){throw 'Wrong frozen source'}
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'Arm64'){throw 'Wrong native OS architecture'}
+          New-Item -ItemType Directory evidence|Out-Null
+          git rev-parse HEAD|Set-Content evidence/commit.txt
+          Get-CimInstance Win32_OperatingSystem|Select Caption,Version,BuildNumber|ConvertTo-Json|Set-Content evidence/os.json
+          Get-CimInstance Win32_VideoController|Select Name,CurrentHorizontalResolution,CurrentVerticalResolution,CurrentRefreshRate|ConvertTo-Json|Set-Content evidence/display.json
+          ./qa/v092/init-msvc.ps1 -TargetArch arm64
+          rustc -vV|Set-Content evidence/rustc.txt
+          cargo build --locked --release --target aarch64-pc-windows-msvc --example v081_scroll_qa 2>&1|Tee-Object evidence/build.log
+          if($LASTEXITCODE -ne 0){throw 'Strict scroll example compile failed'}
+          $env:LOCALAPPDATA="$PWD/evidence/isolated-appdata"
+          New-Item -ItemType Directory $env:LOCALAPPDATA|Out-Null
+          & "$PWD/target/aarch64-pc-windows-msvc/release/examples/v081_scroll_qa.exe" fixed "$PWD/evidence/scroll" 2>&1|Tee-Object evidence/scroll.log
+          if($LASTEXITCODE -ne 0){throw 'Strict native live scroll did not pass (including desktop visibility oracle)'}
+          $summary=Get-Content -Raw evidence/scroll/summary.txt
+          if($summary -notmatch 'cases=24,checkpoints=168,live_diff_cases=0,unstable_clean_cases=0,bad_child_hits=0,bad_click_cases=0,top_roundtrip_diff_cases=0'){throw 'Strict live scroll summary incomplete'}
+          if(([regex]::Matches((Get-Content -Raw evidence/scroll.log),'TITLE_ICON_DPI_PASS:')).Count -ne 24){throw 'Missing actual native icon DPI evidence'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arm64-fresh-desktop-scroll-proof
+          path: |
+            evidence/*.log
+            evidence/*.txt
+            evidence/*.json
+            evidence/scroll/
+  native-candidate:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '29035a38b40c80079365504631257c638f52bea6'
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and verify independent frozen native ARM64 candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD).Trim() -ne '29035a38b40c80079365504631257c638f52bea6'){throw 'Wrong frozen source'}
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'Arm64'){throw 'Wrong native OS architecture'}
+          $root=$PWD.Path
+          $evidence="$root/evidence"
+          New-Item -ItemType Directory $evidence|Out-Null
+          git rev-parse HEAD|Set-Content "$evidence/commit.txt"
+          Get-CimInstance Win32_OperatingSystem|Select Caption,Version,BuildNumber|ConvertTo-Json|Set-Content "$evidence/os.json"
+          Get-CimInstance Win32_Processor|Select Name,NumberOfCores,NumberOfLogicalProcessors|ConvertTo-Json|Set-Content "$evidence/cpu.json"
+          ./qa/v092/init-msvc.ps1 -TargetArch arm64
+          rustc -vV|Set-Content "$evidence/rustc.txt"
+          cargo test --locked --release --target aarch64-pc-windows-msvc --bin CatCursorRust -- --test-threads=1 2>&1|Tee-Object "$evidence/cargo-test.log"
+          if($LASTEXITCODE -ne 0){throw 'Native app tests failed'}
+          $testlog=Get-Content -Raw "$evidence/cargo-test.log"
+          if($testlog -notmatch 'test result: ok\. 169 passed; 0 failed; 5 ignored' -or $testlog -notmatch 'update_download::tests::separate_architecture_assets_fail_closed \.\.\. ok' -or $testlog -notmatch 'update_install::tests::installer_rejects_other_architecture \.\.\. ok' -or $testlog -notmatch '(?m)^test app::tray_shortcuts_and_native_menu_contract \.\.\. ok\r?$'){throw 'Required native/security/tray results missing'}
+          cargo build --locked --release --target aarch64-pc-windows-msvc --bin CatCursorRust --example v081_native_live_qa --example ui_contract_qa 2>&1|Tee-Object "$evidence/cargo-build.log"
+          if($LASTEXITCODE -ne 0){throw 'Native binary or settings test build failed'}
+          $ex="$root/target/aarch64-pc-windows-msvc/release"
+          $exe="$ex/CatCursorRust.exe"
+          $v=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+          if($v.ProductVersion -ne '0.9.4' -or $v.FileVersion -ne '0.9.4'){throw 'Incorrect PE resource version'}
+          $dlls=& dumpbin /dependents $exe
+          if($LASTEXITCODE -ne 0){throw 'PE dependency inspection failed'}
+          $dlls|Set-Content "$evidence/pe-dependents.txt"
+          if(($dlls -join "`n") -match '(?i)(VCRUNTIME|MSVCP|MSVCR)[0-9]+[^\s]*\.dll'){throw 'Dynamic MSVC CRT dependency'}
+          python qa/v09/package-candidate.py --exe $exe --root $root --out "$evidence/candidate" --arch arm64
+          if($LASTEXITCODE -ne 0){throw 'Candidate package gate failed'}
+          function Run-Bench([string]$arg){
+            $d="$evidence/$($arg.TrimStart('-'))";New-Item -ItemType Directory $d|Out-Null
+            $env:LOCALAPPDATA="$d/isolated-appdata";New-Item -ItemType Directory $env:LOCALAPPDATA|Out-Null
+            $p=Start-Process -FilePath $exe -WorkingDirectory $d -ArgumentList $arg -PassThru
+            try{
+              if(!$p.WaitForExit(120000)){throw "$arg timed out"}
+              if($p.ExitCode -ne 0 -or !(Test-Path "$d/benchmark.txt")){throw "$arg native benchmark failed"}
+              Get-Content "$d/benchmark.txt"
+            }finally{if(!$p.HasExited){Stop-Process -Id $p.Id -Force}}
+          }
+          foreach($arg in @('--benchmark','--benchmark-idle','--benchmark-sleep')){Run-Bench $arg}
+          $ui="$evidence/native-ui";New-Item -ItemType Directory $ui|Out-Null
+          $env:LOCALAPPDATA="$ui/isolated-appdata";New-Item -ItemType Directory $env:LOCALAPPDATA|Out-Null
+          Push-Location $ui
+          try{
+             & "$ex/examples/v081_native_live_qa.exe" 2>&1|Tee-Object 'native-live.log'
+             if($LASTEXITCODE -ne 0 -or (Get-Content -Raw native-live.log) -notmatch 'TITLE_ICON_NATIVE_PASS'){throw 'Native live window/icon QA failed'}
+             & "$ex/examples/ui_contract_qa.exe" 2>&1|Tee-Object 'legacy-ui-contract.log'
+             if($LASTEXITCODE -ne 0){throw 'Legacy native UI contract failed'}
+          }finally{Pop-Location}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arm64-frozen-native-candidate
+          path: evidence/candidate/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arm64-frozen-native-evidence
+          path: |
+            evidence/*.log
+            evidence/*.txt
+            evidence/*.json
+            evidence/**/benchmark.txt
+            evidence/native-ui/*.log
+            evidence/native-ui/*.bmp
