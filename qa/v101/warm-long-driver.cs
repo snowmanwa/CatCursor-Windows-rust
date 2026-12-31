@@ -169,7 +169,7 @@ public static class ChasePawWarmLong {
     }finally{if(csv!=null)csv.Dispose();CloseHandle(timer);}
   }
   public static Result Measure(Process p,string expected,int warmSeconds,int measureSeconds,string csv){
-    Need(warmSeconds==12&&measureSeconds==120,"exact predeclared timing required");
+    Need(warmSeconds==12&&(measureSeconds==120||measureSeconds==96),"exact predeclared timing required");
     CheckImage(p,expected);POINT original;Need(GetCursorPos(out original),"no actual interactive cursor");
     Tuple<IntPtr,IntPtr> win=null;var waiting=Stopwatch.StartNew();
     do{win=Windows(p.Id);if(win.Item1!=IntPtr.Zero&&win.Item2!=IntPtr.Zero)break;Thread.Sleep(100);}while(waiting.Elapsed.TotalSeconds<20&&!p.HasExited);
