@@ -4,7 +4,7 @@
 
 Lightweight native Windows desktop pet in Rust, Win32 and software Direct2D. All 15 animals generate live drawing commands, without Electron, WebView2, Node.js or prerecorded animation playback.
 
-> **Name transition:** Starting with the next release, this project will be named **PawCursor (formerly CatCursor Rust)**. It continues the same independent community Rust port and is not an official CatCursor release. The current v0.9.5 name and downloads remain unchanged; the transition is intended to preserve compatibility with existing settings, caches, and the update channel.
+> **Name transition:** Starting with v1.0.0, this project will officially be called **ChasePaw (formerly CatCursor Rust)**. It is a continuation of the independent community Rust port, not a new project or an official CatCursor release. The current v0.9.5 remains available; the new version is undergoing compatibility testing for upgrades, settings, caches, and Windows x64 / ARM64 installations.
 
 ## Downloads
 
