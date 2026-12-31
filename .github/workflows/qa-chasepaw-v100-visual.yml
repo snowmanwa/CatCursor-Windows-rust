@@ -1,0 +1,58 @@
+name: ChasePaw v1.0.0 isolated native visual QA
+on:
+  push:
+    branches: ['qa/chasechasepaw-v100-visual']
+    paths: ['.github/workflows/qa-chasechasepaw-v100-visual.yml','qa/chasepaw-visual/**','examples/v081_scroll_qa.rs','examples/ui_contract_qa.rs']
+permissions:
+  contents: read
+jobs:
+  visual:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify QA-only changes over frozen candidate
+        shell: pwsh
+        run: |
+          $base='cf15185be2432e7c671750b1d73b64cb0fa041ec'
+          $diff=@(git diff --name-only $base HEAD)
+          $allowed=@('.github/workflows/qa-chasechasepaw-v100-visual.yml','qa/chasepaw-visual/run.ps1','qa/chasepaw-visual/tray.ps1','examples/v081_scroll_qa.rs','examples/ui_contract_qa.rs')
+          foreach($f in $diff){if($f -notin $allowed){throw "Unauthorized production diff $f"}}
+          if((git rev-parse HEAD:src) -ne (git rev-parse ${base}:src)){throw 'production src tree differs'}
+      - name: Real settings/tray on the native architecture
+        shell: pwsh
+        run: ./qa/chasepaw-visual/run.ps1 -Arch '${{ matrix.arch }}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chasepaw-v100-visual-${{ matrix.arch }}
+          path: |
+            chasepaw-ui-evidence/*.txt
+            chasepaw-ui-evidence/*.json
+            chasepaw-ui-evidence/*.log
+            chasepaw-ui-evidence/scroll/*.txt
+            chasepaw-ui-evidence/scroll/*.csv
+            chasepaw-ui-evidence/brand/*.txt
+            chasepaw-ui-evidence/brand/*.bmp
+            chasepaw-ui-evidence/brand/*.png
+            chasepaw-ui-evidence/scroll/brand-*.png
+            chasepaw-ui-evidence/scroll/**/window-top.png
+            chasepaw-ui-evidence/scroll/**/window-bottom.png
+            chasepaw-ui-evidence/scroll/**/pending-dirty-scroll-live.png
+            chasepaw-ui-evidence/scroll/**/pending-dirty-scroll-clean.png
+            chasepaw-ui-evidence/scroll/**/window-top.bmp
+            chasepaw-ui-evidence/scroll/**/window-bottom.bmp
+            chasepaw-ui-evidence/tray/*.png
+            chasepaw-ui-evidence/tray/*.txt
+          if-no-files-found: warn
