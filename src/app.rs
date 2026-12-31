@@ -1,7 +1,7 @@
 //! Native Rust application entry point, UI-thread state, event dispatch and timing.
 //! Native Rust runtime; original numerical rig and native Direct2D renderer.
 use crate::{config::{Settings,PointerMode,RateMode,COAT_ZH,COAT_EN,COAT_COUNT},desktop_policy::{self,QUIET_POLL},cursor::{Cursor,Dot,Single},pet::{Pet,BakeStatus},audio_native::Volume,host::{self,Event,H},input::{InputState,InputAction,InputEffects},pump::{Scheduler,Wake,drain_messages},settings_ui::SettingAction,modern_settings::{self,SettingsWindow as SettingsDialog}};
-use std::{ptr::{null,null_mut},time::Duration,io::Write};
+use std::{ptr::null_mut,time::Duration,io::Write};
 use windows::Win32::Foundation::{HWND,HINSTANCE,WPARAM,LPARAM,HANDLE};
 #[link(name="ole32")] extern "system"{fn CoInitializeEx(res:H,flags:u32)->i32;fn CoUninitialize();}
 struct Com;impl Com{fn new()->Result<Self,String>{let h=unsafe{CoInitializeEx(null_mut(),2)};if h<0{Err(format!("COM initialization failed: 0x{:08x}",h as u32))}else{Ok(Self)}}}impl Drop for Com{fn drop(&mut self){unsafe{CoUninitialize();}}}
@@ -28,6 +28,34 @@ impl SaveDebounce{
 }
 fn appearance_action(a:SettingAction)->bool{matches!(a,SettingAction::Coat(_)|SettingAction::Size(_)|SettingAction::Opacity(_)|SettingAction::Pointer(_))}
 fn cap_timeout(wait:Option<Duration>,pending:Option<Duration>)->Option<Duration>{match (wait,pending){(Some(a),Some(b))=>Some(a.min(b)),(Some(a),None)|(None,Some(a))=>Some(a),(None,None)=>None}}
+// Keep only frequently used shortcuts in the tray; detailed settings remain in SettingsWindow.
+fn tray_items(settings:&Settings,paused:bool,startup:bool)->Vec<(usize,String,bool)>{
+ let tr=|zh:&str,en:&str|if settings.english{en.to_owned()}else{zh.to_owned()};
+ vec![(1,tr("设置…","Settings…"),false),
+ (2,if paused{tr("恢复","Resume")}else{tr("暂停","Pause")},false),
+ (0,String::new(),false),
+ (44,tr("全屏/游戏自动静默","Auto-Quiet in Fullscreen/Games"),settings.auto_quiet),
+ (45,tr("使用本地烘焙数据（低 CPU）","Use Local Baked Frames (Low CPU)"),settings.baked),
+ (0,String::new(),false),
+ (54,tr("检查更新…","Check for updates…"),false),
+ (host::MENU_INFO_ID,format!("{} v{}",tr("当前版本","Current version"),crate::updates::INSTALLED_VERSION),false),
+ (6,tr("开机静默自启","Launch at login"),startup),
+ (0,String::new(),false),
+ (8,tr("退出","Exit"),false)]
+}
+#[cfg(test)]
+#[test]
+fn tray_shortcuts_and_native_menu_contract(){
+ for english in [false,true]{for on in [false,true]{
+  let mut s=Settings::default();s.english=english;s.auto_quiet=on;s.baked=!on;
+  let items=tray_items(&s,on,on);
+  assert_eq!(items.iter().map(|x|x.0).collect::<Vec<_>>(),vec![1,2,0,44,45,0,54,host::MENU_INFO_ID,6,0,8]);
+  assert_eq!(items[1].1,if on{if english{"Resume"}else{"恢复"}}else if english{"Pause"}else{"暂停"});
+  assert_eq!((items[3].2,items[4].2,items[8].2),(on,!on,on));
+  assert!(items[7].1.ends_with(concat!("v",env!("CARGO_PKG_VERSION"))));
+  host::test_native_menu(&items);
+ }}
+}
 struct App{
  // Field drop order keeps every native resource alive until its owner is released.
  dialog:Option<SettingsDialog>,update_checker:crate::updates::Checker,update_ui:crate::update_ui::Controller,volume:Option<Volume>,pet:Pet,dot:Dot,cursor:Cursor,scheduler:Scheduler,host:host::Host,
@@ -162,8 +190,16 @@ impl App{
     }
    },
  }}
- fn menu(&mut self){let mut a=vec![(1,self.tr("设置…","Settings…").into(),false),(2,if self.paused{self.tr("恢复","Resume")}else{self.tr("暂停","Pause")}.into(),false),(0,String::new(),false),(3,self.tr("激光光标","Laser cursor").into(),self.settings.pointer==PointerMode::Laser),(4,self.tr("系统指针","System pointer").into(),self.settings.pointer==PointerMode::System),(5,self.tr("系统指针和红点","System pointer + dot").into(),self.settings.pointer==PointerMode::SystemDot),(0,String::new(),false)];let names=if self.settings.english{COAT_EN}else{COAT_ZH};for(i,n)in names.iter().enumerate(){a.push((20+i,n.to_string(),self.settings.coat as usize==i));}a.extend([(0,String::new(),false),(49,self.tr("大小","Size").into(),false),(40,self.tr("帧率上限","Frame Rate Limit").into(),false),(44,self.tr("全屏/游戏自动静默","Auto-Quiet in Fullscreen/Games").into(),self.settings.auto_quiet),(45,self.tr("使用本地烘焙数据（低 CPU）","Use Local Baked Frames (Low CPU)").into(),self.settings.baked),(46,self.tr("动物音效","Animal Sounds").into(),self.settings.sounds),(47,self.tr("指针形状随场景变化","Adaptive Pointer Shapes").into(),self.settings.shapes),(48,self.tr("更新提醒","Update Notifications").into(),self.settings.updates),(54,self.tr("检查更新…","Check for updates…").into(),false),(6,self.tr("开机静默自启","Launch at login").into(),startup_state()),(7,self.tr("以管理员身份重启","Restart as administrator").into(),false),(8,self.tr("退出","Exit").into(),false)]);let rates=vec![(41,self.tr("自动高刷（推荐）","Auto High Refresh (Recommended)").into(),self.settings.rate==RateMode::Auto),(42,self.tr("60 FPS（低占用）","60 FPS (Low CPU)").into(),self.settings.rate==RateMode::Fps60),(43,self.tr("30 FPS（极省电）","30 FPS (Battery Saver)").into(),self.settings.rate==RateMode::Fps30)];let sizes=vec![(50,self.tr("小 · 55","Small · 55").into(),self.settings.size==55),(51,self.tr("中 · 78","Medium · 78").into(),self.settings.size==78),(52,self.tr("大 · 116","Large · 116").into(),self.settings.size==116)];match self.host.show_menu_nested(&a,&[(40,rates),(49,sizes)]){Some(1)=>self.open_dialog(),Some(2)=>self.pause(),Some(id @ 3..=5)=>{self.apply_live(SettingAction::Pointer(PointerMode::from_index((id-3) as i32)));self.refresh_status()},Some(6)=>{if let Err(e)=crate::installation::set_startup(!startup_state(),HWND(self.host.control),self.settings.english){host::message(&e)}self.refresh_dialog()},Some(7)=>self.elevate(),Some(54)=>self.check_update_manual(),Some(8)=>self.quit=true,Some(id @50..=52)=>{self.apply_live(SettingAction::Size([55u16,78,116][id-50]));self.refresh_status()},Some(id @41..=43)=>{let mut s=self.settings;s.rate=RateMode::from_index((id-41)as i32);self.apply_settings(s)},Some(id @44..=48)=>{let mut s=self.settings;match id{44=>s.auto_quiet=!s.auto_quiet,45=>s.baked=!s.baked,46=>s.sounds=!s.sounds,47=>s.shapes=!s.shapes,48=>s.updates=!s.updates,_=>{}}self.apply_settings(s)},Some(id @20..=34)=>{self.apply_live(SettingAction::Coat((id-20)as u8));self.refresh_status()},_=>{}}}
- fn elevate(&mut self){self.flush_pending_settings();use std::os::windows::ffi::OsStrExt;if let Ok(exe)=std::env::current_exe(){let path:Vec<u16>=exe.as_os_str().encode_wide().chain(Some(0)).collect();let r=unsafe{host::ShellExecuteW(self.host.control,host::wide("runas").as_ptr(),path.as_ptr(),host::wide("--elevated").as_ptr(),null(),1)};if r as usize>32{self.quit=true}}}
+ fn menu(&mut self){
+  let items=tray_items(&self.settings,self.paused,startup_state());
+  match self.host.show_menu(&items){
+   Some(1)=>self.open_dialog(),Some(2)=>self.pause(),
+   Some(6)=>{if let Err(e)=crate::installation::set_startup(!startup_state(),HWND(self.host.control),self.settings.english){host::message(&e)}self.refresh_dialog()},
+   Some(54)=>self.check_update_manual(),Some(8)=>self.quit=true,
+   Some(id @44..=45)=>{let mut s=self.settings;if id==44{s.auto_quiet=!s.auto_quiet}else{s.baked=!s.baked}self.apply_settings(s)},
+   _=>{}
+  }
+ }
  fn poll_bake(&mut self){let before=self.bake;self.bake=self.pet.poll_bake();if before.state!=self.bake.state||before.done!=self.bake.done{if self.bake.state==2{self.dirty=true}if !self.mode.benchmark(){self.refresh_dialog()}}}
  fn benchmark_position(&mut self,t:f64)->(i32,i32){let u=t-self.start;if self.mode==Mode::Idle{return (if u>=18.{760}else{700},600)}if self.mode==Mode::Sleep{return (if self.sleep_probe.wake_trigger.is_some(){760}else{700},600)}let drag=(3.0..6.0).contains(&u);if drag!=self.bench_drag{self.bench_drag=drag;self.pet.drag(drag,t);}if u>=8.&&!self.bench_rolled{self.bench_rolled=true;self.pet.play(15,t)}((700.+350.*(u*4.).sin()) as i32,(600.+210.*(u*6.).sin()) as i32)}
  fn benchmark_finish(&self,t:f64)->Result<(),String>{let mut f=std::fs::File::create("benchmark.txt").map_err(|e|e.to_string())?;let mut intervals=self.intervals.clone();intervals.sort_by(|a,b|a.total_cmp(b));let pct=|q:f64|if intervals.is_empty(){0.}else{intervals[((intervals.len()-1)as f64*q).round()as usize]*1000.};writeln!(f,"seconds {:.4} frames {} fps {:.4} minimum_interval_ms {:.4}\np95_ms {:.4} p99_ms {:.4}\nmax_interval_ms {:.4}\nsleep_frames {}\nrest_observed {}\nbaked_state {} (0 off, 1 baking, 2 ready, 3 failed)\nrate_mode {}\ndisplay_hz {}\ncap_hz {}\nhigh_res_timer {}",t-self.start,self.total,self.total as f64/(t-self.start),self.shortest*1000.,pct(0.95),pct(0.99),pct(1.0),self.sleep_frames,self.rest_observed,self.bake.state,self.settings.rate.key(),self.display_hz,self.hz(),self.scheduler.high_resolution()).map_err(|e|e.to_string())?;writeln!(f,"asset_init_ms {:.4}",self.asset_init_ms).map_err(|e|e.to_string())?;if self.total==0||self.total as f64/(t-self.start)>f64::from(self.hz())+1.||self.mode==Mode::Idle&&(!self.rest_observed||self.pet.state().x!=760){return Err("benchmark invariants failed".into())}if self.mode==Mode::Sleep{let p=&self.sleep_probe;

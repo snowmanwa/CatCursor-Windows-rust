@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([ValidateSet('app','lifecycle','rabbit-pack','rollback')][string]$Mode='app',[ValidateSet('0.9.0','0.9.1','0.9.2')][string]$ExpectedVersion='0.9.0')
+param([ValidateSet('app','lifecycle','rabbit-pack','rollback')][string]$Mode='app',[ValidateSet('0.9.0','0.9.1','0.9.2','0.9.3')][string]$ExpectedVersion='0.9.0')
 $ErrorActionPreference='Stop'
 $root=$PWD.Path
 $vswhere=Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'

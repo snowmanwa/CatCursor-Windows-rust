@@ -93,9 +93,48 @@ impl Host{
  pub fn repair(&self){unsafe{for w in [self.yarn,self.cat,self.dot]{if !w.is_null()&&IsWindowVisible(w)!=0{SetWindowPos(w,-1isize as H,0,0,0,0,SWP_NOCHANGE);}}}}
  pub fn show_menu(&self,items:&[(usize,String,bool)])->Option<usize>{self.show_menu_nested(items,&[])}
  pub fn show_menu_nested(&self,items:&[(usize,String,bool)],groups:&[(usize,Vec<(usize,String,bool)>)])->Option<usize>{unsafe{
-  let m=CreatePopupMenu();if m.is_null(){return None}for(id,label,checked)in items{if *id==0{AppendMenuW(m,0x800,0,null());}else if let Some((_,group))=groups.iter().find(|(key,_)|key==id){let sub=CreatePopupMenu();if sub.is_null(){continue;}for(i,text,on)in group{AppendMenuW(sub,if *on{8}else{0},*i,wide(text).as_ptr());}if AppendMenuW(m,0x10,sub as usize,wide(label).as_ptr())==0{DestroyMenu(sub);}}else{AppendMenuW(m,if *checked{8}else{0},*id,wide(label).as_ptr());}}
+  let m=build_popup_menu(items,groups);if m.is_null(){return None}
   let p=cursor_pos().unwrap_or((0,0));let previous=GetForegroundWindow();SetForegroundWindow(self.control);let selected=TrackPopupMenu(m,0x100|0x80|2,p.0,p.1,0,self.control,null());DestroyMenu(m);PostMessageW(self.control,0,0,0);if selected!=0&&!previous.is_null()&&previous!=self.control&&IsWindow(previous)!=0{SetForegroundWindow(previous);}if selected==0{None}else{Some(selected as usize)}
  }}
+}
+pub const MENU_INFO_ID:usize=usize::MAX;
+unsafe fn build_popup_menu(items:&[(usize,String,bool)],groups:&[(usize,Vec<(usize,String,bool)>)])->H{
+ let m=CreatePopupMenu();if m.is_null(){return m}
+ for(id,label,checked)in items{
+  let ok=if *id==0{AppendMenuW(m,0x800,0,null())}
+  else if *id==MENU_INFO_ID{AppendMenuW(m,0x1|0x2,0,wide(label).as_ptr())}
+  else if let Some((_,group))=groups.iter().find(|(key,_)|key==id){
+   let sub=CreatePopupMenu();if sub.is_null(){DestroyMenu(m);return null_mut()}
+   for(i,text,on)in group{if AppendMenuW(sub,if *on{8}else{0},*i,wide(text).as_ptr())==0{DestroyMenu(sub);DestroyMenu(m);return null_mut()}}
+   let added=AppendMenuW(m,0x10,sub as usize,wide(label).as_ptr());if added==0{DestroyMenu(sub);}added
+  }else{AppendMenuW(m,if *checked{8}else{0},*id,wide(label).as_ptr())};
+  if ok==0{DestroyMenu(m);return null_mut()}
+ }
+ m
+}
+#[cfg(test)]
+#[link(name="user32")]extern "system"{
+ fn GetMenuItemCount(menu:H)->i32;
+ fn GetMenuItemID(menu:H,pos:i32)->u32;
+ fn GetMenuState(menu:H,id:u32,flags:u32)->u32;
+ fn GetMenuStringW(menu:H,id:u32,text:*mut u16,max:i32,flags:u32)->i32;
+}
+#[cfg(test)]
+pub fn test_native_menu(items:&[(usize,String,bool)]){
+ unsafe{
+  let menu=build_popup_menu(items,&[]);assert!(!menu.is_null());
+  assert_eq!(GetMenuItemCount(menu),items.len() as i32);
+  for (pos,(id,label,checked)) in items.iter().enumerate(){
+   let state=GetMenuState(menu,pos as u32,0x400);assert_ne!(state,u32::MAX);
+   if *id==0{assert_ne!(state&0x800,0);continue}
+   assert_eq!(GetMenuItemID(menu,pos as i32),if *id==MENU_INFO_ID{0}else{*id as u32});
+   assert_eq!(state&3!=0,*id==MENU_INFO_ID);
+   assert_eq!(state&8!=0,*checked);
+   let mut buf=[0u16;256];let n=GetMenuStringW(menu,pos as u32,buf.as_mut_ptr(),buf.len() as i32,0x400);
+   assert_eq!(String::from_utf16_lossy(&buf[..n as usize]),*label);
+  }
+  DestroyMenu(menu);
+ }
 }
 fn set_wide<const N:usize>(out:&mut[u16;N],s:&str){out.fill(0);for(i,c)in s.encode_utf16().take(N-1).enumerate(){out[i]=c;}}
 impl Drop for Host{fn drop(&mut self){let _=listen(false);STATE.with(|s|{let mut s=s.borrow_mut();s.raw=None;s.events.clear();});unsafe{
