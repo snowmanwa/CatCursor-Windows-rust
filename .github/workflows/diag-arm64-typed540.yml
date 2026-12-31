@@ -1,0 +1,81 @@
+name: ARM64 full typed D2D equality and repeat (diagnostic only)
+on:
+  push:
+    branches: ['diag/v094-arm64-typed540']
+    paths: ['.github/workflows/diag-arm64-typed540.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify frozen production source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $changed=@(git diff --name-only bf930c679035c6aed41a383fd59af7a663b893287 HEAD)
+          $allowed=@('examples/v091_smoothed_digest_probe.rs','qa/arm-typed540-compare.py','.github/workflows/diag-arm64-typed540.yml')
+          if(@($changed|Where-Object{$_ -notin $allowed}).Count -ne 0 -or $changed.Count -ne 3){throw 'Non-diagnostic source changed'}
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $(if('${{ matrix.arch }}' -eq 'arm64'){'Arm64'}else{'X64'})){throw 'Wrong native architecture'}
+      - name: Generate full native ledgers from original live engine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          ./qa/v092/init-msvc.ps1 -TargetArch '${{ matrix.arch }}'
+          New-Item -ItemType Directory evidence|Out-Null
+          rustc -vV | Set-Content evidence/rustc.txt
+          Get-CimInstance Win32_OperatingSystem|Select Caption,Version,BuildNumber|ConvertTo-Json|Set-Content evidence/os.json
+          git rev-parse HEAD | Set-Content evidence/commit.txt
+          cargo run --locked --release --target '${{ matrix.target }}' --example v091_smoothed_digest_probe | Out-File -Encoding utf8 evidence/first.json
+          if($LASTEXITCODE -ne 0){throw 'native render probe failed'}
+          if('${{ matrix.arch }}' -eq 'arm64'){
+            cargo run --locked --release --target '${{ matrix.target }}' --example v091_smoothed_digest_probe | Out-File -Encoding utf8 evidence/repeat.json
+            if($LASTEXITCODE -ne 0){throw 'native ARM repeat probe failed'}
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: typed540-${{ matrix.arch }}
+          path: evidence/
+  compare:
+    needs: native
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: typed540-x64
+          path: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: typed540-arm64
+          path: arm64
+      - name: Strictly compare x64 against published baseline and cross-arch typed inputs/native crops
+        run: |
+          curl -fL --retry 2 'https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.1/v091-exact-transitions540.csv' -o released.csv
+          python qa/v092/check-render-ledger.py --baseline released.csv --candidate x64/first.json --out x64-v091
+          python qa/arm-typed540-compare.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: typed540-exact-report
+          path: |
+            typed540-summary.json
+            typed540-comparison.csv
+            x64-v091/
