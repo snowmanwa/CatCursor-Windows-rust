@@ -186,6 +186,7 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var Shell, Link: Variant; P, Target, Args, Actual, Command, GroupName: String;
 begin
   if CurUninstallStep <> usUninstall then Exit;
+  Log('ChasePaw owned cleanup: enter usUninstall');
   Target := ExpandConstant('{app}\CatCursorRust.exe');
   // New labels are uninsneveruninstall so a subsequently replaced foreign
   // display link is not blindly removed by the new installer's log.
@@ -201,13 +202,19 @@ begin
       Shell := CreateOleObject('WScript.Shell');
       Link := Shell.CreateShortcut(P);
       Actual := Link.TargetPath; Args := Link.Arguments;
+      Log(Format('ChasePaw startup link exists; target=%d args=%d',[Ord(SamePath(Actual,Target)),Ord(Args='--startup')]));
       if SamePath(Actual, Target) and (Args = '--startup') then begin
-        if not DeleteFile(P) then Log('Could not remove this installation startup shortcut');
+        if DeleteFile(P) then Log('ChasePaw startup link delete=success') else Log('Could not remove this installation startup shortcut');
       end;
     except Log('Could not establish startup link ownership; leaving it unchanged'); end;
-  end;
+  end else Log('ChasePaw startup link absent');
   if RegQueryStringValue(HKCU, RunKey, 'CatCursorPure', Command) then begin
-    if CompareText(Command, '"' + Target + '" --startup') = 0 then
-      RegDeleteValue(HKCU, RunKey, 'CatCursorPure');
-  end;
+    Log(Format('ChasePaw Run exists; exact=%d',[Ord(CompareText(Command, '"' + Target + '" --startup') = 0)]));
+    if CompareText(Command, '"' + Target + '" --startup') = 0 then begin
+      if RegDeleteValue(HKCU, RunKey, 'CatCursorPure') then Log('ChasePaw Run delete=success') else Log('ChasePaw Run delete=failed');
+    end;
+  end else Log('ChasePaw Run absent');
+  if RegQueryStringValue(HKCU64, RunKey, 'CatCursorPure', Command) then
+    Log(Format('ChasePaw HKCU64 Run exists; exact=%d',[Ord(CompareText(Command, '"' + Target + '" --startup') = 0)]))
+  else Log('ChasePaw HKCU64 Run absent');
 end;

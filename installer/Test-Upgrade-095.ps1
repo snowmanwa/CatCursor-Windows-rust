@@ -33,8 +33,9 @@ $setupInfo=[Diagnostics.FileVersionInfo]::GetVersionInfo($Setup)
 $setupMetadata=[ordered]@{ProductName=$setupInfo.ProductName;FileDescription=$setupInfo.FileDescription;ProductVersion=$setupInfo.ProductVersion;FileVersion=$setupInfo.FileVersion;OriginalFilename=$setupInfo.OriginalFilename}
 $setupMetadata|ConvertTo-Json|Tee-Object (Join-Path $reportDir 'setup-metadata.json')
 $setupProduct=([string]$setupInfo.ProductName).Trim();$setupDescription=([string]$setupInfo.FileDescription).Trim()
-Check ($setupProduct -eq 'ChasePaw' -or $setupDescription -eq 'ChasePaw Setup') 'Candidate Setup PE brand missing after trimming padding'
-Check ($nativeInfo.FileDescription -eq 'ChasePaw for Windows') 'Candidate native FileDescription brand mismatch'
+Check ($setupProduct -ceq 'ChasePaw' -and $setupDescription -ceq 'ChasePaw Setup') 'Candidate Setup PE brand missing after trimming padding'
+Check ((Split-Path $Setup -Leaf) -ceq "ChasePaw-v1.0.0-Windows-$Arch-Setup.exe") 'Candidate brand filename mismatch'
+Check ($nativeInfo.FileDescription -ceq 'ChasePaw for Windows') 'Candidate native FileDescription brand mismatch'
 
 # Authenticate the old setup/payload against immutable public v0.9.5 manifest
 # and checksum-file byte digests. Optional supplied files still get every check.
@@ -130,6 +131,16 @@ function Startup-Fixture([string]$target){
  $run.SetValue($runName,$script:startupCommand,[Microsoft.Win32.RegistryValueKind]::String)
  Write-Link $startup $target '--startup'
  $script:startupHash=Hash $startup
+}
+function Snapshot-Startup([string]$stage){
+ $link=$null;if(Test-Path -LiteralPath $startup){$l=$ws.CreateShortcut($startup);$link=[ordered]@{target=$l.TargetPath;arguments=$l.Arguments;sha256=(Hash $startup)}}
+ $reg=@{};foreach($view in @([Microsoft.Win32.RegistryView]::Registry32,[Microsoft.Win32.RegistryView]::Registry64)){
+  $b=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser,$view)
+  try{$k=$b.OpenSubKey($runKey);if($k){try{$reg[$view.ToString()]=$k.GetValue($runName)}finally{$k.Dispose()}}else{$reg[$view.ToString()]=$null}}finally{$b.Dispose()}
+ }
+ $snapshot=[ordered]@{stage=$stage;link=$link;run=$reg;existing_handle_value=$run.GetValue($runName);expected=$script:startupCommand}
+ $snapshot|ConvertTo-Json -Depth 4 -Compress|Tee-Object -FilePath (Join-Path $reportDir 'startup-diagnostics.jsonl') -Append|Write-Host
+ return $snapshot
 }
 function Verify-Startup{
  Check ((Test-Path -LiteralPath $startup) -and (Hash $startup) -eq $script:startupHash -and $run.GetValue($runName) -ceq $script:startupCommand) 'Startup fixture was modified or removed'
@@ -239,6 +250,7 @@ try{
  Check ((Hash $pref) -eq $prefHash) 'Old native run unexpectedly changed test preferences'
  $script:files=Snapshot-Data
  Startup-Fixture $defaultApp
+ $null=Snapshot-Startup 'old-fixture-before-upgrade'
  # Failed preflight leaves actual installed v095 and all fixture bytes intact.
  $created=$false;$mutex=[Threading.Mutex]::new($true,'Local\CatCursor.Windows',[ref]$created)
  try{Check $created 'Existing application mutex';Check ((Invoke-Setup $Setup '/TASKS=desktopicon /LANG=english' 'candidate-mutex-reject') -ne 0) 'Upgrade accepted while application running'}finally{if($created){$mutex.ReleaseMutex()};$mutex.Dispose()}
@@ -252,6 +264,7 @@ try{
  Check ((Invoke-Setup $Setup '/TASKS=desktopicon /LANG=english' 'candidate-upgrade-default') -eq 0) 'v095 -> v100 upgrade failed'
  Verify-Installed $defaultDir $sourceSha '1.0.0' 'ChasePaw' 'ChasePaw'
  Verify-Data;Verify-Startup
+ $null=Snapshot-Startup 'candidate-after-upgrade'
  Check ((Owned-Link (Menu-Link 'ChasePaw' 'ChasePaw') $defaultApp) -and (Owned-Link $newDesktop $defaultApp)) 'New owned display shortcuts incorrect'
  Check ((-not(Test-Path -LiteralPath (Menu-Link 'CatCursor Rust' 'CatCursor Rust'))) -and (-not(Test-Path -LiteralPath $legacyDesktop))) 'Duplicate old owned display shortcuts retained'
  $newMenuHash=Hash (Menu-Link 'ChasePaw' 'ChasePaw');$newDesktopHash=Hash $newDesktop
@@ -260,8 +273,11 @@ try{
  Verify-Installed $defaultDir $sourceSha '1.0.0' 'ChasePaw' 'ChasePaw';Verify-Data;Verify-Startup
  Check ((Hash (Menu-Link 'ChasePaw' 'ChasePaw')) -eq $newMenuHash -and (Hash $newDesktop) -eq $newDesktopHash) 'Rejected downgrade changed new display shortcuts'
  Run-NativeSmoke $defaultDir;Verify-Data
+ $null=Snapshot-Startup 'after-native-smoke-before-uninstall'
  Uninstall $defaultDir 'candidate-uninstall-owned'
- Check ((-not(Test-Path -LiteralPath $startup)) -and ($run.GetValueNames() -notcontains $runName)) 'Owned legacy startup link/Run value not removed'
+ $after=Snapshot-Startup 'after-uninstall'
+ Check ($null -eq $after.link) 'Owned legacy startup link not removed'
+ Check ($null -eq $after.run.Registry32 -and $null -eq $after.run.Registry64) 'Owned legacy startup Run value not removed'
  Check ((-not(Test-Path -LiteralPath (Menu-Link 'ChasePaw' 'ChasePaw'))) -and (-not(Test-Path -LiteralPath $newDesktop))) 'Owned new display shortcuts not removed'
 
  # Custom old path/group must be reused without explicit /DIR or /GROUP.
