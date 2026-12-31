@@ -1,0 +1,69 @@
+name: Independent bounded DIB runtime experiment
+on:
+  push:
+    branches: ['opt/v101-runtime-hotfix']
+    paths: ['.github/workflows/qa-v101-runtime-hotfix.yml']
+permissions:
+  contents: read
+jobs:
+  logic:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify frozen experiment code and run complete Linux suite
+        shell: bash
+        run: |
+          git diff --exit-code f02fb456fcdb69594ed6f04f665bcbc44fcd7cec HEAD -- src Cargo.toml Cargo.lock assets resources
+          rustc -vV
+          cargo test --locked --release --bin CatCursorRust -- --test-threads=1
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Real native windows, exact crop and DIB source SHA, allocation counters
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git diff --exit-code f02fb456fcdb69594ed6f04f665bcbc44fcd7cec HEAD -- src Cargo.toml Cargo.lock assets resources
+          if($LASTEXITCODE -ne 0){throw 'experiment source changed'}
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $(if('${{ matrix.arch }}' -eq 'arm64'){'Arm64'}else{'X64'})){throw 'native architecture required'}
+          ./qa/v092/init-msvc.ps1 -TargetArch '${{ matrix.arch }}'
+          New-Item -ItemType Directory evidence|Out-Null
+          rustc -vV|Set-Content evidence/rustc.txt
+          git rev-parse HEAD|Set-Content evidence/commit.txt
+          Get-CimInstance Win32_OperatingSystem|Select-Object Caption,Version,BuildNumber|ConvertTo-Json|Set-Content evidence/os.json
+          $env:CHASEPAW_DIB_PROOF=(Join-Path $PWD 'evidence/dib-proof.csv')
+          cargo test --locked --release --target '${{ matrix.target }}' --bin CatCursorRust native_bounded_dib_matches_exact_window_and_stride -- --nocapture --test-threads=1 2>&1|Tee-Object evidence/dib-native.log
+          if($LASTEXITCODE -ne 0){throw 'actual native DIB parity failed'}
+          $rows=@(Import-Csv evidence/dib-proof.csv)
+          if($rows.Count -ne 880 -or @($rows|Where-Object {$_.baseline_sha256 -ne $_.candidate_sha256 -or $_.candidate_sha256 -notmatch '^[a-f0-9]{64}$'}).Count){throw 'incomplete or divergent visible-window ledger'}
+          $groups=@($rows|Group-Object size,dpi)
+          if($groups.Count -ne 20 -or @($groups|Where-Object {$_.Count -ne 44}).Count){throw 'missing native size/DPI-scale case'}
+          $last=$rows[-1]
+          if([int]$last.candidate_allocations -ge [int]$last.baseline_allocations){throw 'no measured allocation reduction'}
+          [ordered]@{frozen_experiment='f02fb456fcdb69594ed6f04f665bcbc44fcd7cec';native_arch='${{ matrix.arch }}';samples=$rows.Count;baseline_allocations=[int]$last.baseline_allocations;candidate_allocations=[int]$last.candidate_allocations;proof_sha256=(Get-FileHash evidence/dib-proof.csv -Algorithm SHA256).Hash.ToLowerInvariant();physical_win11_tested=$false;comparison='actual Win32 window rectangle, submitted source alpha, visible BGRA, exact vs bounded DIB; not desktop compositor capture'}|ConvertTo-Json|Tee-Object evidence/summary.json
+          Remove-Item Env:CHASEPAW_DIB_PROOF
+          cargo test --locked --release --target '${{ matrix.target }}' --bin CatCursorRust -- --test-threads=1 2>&1|Tee-Object evidence/full-native-tests.log
+          if($LASTEXITCODE -ne 0){throw 'complete native suite failed'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dib-native-${{ matrix.arch }}
+          path: evidence
