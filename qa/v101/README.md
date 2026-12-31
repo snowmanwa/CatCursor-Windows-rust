@@ -50,7 +50,7 @@ and does not publish, merge, update a release, or modify actual user files.
   is a limitation/failure, not a fabricated pass.
 - **Same-machine x64 process performance**: pinned actual v1.0.0 public EXE
   SHA `58f58cbf2038ca3f6b6b80d912a0538b0b70b2e89b9ee7d6a9b7cdd6df822ebc`
-  compared to the actual frozen candidate build, four alternating AB/BA pairs
+  compared to the exact verified frozen candidate packaging artifact, four alternating AB/BA pairs
   for active60/idle/warm/cold and two sleep/wake pairs, no excluded runs.
   Production benchmark FPS, p95, CPU one-core/all-core, private/working set,
   cache readiness, cold-bake and wake times, control responsiveness. Warm
@@ -59,8 +59,6 @@ and does not publish, merge, update a release, or modify actual user files.
   means must not increase in fixed workloads; warm private mean <=25 MiB.
   Timing jitter, missed windows, or gate failure retains raw evidence.
 
-A subsequent production package must be from the same frozen source, and any
-different EXE bytes identified; exact installed/published bytes require
-separate packaging/upgrade approval. Earlier versions and cache namespaces
+The workflow retrieves only the unique successful candidate source-run artifact, verifies the native test proof, architecture, version and executable SHA/size, and uses those exact application bytes for performance. Native probes compile independently against the same frozen source. Any missing/mismatched artifact fails closed, not an independent app rebuild. Installation and publication still require separate approval. Earlier versions and cache namespaces
 remain untouched. Real Windows client acceptance, physical DPI, high-Hz and
 ARM64 full-coat coverage are separately listed when not exercised.
