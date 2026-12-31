@@ -10,10 +10,33 @@ rollback_version='0.9.3' if version=='0.9.4' else ('0.9.2' if version=='0.9.3' e
 rollback_link='0.9.3' if version=='0.9.4' else ('0.9.2' if version=='0.9.3' else ('0.9.1' if version=='0.9.2' else '0.8.1'))
 notes=(f'CatCursor Rust v{version} CI candidate - NOT RELEASED\r\n'
        'Exit previous instance before trying. Physical Windows 11/DPI acceptance is separate.\r\n'
-       ('First native ARM64 release; no prior native ARM64 binary. x64 emulated version can be obtained manually if needed; ARM64 cache is separate.\r\n' if a.arch=='arm64' else f'If needed, exit and roll back to v{rollback_version} (same asset pack) or v0.8.1; retain preferences and cache files.\r\n')
-       f'Rollback: https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v{rollback_link}\r\n'
+       +('First native ARM64 release; no prior native ARM64 binary. x64 emulated version can be obtained manually if needed; ARM64 cache is separate.\r\n' if a.arch=='arm64' else f'If needed, exit and roll back to v{rollback_version} (same asset pack) or v0.8.1; retain preferences and cache files.\r\n')
+       +f'Rollback: https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v{rollback_link}\r\n'
        f'Source commit: {head}\r\nPinned CatPack v1.0/1.9 upstream: 1fa709d38b43c91bc812a41a4413201d40fef061.\r\n')
-members={'CatCursorRust.exe':raw,'LICENSE':(root/'LICENSE').read_bytes(),'NOTICE.md':(root/'NOTICE.md').read_bytes(),'README.txt':notes.encode(),'SHA256.txt':(exe_hash+'  CatCursorRust.exe\r\n').encode()}
+# Include exact third-party license bodies, deduplicated by content hash.
+# cargo metadata is target-filtered; no executables or runtime dependencies are added.
+platform={'x64':'x86_64-pc-windows-msvc','arm64':'aarch64-pc-windows-msvc'}[a.arch]
+meta=json.loads(subprocess.check_output(['cargo','metadata','--locked','--format-version','1','--filter-platform',platform],cwd=root,text=True))
+license_sources=[]
+for f in sorted((root/'licenses').rglob('*')):
+ if f.is_file():license_sources.append((f.relative_to(root).as_posix(),f.read_bytes()))
+for crate in meta['packages']:
+ if crate.get('source') is None:continue
+ path=pathlib.Path(crate['manifest_path']).parent
+ files=sorted(f for f in path.iterdir() if f.is_file() and (f.name.lower().startswith(('license','licence','copying','notice','copyright')) or f.name.lower()=='unlicense'))
+ if crate.get('license_file'):
+  file=path/crate['license_file']
+  if file.is_file() and file not in files:files.append(file)
+ assert files, f"No license text for {crate['name']} {crate['version']}"
+ for file in files:license_sources.append((f"{crate['name']}-{crate['version']}/{file.name}",file.read_bytes()))
+unique={}
+for name,text in license_sources:
+ h=sha(text)
+ if h not in unique:unique[h]=[[],text]
+ if name not in unique[h][0]:unique[h][0].append(name)
+third_party=b"CatCursor Rust - bundled third-party license texts (exact original file bytes, duplicate bodies grouped)\r\n"+b''.join(b"\r\n===============================\r\n"+("\r\n".join(sorted(names))+"\r\nSHA-256: "+h+"\r\n\r\n").encode()+body+b"\r\n" for h,(names,body) in sorted(unique.items()))
+(a.out/'THIRD-PARTY-LICENSES.txt').write_bytes(third_party)
+members={'THIRD-PARTY-LICENSES.txt':third_party,'CatCursorRust.exe':raw,'LICENSE':(root/'LICENSE').read_bytes(),'NOTICE.md':(root/'NOTICE.md').read_bytes(),'README.txt':notes.encode(),'SHA256.txt':(exe_hash+'  CatCursorRust.exe\r\n').encode()}
 zip_path=a.out/(stem+'.zip')
 with zipfile.ZipFile(zip_path,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
  for name,data in sorted(members.items()):
@@ -37,6 +60,6 @@ for path in paths:
  informative=[x for x in sections if len(set(x))>=8]
  retired.append({'path':path,'bytes':len(old),'sha256':sha(old),'whole_occurrences':raw.count(old),'high_entropy_1k_markers':len(informative),'marker_occurrences':sum(raw.count(x) for x in informative)})
 pack_gate=count==1 and bool(retired) and all(x['whole_occurrences']==0 and x['marker_occurrences']==0 for x in retired)
-report={'embedded_pack':{'sha256':sha(wrapper),'bytes':len(wrapper),'exact_occurrences':count,'retired_blob_checks':retired,'gate_ok':pack_gate},'version':version,'architecture':a.arch,'pe_machine':f'0x{machine:04x}','candidate_only':True,'published':False,'source_commit':head,'exe':{'name':exe_path.name,'sha256':exe_hash,'bytes':len(raw),'deflate9_bytes':exe_deflate},'zip':{'name':zip_path.name,'sha256':zip_hash,'bytes':len(zip_data),'members':sorted(members)},'zip_contains_same_exact_exe':True,
+report={'embedded_pack':{'sha256':sha(wrapper),'bytes':len(wrapper),'exact_occurrences':count,'retired_blob_checks':retired,'gate_ok':pack_gate},'version':version,'architecture':a.arch,'pe_machine':f'0x{machine:04x}','candidate_only':True,'published':False,'source_commit':head,'exe':{'name':exe_path.name,'sha256':exe_hash,'bytes':len(raw),'deflate9_bytes':exe_deflate},'zip':{'name':zip_path.name,'sha256':zip_hash,'bytes':len(zip_data),'members':sorted(members)},'zip_contains_same_exact_exe':True,'third_party_licenses':{'name':'THIRD-PARTY-LICENSES.txt','sha256':sha(third_party),'bytes':len(third_party),'unique_bodies':len(unique)},
  'zip_hard_limit_bytes':3800000,'target_bytes':3500000,'hard_gate_ok':len(zip_data)<=3800000 and pack_gate,'target_ok':len(zip_data)<=3500000,'delta_vs_v081_exe':len(raw)-7922688,'delta_vs_v081_zip':len(zip_data)-3644874}
 (a.out/'build-manifest.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8');(a.out/'SHA256SUMS.txt').write_text(exe_hash+'  '+exe_path.name+'\n'+zip_hash+'  '+zip_path.name+'\n',encoding='ascii');print(json.dumps(report,indent=2));sys.exit(0 if report['hard_gate_ok'] else 1)

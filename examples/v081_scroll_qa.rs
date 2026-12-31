@@ -109,7 +109,7 @@ fn actual_screenshot(d:&SettingsWindow,path:&str)->f64{unsafe{
  fn SetWindowPos(w:H,after:H,x:i32,y:i32,cx:i32,cy:i32,flags:u32)->i32;
  fn MonitorFromWindow(w:H,flags:u32)->H;
  fn GetMonitorInfoW(m:H,info:*mut MonInfo)->i32;
- fn ShowWindow(w:H,cmd:i32)->i32;
+ fn ShowWindow(w:H,cmd:i32)->i32;fn SetForegroundWindow(w:H)->i32;fn GetForegroundWindow()->H;fn BringWindowToTop(w:H)->i32;
  fn InvalidateRect(w:H,r:*const Rect,erase:i32)->i32;
 }
 #[link(name="gdi32")]extern "system"{fn BitBlt(dc:H,x:i32,y:i32,w:i32,h:i32,src:H,sx:i32,sy:i32,rop:u32)->i32;}
@@ -136,6 +136,16 @@ fn inspect_children(d:&SettingsWindow,panel:H,out:&mut std::fs::File,case:&str,p
  (visible,bad)
 }
 struct Snap{w:i32,h:i32,pixels:Vec<u8>,colors:usize}
+// QA only: activate the isolated test window before each scenario, never
+// before live captures or between dirty-region checkpoints.
+fn establish_qa_foreground(root:H){
+ unsafe{ShowWindow(root,9);assert_ne!(SetWindowPos(root,(-1isize)as H,0,0,0,0,0x1|0x2),0);let _=BringWindowToTop(root);let _=SetForegroundWindow(root);}
+ settle();
+ let mut m=MonInfo{size:std::mem::size_of::<MonInfo>()as u32,..Default::default()};
+ unsafe{assert_ne!(GetMonitorInfoW(MonitorFromWindow(root,2),&mut m),0);}
+ let r=client_screen(root);
+ println!("QA foreground: root={root:?} actual={:?} client={},{},{},{} monitor={},{},{},{}",unsafe{GetForegroundWindow()},r.l,r.t,r.r,r.b,m.monitor.l,m.monitor.t,m.monitor.r,m.monitor.b);
+}
 fn capture_client(window:H,root:H)->Snap{unsafe{
  assert_ne!(IsWindowVisible(window),0,"window is not visible");
  let sr=client_screen(window);
@@ -145,7 +155,7 @@ fn capture_client(window:H,root:H)->Snap{unsafe{
  for y in (sr.t..sr.b).step_by(32).chain(std::iter::once(sr.b-1)){
   for x in (sr.l..sr.r).step_by(32).chain(std::iter::once(sr.r-1)){
    let hit=WindowFromPoint(Pt{x,y});
-   assert!(!hit.is_null()&&GetAncestor(hit,2)==root,"native QA own-client crop occluded/desktop unavailable");
+   assert!(!hit.is_null()&&GetAncestor(hit,2)==root,"native QA crop occluded at ({x},{y}), hit={hit:?} class={} ancestor={:?} expected={root:?}, crop=({},{},{},{})",if hit.is_null(){String::new()}else{class(hit)},if hit.is_null(){null_mut()}else{GetAncestor(hit,2)},sr.l,sr.t,sr.r,sr.b);
   }
  }
  let p=centre(&sr);assert_eq!(GetAncestor(WindowFromPoint(p),2),root);
@@ -237,6 +247,7 @@ pub fn scroll_regression(){
  // to the production handler; never changes Windows monitor configuration.
  for(sim,simulated)in [(actual,false),(96,true),(120,true),(144,true),(168,true),(192,true)]{
   for dark in [false,true]{for narrow in [false,true]{
+   establish_qa_foreground(root);
    let desired_w=if narrow{760}else{990};let desired_h=if narrow{530}else{740};
    let scale=sim as f64/96.;let w=((desired_w as f64*scale).round()as i32).min(avail_w);let h=((desired_h as f64*scale).round()as i32).min(avail_h);
    let x=mon.work.l+(mon.work.r-mon.work.l-w)/2;let y=mon.work.t+(mon.work.b-mon.work.t-h)/2;

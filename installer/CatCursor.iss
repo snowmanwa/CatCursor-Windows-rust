@@ -4,6 +4,12 @@
 #ifndef TargetArch
 #error Supply /DTargetArch=x64 or arm64
 #endif
+#ifndef ChineseMessages
+#error Supply pinned Chinese translation path
+#endif
+#ifndef ThirdPartyLicenses
+#error Supply third-party notice path
+#endif
 #define AppVersion GetStringFileInfo(SourceExe, "ProductVersion")
 #define AppFixedVersion GetVersionNumbersString(SourceExe)
 #if TargetArch == "x64"
@@ -41,7 +47,7 @@ SolidCompression=yes
 WizardStyle=modern
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
-Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "chinesesimplified"; MessagesFile: "{#ChineseMessages}"
 [CustomMessages]
 english.Occupied=The destination contains an executable not owned by this installer. Select a new directory.
 chinesesimplified.Occupied=目标目录包含非本安装程序管理的可执行文件，请选择新目录。
@@ -53,6 +59,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "CatCursorRust.exe"
 Source: "..\LICENSE"; DestDir: "{app}"
 Source: "..\NOTICE.md"; DestDir: "{app}"
+Source: "{#ThirdPartyLicenses}"; DestDir: "{app}"; DestName: "THIRD-PARTY-LICENSES.txt"
+Source: "INNO-SETUP-LICENSE.txt"; DestDir: "{app}"
+Source: "CHINESE-TRANSLATION-LICENSE.txt"; DestDir: "{app}"
 [Icons]
 Name: "{group}\CatCursor Rust"; Filename: "{app}\CatCursorRust.exe"; WorkingDir: "{app}"
 Name: "{userdesktop}\CatCursor Rust"; Filename: "{app}\CatCursorRust.exe"; WorkingDir: "{app}"; Tasks: desktopicon

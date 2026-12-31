@@ -21,7 +21,9 @@ jobs:
           $exe=Join-Path (Resolve-Path preflight) 'CatCursorRust.exe'
           Invoke-WebRequest 'https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.3/CatCursor-Rust-v0.9.3-Windows-x64.exe' -OutFile $exe
           if((Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a170cf73c79bcca16e46cc845268ddcefd561a1e38c54c1b909ec052d9124dba'){throw 'Wrong preflight app'}
-          ./installer/Build-Setup.ps1 -Arch x64 -Exe $exe -OutDir preflight
+          $notice=Join-Path (Resolve-Path preflight) 'THIRD-PARTY-LICENSES.txt'
+          Get-ChildItem licenses -File -Recurse | ForEach-Object { $_.FullName; Get-Content -LiteralPath $_.FullName -Raw } | Set-Content -Encoding utf8 $notice
+          ./installer/Build-Setup.ps1 -Arch x64 -Exe $exe -OutDir preflight -ThirdPartyLicenses $notice
           ./installer/Test-Setup.ps1 -Arch x64 -Setup preflight/CatCursor-Rust-v0.9.3-Windows-x64-Setup.exe -Exe $exe -OutDir preflight/evidence
       - uses: actions/upload-artifact@v4
         if: always()
