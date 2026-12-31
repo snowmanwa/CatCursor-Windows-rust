@@ -233,7 +233,7 @@ impl App{
     if self.dirty{if self.sleeping{self.frames=0;self.last_tip=t;self.worst=0.;self.sleeping=false;}self.next=self.next.min(self.last+self.interval());self.dirty=false;}
     if !self.sleeping&&t>=self.next{
      let p=if self.mode.benchmark(){self.benchmark_position(t)}else{host::cursor_pos().unwrap_or_else(||{let p=self.pet.state();(p.x,p.y)})};
-     if !self.mode.benchmark(){let pressed=unsafe{host::GetAsyncKeyState(1)}<0;let f=self.input.sample(p,Some(pressed));self.effects(f,t);}
+     if !self.mode.benchmark(){let f=self.input.sample_with_button_check(p,||(unsafe{host::GetAsyncKeyState(1)})<0);self.effects(f,t);}
      self.pet.set_audible(self.volume.as_ref().map_or(false,|v|v.audible()));let dt=(t-self.last).clamp(0.001,0.1);let slot=self.next;if self.mode==Mode::Idle&&(9.0..18.0).contains(&(t-self.start)){self.sleep_frames+=1;self.rest_observed|=self.pet.rest_observed();}let period=self.pet.render(p,t,dt)?;if self.settings.baked&&self.bake.state==0{self.poll_bake();}if self.mode==Mode::Sleep{self.sleep_probe.frame(host::now(),self.start,self.pet.deep_sleep(),self.pet.diagnostic_cache());}self.refresh_rate(false);
      if !self.mode.benchmark()&&self.settings.pointer==PointerMode::SystemDot&&!self.input.dragging{self.dot.show(p)?}else{self.dot.hide()}
      if self.total>0{let gap=t-self.last;self.shortest=self.shortest.min(gap);self.worst=self.worst.max(gap);if self.mode.benchmark(){self.intervals.push(gap)}}

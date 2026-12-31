@@ -86,12 +86,48 @@ fn packed_meta(kind:usize,c:&crate::m2::pack::Clip)->Result<ClipMeta,String>{
     })
 }
 #[derive(Clone,Copy)]struct IndexedClip{meta:ClipMeta,gait_start:Option<usize>}
+// Immutable, lossless compact rows: retain only columns whose exact f32
+// payload bits vary anywhere in the validated gait pool. Constant columns
+// are widened once with the same conversion used by the former dense row.
+// Contiguous varying runs keep row-major access without dictionary lookups
+// or decompression in the live transition path.
+#[derive(Clone,Copy)]struct GaitRun{start:u8,len:u8}
+struct GaitRows{base:[f64;70],runs:Box<[GaitRun]>,values:Box<[f32]>,width:usize,len:usize}
+impl GaitRows{
+ fn empty()->Self{Self{base:[0.;70],runs:Vec::new().into_boxed_slice(),values:Vec::new().into_boxed_slice(),width:0,len:0}}
+ fn from_rows<'a,I>(rows:I,len:usize)->Result<Self,String>
+ where I:Iterator<Item=&'a [f32;70]>+Clone{
+  if len==0{if rows.count()!=0{return Err("gait pool length mismatch".into())}return Ok(Self::empty())}
+  let first=*rows.clone().next().ok_or("empty gait pool")?;let bits=first.map(f32::to_bits);
+  let mut varying=[false;70];let mut actual=0usize;
+  for row in rows.clone(){actual+=1;for i in 0..70{varying[i]|=row[i].to_bits()!=bits[i];}}
+  if actual!=len{return Err("gait pool length mismatch".into())}
+  let mut runs=Vec::new();let mut width=0;
+  let mut i=0;while i<70{if !varying[i]{i+=1;continue}let start=i;while i<70&&varying[i]{i+=1}let n=i-start;runs.push(GaitRun{start:start as u8,len:n as u8});width+=n;}
+  let total=len.checked_mul(width).ok_or("gait pool length overflow")?;
+  let mut values=Vec::with_capacity(total);
+  for row in rows{for run in &runs{let start=run.start as usize;values.extend_from_slice(&row[start..start+run.len as usize]);}}
+  if values.len()!=total{return Err("gait pool packed length mismatch".into())}
+  Ok(Self{base:first.map(f64::from),runs:runs.into_boxed_slice(),values:values.into_boxed_slice(),width,len})
+ }
+ #[inline]fn row(&self,index:usize)->Option<[f64;70]>{
+  if index>=self.len{return None}
+  let start=index.checked_mul(self.width)?;let values=self.values.get(start..start+self.width)?;
+  let mut pose=self.base;let mut off=0;
+  for run in self.runs.iter(){let begin=run.start as usize;let n=run.len as usize;
+   for (dst,&src) in pose[begin..begin+n].iter_mut().zip(&values[off..off+n]){*dst=f64::from(src);}
+   off+=n;
+  }
+  Some(pose)
+ }
+ fn heap_bytes(&self)->usize{self.values.len()*std::mem::size_of::<f32>()+self.runs.len()*std::mem::size_of::<GaitRun>()}
+}
 struct RuntimeIndex{
     // Only scheduler metadata and precisely widened f32 gait samples remain
     // resident when a baked cache is ready. No retained full decoded pack.
     clips:[[Option<IndexedClip>;68];15],
     scales:[f64;15],
-    gait_rows:Box<[[f32;70]]>,
+    gait_rows:GaitRows,
     smoothed_metadata:crate::m2::eval::SmoothedMetadata,
 }
 static RUNTIME_INDEX:OnceLock<Result<RuntimeIndex,String>>=OnceLock::new();
@@ -117,8 +153,8 @@ impl RuntimeIndex{
             return Err(format!("host contract mismatch {}",host.name));
         }
     }
-    let mut index=Self{clips:[[None;68];15],scales:[0.;15],gait_rows:Vec::new().into_boxed_slice(),smoothed_metadata:crate::m2::eval::SmoothedMetadata::from_verified_pack(pack)?};
-    let mut gait_rows=Vec::<[f32;70]>::new();
+    let mut index=Self{clips:[[None;68];15],scales:[0.;15],gait_rows:GaitRows::empty(),smoothed_metadata:crate::m2::eval::SmoothedMetadata::from_verified_pack(pack)?};
+    let mut gait_ranges=Vec::<(usize,usize)>::new();let mut gait_len=0usize;
     let mut seen=HashMap::<(usize,usize),usize>::new();
     let mut skin_count=0usize;
     for (coat,key) in SKIN_KEYS.iter().enumerate(){
@@ -143,8 +179,8 @@ impl RuntimeIndex{
             // tail overrides; v1 production samples satisfy this invariant.
             if rows.iter().any(|r|r.board!=0.||r.height!=0.||r.fold!=0.||r.tail_index>=0){None}
             else{
-              let first=gait_rows.len();
-              gait_rows.extend(rows.iter().map(|r|r.pose));
+              let first=gait_len;gait_len=gait_len.checked_add(rows.len()).ok_or("gait pool length overflow")?;
+              gait_ranges.push(frame_key);
               seen.insert(frame_key,first);Some(first)
             }
           }
@@ -153,7 +189,10 @@ impl RuntimeIndex{
       }
     }
     if skin_count!=15{return Err("required 15 host skins missing".into());}
-    index.gait_rows=gait_rows.into_boxed_slice();
+    // Two passes over the existing verified pack, no duplicate dense pool
+    // or decompression. Logical row indices are unchanged.
+    let poses=gait_ranges.iter().flat_map(move |&(start,count)|pack.frames[start..start+count].iter().map(|r|&r.pose));
+    index.gait_rows=GaitRows::from_rows(poses,gait_len)?;
     Ok(index)
  }
 }
@@ -177,12 +216,11 @@ pub fn gait_pose(id:u32)->Result<[f64;70],String>{
  let c=index.clips.get(coat).and_then(|a|a.get(kind)).copied().flatten().ok_or("invalid gait id")?;
  let first=c.gait_start.ok_or("clip has no stable gait pose")?;
  if local>=(c.meta.dirs*c.meta.count)as usize{return Err("gait frame out of bounds".into())}
- let row=index.gait_rows.get(first+local).ok_or("gait row out of bounds")?;
- Ok(row.map(|n|n as f64))
+ index.gait_rows.row(first+local).ok_or_else(||"gait row out of bounds".into())
 }
 /// Diagnostics report the exact immutable gait allocation, not whole process RSS.
 pub fn retained_gait_bytes()->Result<usize,String>{
- Ok(runtime_index()?.gait_rows.len()*std::mem::size_of::<[f32;70]>())
+ Ok(runtime_index()?.gait_rows.heap_bytes())
 }
 pub struct FrameRef<'a>{
  pub skin:&'a Skin,pub frame:Frame,pub meta:ClipMeta,pub kind:usize,pub coat:u8,pub local:u32,
@@ -374,22 +412,33 @@ pub fn advance_gait_pose(smooth:&mut[f64;70],target:&[f64;70],alpha:f64){
     assert_eq!(yaw_remainder(TAU*1.5),-TAU*0.5);
     assert_eq!(yaw_remainder(-TAU*1.5),TAU*0.5);
  }
+ #[test]fn compact_gait_preserves_signed_zeros_and_extreme_finite_bits(){
+  let mut a=[0.;70];a[0]=-0.;a[1]=f32::from_bits(1);a[2]=f32::MAX;a[3]=-f32::MAX;
+  let mut b=a;b[0]=0.;b[69]=-0.;let mut c=a;c[4]=f32::MIN_POSITIVE;c[67]=-1.;
+  let rows=[a,b,c];let packed=GaitRows::from_rows(rows.iter(),rows.len()).unwrap();
+  for (i,row) in rows.iter().enumerate(){assert_eq!(packed.row(i).unwrap().map(f64::to_bits),row.map(f64::from).map(f64::to_bits));}
+  assert!(packed.row(rows.len()).is_none());assert!(GaitRows::from_rows(rows.iter(),4).is_err());
+  let constant=GaitRows::from_rows([a,a].iter(),2).unwrap();assert_eq!(constant.width,0);assert_eq!(constant.heap_bytes(),0);assert_eq!(constant.row(1).unwrap().map(f64::to_bits),a.map(f64::from).map(f64::to_bits));
+  let empty:GaitRows=GaitRows::from_rows(std::iter::empty::<&[f32;70]>(),0).unwrap();assert!(empty.row(0).is_none());
+ }
  #[test]fn pack_frame_dispatch_and_compact_gait(){
    let p=embedded_pack().expect("validated official production pack");
    initialize_runtime(&p).unwrap();
-   assert_eq!(retained_gait_bytes().unwrap(),2_128_000);
-   let mut seen=0usize; let mut stable=0usize;
+   let compact=&runtime_index().unwrap().gait_rows;
+   assert_eq!((compact.len,compact.width,compact.runs.len()),(7600,46,4));
+   assert_eq!(retained_gait_bytes().unwrap(),1_398_408);
+   let mut seen=0usize; let mut stable=0usize;let mut unique_rows=std::collections::HashSet::new();
    for coat in 0..15u8{
       for id in frame_ids(coat){
          let kind=id>>16;if matches!(kind,16|17){continue;}
          let f=frame_for_id(&p,id).unwrap();
          let m=Clip::from_kind(kind).unwrap().meta_for(coat).unwrap();
          assert_eq!((m.dirs,m.count,m.nominal_seconds.to_bits(),m.looping),(f.meta.dirs,f.meta.count,f.meta.nominal_seconds.to_bits(),f.meta.looping));
-         if is_stable_gait(kind){assert_eq!(gait_pose(id).unwrap().map(f64::to_bits),f.frame.pose.map(f64::to_bits));stable+=1;}
+         if is_stable_gait(kind){assert_eq!(gait_pose(id).unwrap().map(f64::to_bits),f.frame.pose.map(f64::to_bits));let c=runtime_index().unwrap().clips[coat as usize][kind as usize].unwrap();unique_rows.insert(c.gait_start.unwrap()+(id&4095) as usize);stable+=1;}
          seen+=1;
       }
    }
-   assert_eq!(seen, 2*5192+10*1698+5554+5531+5520-15*64);assert!(stable>10_000);
+   assert_eq!(seen, 2*5192+10*1698+5554+5531+5520-15*64);assert!(stable>10_000);assert_eq!(unique_rows.len(),7600);
    assert!(frame_for_id(&p,u32::MAX).is_err());
    assert!(gait_pose(sprite_id(0,Clip::NkSit,0.,0.)).is_err());
  }
