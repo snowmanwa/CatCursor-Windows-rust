@@ -1,0 +1,70 @@
+name: ChasePaw v1.0.1 ARM64 window-only proof (QA only)
+on:
+  push:
+    branches: ['opt/v101-arm-ui-qa']
+    paths: ['examples/v081_scroll_qa.rs', '.github/workflows/v101-arm-ui-qa.yml']
+permissions:
+  contents: read
+jobs:
+  arm-window-only:
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    env:
+      TARGET: aarch64-pc-windows-msvc
+      FROZEN: 8a7ebbd55082d1dd627bdc917dbf86eb40d0a99b
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prove test-only diff and build native probes from frozen source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'Arm64'){throw 'Native ARM64 required'}
+          git merge-base --is-ancestor $env:FROZEN HEAD
+          if($LASTEXITCODE -ne 0){throw 'Frozen candidate not ancestor'}
+          $changed=@(git diff --name-only $env:FROZEN HEAD)
+          if($LASTEXITCODE -ne 0){throw 'Unable to verify QA-only diff'}
+          $allowed=@('examples/v081_scroll_qa.rs','.github/workflows/v101-arm-ui-qa.yml')
+          if(@($changed|Where-Object {$_ -notin $allowed}).Count -gt 0){throw "Production-byte change forbidden: $changed"}
+          New-Item -ItemType Directory evidence|Out-Null
+          (git rev-parse HEAD).Trim()|Set-Content evidence/qa-commit.txt
+          $env:FROZEN|Set-Content evidence/frozen-source.txt
+          $changed|Set-Content evidence/qa-only-paths.txt
+          git ls-tree -r $env:FROZEN -- Cargo.toml Cargo.lock build.rs src resources assets|Set-Content evidence/frozen-source-tree.txt
+          git ls-tree -r HEAD -- Cargo.toml Cargo.lock build.rs src resources assets|Set-Content evidence/qa-source-tree.txt
+          if((Get-FileHash evidence/frozen-source-tree.txt).Hash -ne (Get-FileHash evidence/qa-source-tree.txt).Hash){throw 'Source-tree proof mismatch'}
+          Get-CimInstance Win32_OperatingSystem|Select-Object Caption,Version,BuildNumber|ConvertTo-Json|Set-Content evidence/runner.json
+          ./qa/v092/init-msvc.ps1 -TargetArch arm64
+          rustc -vV|Tee-Object evidence/rustc.txt
+          cargo --version|Tee-Object evidence/cargo.txt
+          cargo build --locked --release --target $env:TARGET --example v081_scroll_qa --example v081_native_live_qa 2>&1|Tee-Object evidence/build.log
+          if($LASTEXITCODE -ne 0){throw 'Native QA probes failed to build'}
+          Get-FileHash "target/$env:TARGET/release/examples/v081_scroll_qa.exe","target/$env:TARGET/release/examples/v081_native_live_qa.exe"|ConvertTo-Json|Set-Content evidence/probe-hashes.json
+          cargo test --locked --release --target $env:TARGET --example v081_native_live_qa persistence_failure_tests -- --test-threads=1 2>&1|Tee-Object evidence/save-file-test.log
+          if($LASTEXITCODE -ne 0){throw 'Actual file persistence failure/retry test failed'}
+          if(!(Select-String -Path evidence/save-file-test.log -Pattern 'test result: ok. 1 passed')){throw 'Persistence test result missing'}
+      - name: Run isolated original native live fixture and 24 window-only cases
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSNativeCommandUseErrorActionPreference=$false
+          $ex=(Resolve-Path "target/$env:TARGET/release/examples").Path
+          $env:LOCALAPPDATA=Join-Path $PWD.Path 'isolated-appdata'
+          New-Item -ItemType Directory $env:LOCALAPPDATA|Out-Null
+          Push-Location evidence
+          try {
+            & "$ex/v081_native_live_qa.exe" 2>&1|Tee-Object native-live.log
+            $live=$LASTEXITCODE
+            & "$ex/v081_scroll_qa.exe" window-only window-only 2>&1|Tee-Object window-only.log
+            $matrix=$LASTEXITCODE
+            "native_live=$live; window_only=$matrix; desktop_compositor=UNTESTED"|Set-Content exit-codes.txt
+            if($live -ne 0 -or $matrix -ne 0){throw 'One or more native QA checks failed; see uploaded evidence'}
+          } finally {Pop-Location}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: v101-arm64-window-only-proof
+          path: evidence
+          if-no-files-found: error
