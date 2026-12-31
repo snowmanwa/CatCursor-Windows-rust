@@ -21,23 +21,23 @@ jobs:
         run: |
           set -euo pipefail
           mkdir proof
-          gh run watch 52949438106 --repo snowmanwa/CatCursor-Windows-rust --exit-status --interval 15
-          gh api repos/snowmanwa/CatCursor-Windows-rust/actions/runs/52949438106 > proof/package-run.json
-          gh api repos/snowmanwa/CatCursor-Windows-rust/actions/runs/52949438106/artifacts > proof/package-artifacts.json
+          gh run watch 52951277852 --repo snowmanwa/CatCursor-Windows-rust --exit-status --interval 15
+          gh api repos/snowmanwa/CatCursor-Windows-rust/actions/runs/52951277852 > proof/package-run.json
+          gh api repos/snowmanwa/CatCursor-Windows-rust/actions/runs/52951277852/artifacts > proof/package-artifacts.json
           python - <<'PY'
           import json
           r=json.load(open('proof/package-run.json'))
-          assert r['head_sha']=='3cc156ff572a65c5e11c96629b3b56062bb8641d' and r['conclusion']=='success'
+          assert r['head_sha']=='f064fbd203483bc24549015b5c686b9dbc002a42' and r['conclusion']=='success'
           a=[x for x in json.load(open('proof/package-artifacts.json'))['artifacts'] if x['name']=='chasepaw-v100-release-candidate']
-          assert len(a)==1 and not a[0]['expired'] and a[0]['digest'].startswith('sha256:')
-          assert a[0]['workflow_run']['id']==52949438106 and a[0]['workflow_run']['head_sha']==r['head_sha']
+          assert len(a)==1 and not a[0]['expired'] and a[0]['id']==18323553793 and a[0]['digest']=='sha256:7d6db84059c7e2186994569ae47347d64b70d0382bba0c27928e95aca61ab345'
+          assert a[0]['workflow_run']['id']==52951277852 and a[0]['workflow_run']['head_sha']==r['head_sha']
           print(json.dumps(a[0],indent=2))
           PY
       - uses: actions/download-artifact@v4
         with:
           repository: snowmanwa/CatCursor-Windows-rust
           github-token: ${{ github.token }}
-          run-id: 52949438106
+          run-id: 52951277852
           name: chasepaw-v100-release-candidate
           path: final-release-candidate
       - name: Verify every package checksum and exact alias bytes; construct offline API fixture
