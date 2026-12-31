@@ -1,4 +1,4 @@
-name: PawCursor v1.0.0 build candidates (no publication)
+name: PawCursor v1.0.0 native build and test (no publication)
 on:
   push:
     branches: ['candidate/pawcursor-v1.0.0']
