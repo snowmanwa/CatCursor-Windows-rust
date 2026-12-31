@@ -1,6 +1,7 @@
 //! Registry only admits hooks which cover every upstream required capability.
 #[path="new_cats.rs"] mod new_cats;
 use new_cats::{SILVER,DEVON,LONGHAIR};
+pub(crate) use new_cats::ccpack_paint;
 use crate::{animals_gen::SkinDef,rig_engine::AnimalHooks,species_hooks::{CALICO,GOLDEN},panda_hooks::{PANDA,MAODIE},dog_exact::DOG,retriever_exact::RETRIEVER,small_exact::{HAMSTER,RABBIT}};
 struct StandardHooks;
 static STANDARD:StandardHooks=StandardHooks;
