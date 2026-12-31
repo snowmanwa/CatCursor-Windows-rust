@@ -1,0 +1,154 @@
+name: PawCursor v1.0 independent ARM64 native and strict regression (diagnostic)
+on:
+  push:
+    branches: ['qa/v100-arm64-native-strict']
+    paths: ['.github/workflows/qa-v100-arm64-native-strict.yml']
+permissions:
+  contents: read
+jobs:
+  strict-native:
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate frozen candidate and verified prior renderer/source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git diff --exit-code '0d0cb76eae286b4a0b499f3e39c40e15002a4918' HEAD -- src assets resources Cargo.toml Cargo.lock build.rs examples
+          if($LASTEXITCODE -ne 0){throw 'Candidate production source drift'}
+          git diff --exit-code '2695c9385fdc14c89b99d6fe370166a3336c5b3b' HEAD -- assets src/cache.rs src/render.rs src/d2d.rs src/rig_render.rs src/rig_engine.rs src/rig_draw.rs src/m2 src/clip_index.rs src/pose.rs src/audio_native.rs src/draw_sink.rs src/standard_paint.rs src/animal_hooks.rs src/species_hooks.rs src/panda_hooks.rs src/dog_exact.rs src/retriever_exact.rs src/small_exact.rs src/yarn_draw.rs
+          if($LASTEXITCODE -ne 0){throw 'Unexpected renderer, audio or cache source drift'}
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'Arm64'){throw 'Wrong native architecture'}
+          ./qa/v092/init-msvc.ps1 -TargetArch arm64
+          New-Item -ItemType Directory evidence|Out-Null
+          git rev-parse HEAD|Set-Content evidence/diagnostic-commit.txt
+          '0d0cb76eae286b4a0b499f3e39c40e15002a4918'|Set-Content evidence/candidate-commit.txt
+          rustc -vV|Set-Content evidence/rustc.txt
+          Get-CimInstance Win32_OperatingSystem|Select Caption,Version,BuildNumber|ConvertTo-Json|Set-Content evidence/os.json
+          Copy-Item qa/v100/arm_strict_probe.rs examples/v100_arm_strict_probe.rs
+          curl.exe -fLsS --retry 3 'https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v0.9.4/v094-arm64-cross-arch-typed540.csv' -o evidence/v094-arm64-cross-arch-typed540.csv
+          if($LASTEXITCODE -ne 0 -or (Get-FileHash evidence/v094-arm64-cross-arch-typed540.csv -Algorithm SHA256).Hash.ToLowerInvariant() -ne '9f5967a467d8081ac650c8b33b1cd6b9e1cc4556e1e73b6b604498fd8f18e5ab'){throw 'Published ARM baseline hash mismatch'}
+          cargo run --locked --release --target aarch64-pc-windows-msvc --example v100_arm_strict_probe | Out-File -Encoding utf8 evidence/first.json
+          if($LASTEXITCODE -ne 0){throw 'Native ARM64 probe failed'}
+          cargo run --locked --release --target aarch64-pc-windows-msvc --example v100_arm_strict_probe | Out-File -Encoding utf8 evidence/repeat.json
+          if($LASTEXITCODE -ne 0){throw 'Native ARM64 repeat probe failed'}
+          python qa/v100/arm_strict_compare.py
+          if($LASTEXITCODE -ne 0){throw 'Exact native ARM64 regression'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v100-arm64-strict-independent
+          path: evidence/
+  native-app:
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify source provenance, real app tests, native PE and startup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git diff --exit-code '0d0cb76eae286b4a0b499f3e39c40e15002a4918' HEAD -- src assets resources Cargo.toml Cargo.lock build.rs examples
+          if($LASTEXITCODE -ne 0){throw 'Candidate source drift'}
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'Arm64'){throw 'Wrong native architecture'}
+          ./qa/v092/init-msvc.ps1 -TargetArch arm64
+          $root=$PWD.Path
+          New-Item -ItemType Directory evidence|Out-Null
+          git rev-parse HEAD|Set-Content evidence/diagnostic-commit.txt
+          '0d0cb76eae286b4a0b499f3e39c40e15002a4918'|Set-Content evidence/candidate-commit.txt
+          rustc -vV|Set-Content evidence/rustc.txt
+          Get-CimInstance Win32_OperatingSystem|Select Caption,Version,BuildNumber|ConvertTo-Json|Set-Content evidence/os.json
+          cargo test --locked --release --target aarch64-pc-windows-msvc --bin CatCursorRust -- --test-threads=1 2>&1|Tee-Object evidence/native-unit-tests.log
+          if($LASTEXITCODE -ne 0){throw 'Native app unit tests failed'}
+          cargo build --locked --release --target aarch64-pc-windows-msvc --bin CatCursorRust --example v081_native_live_qa --example ui_contract_qa --example v081_scroll_qa 2>&1|Tee-Object evidence/build.log
+          if($LASTEXITCODE -ne 0){throw 'ARM native app/settings build failed'}
+          $out="$root/target/aarch64-pc-windows-msvc/release"
+          $exe="$out/CatCursorRust.exe"
+          $meta=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+          if($meta.ProductName -ne 'CatCursor Rust' -or $meta.FileDescription -notlike '*PawCursor*' -or $meta.ProductVersion -ne '1.0.0' -or $meta.FileVersion -ne '1.0.0'){throw 'Incorrect identity/version metadata'}
+          $r=[IO.BinaryReader]::new([IO.File]::OpenRead($exe))
+          try{if($r.ReadUInt16() -ne 0x5a4d){throw 'Invalid DOS header'};$r.BaseStream.Position=0x3c;$off=$r.ReadUInt32();if($off -lt 64 -or $off+26 -gt $r.BaseStream.Length){throw 'PE offset invalid'};$r.BaseStream.Position=$off;if($r.ReadUInt32() -ne 0x4550){throw 'Invalid PE signature'};$machine=$r.ReadUInt16();if($machine -ne 0xaa64){throw 'Wrong PE machine'};$r.BaseStream.Position=$off+22;$chars=$r.ReadUInt16();if(($chars -band 2) -eq 0 -or ($chars -band 0x2000) -ne 0 -or $r.ReadUInt16() -ne 0x20b){throw 'Not a native PE32+ EXE'}}finally{$r.Dispose()}
+          $deps=& dumpbin /dependents $exe;if($LASTEXITCODE -ne 0){throw 'PE dependency inspection failed'}
+          $deps|Set-Content evidence/pe-dependents.txt
+          if(($deps -join "\n") -match '(?i)(VCRUNTIME|MSVCP|MSVCR)[0-9]+[^\s]*\.dll'){throw 'Dynamic MSVC runtime found'}
+          foreach($arg in @('--benchmark','--benchmark-idle')){
+            $dir="$root/evidence/$($arg.TrimStart('-'))";New-Item -ItemType Directory $dir|Out-Null
+            $env:LOCALAPPDATA="$dir/isolated-appdata";New-Item -ItemType Directory $env:LOCALAPPDATA|Out-Null
+            $p=Start-Process -FilePath $exe -ArgumentList $arg -WorkingDirectory $dir -PassThru
+            try{if(!$p.WaitForExit(120000)){throw 'Native startup benchmark timeout'};if($p.ExitCode -ne 0 -or !(Test-Path "$dir/benchmark.txt")){throw 'Native startup benchmark failed'};Get-Content "$dir/benchmark.txt"}finally{if(!$p.HasExited){Stop-Process -Id $p.Id -Force}}
+          }
+          $ui="$root/evidence/ui-proof";New-Item -ItemType Directory $ui | Out-Null
+          $env:LOCALAPPDATA="$ui/isolated-appdata";New-Item -ItemType Directory $env:LOCALAPPDATA|Out-Null
+          Push-Location $ui
+          try{
+            & "$out/examples/v081_native_live_qa.exe" 2>&1|Tee-Object native-live.log
+            if($LASTEXITCODE -ne 0){throw 'Native settings/live/FrameCache QA failed'}
+            if((Get-Content -Raw native-live.log) -notmatch 'TITLE_ICON_NATIVE_PASS' -or (Get-Content -Raw native-live.log) -notmatch 'PASS native 15 coat live' -or (Get-Content -Raw native-live.log) -notmatch 'PASS native FrameCache'){throw 'Native UI/cache assertions absent'}
+            & "$out/examples/ui_contract_qa.exe" 2>&1|Tee-Object legacy-ui.log
+            if($LASTEXITCODE -ne 0){throw 'Legacy native settings QA failed'}
+            & "$out/examples/v081_scroll_qa.exe" fixed "$ui/scroll" 2>&1|Tee-Object scroll.log
+            $scrollExit=$LASTEXITCODE
+            $slog=Get-Content -Raw scroll.log
+            if($scrollExit -eq 0){
+              $summary=Get-Content -Raw scroll/summary.txt
+              if($summary -notmatch 'checkpoints=168' -or $summary -notmatch 'live_diff_cases=0' -or $summary -notmatch 'bad_click_cases=0'){throw 'Settings scroll contract regression'}
+              $scrollStatus='passed'
+            }elseif($slog -match 'native QA crop occluded' -and $slog -match 'windows.ui.core.corewindow'){
+              $scrollStatus='unverified: ARM cloud desktop Windows CoreWindow occluded live scroll capture; native settings and window screenshot proof separate'
+            }else{throw 'Non-environmental native scroll failure'}
+            $scrollStatus|Set-Content scroll-status.txt
+          }finally{Pop-Location}
+          [ordered]@{source_commit='0d0cb76eae286b4a0b499f3e39c40e15002a4918';diagnostic_commit=(git rev-parse HEAD).Trim();architecture='arm64';pe_machine='0xaa64';product_name=$meta.ProductName;file_description=$meta.FileDescription;version=$meta.ProductVersion;exe_sha256=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant();exe_bytes=(Get-Item $exe).Length;native_unit_tests='passed';startup_bench='passed';native_settings_and_cache='passed';live_scroll=$scrollStatus;dynamic_msvc_runtime=$false;physical_windows_tested=$false}|ConvertTo-Json -Depth 5|Set-Content evidence/arm-native-summary.json
+          Get-Content evidence/arm-native-summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v100-arm64-native-independent
+          path: |
+            evidence/*.log
+            evidence/*.json
+            evidence/*.txt
+            evidence/**/benchmark.txt
+            evidence/ui-proof/*.log
+            evidence/ui-proof/*.txt
+            evidence/ui-proof/*.bmp
+            evidence/ui-proof/scroll/summary.txt
+  cache-lifecycle:
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Preserve native ARM64 bake/cache lifecycle and deterministic rabbit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git diff --exit-code '0d0cb76eae286b4a0b499f3e39c40e15002a4918' HEAD -- src assets resources Cargo.toml Cargo.lock build.rs examples
+          if($LASTEXITCODE -ne 0){throw 'Candidate source drift'}
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'Arm64'){throw 'Wrong native architecture'}
+          ./qa/v092/init-msvc.ps1 -TargetArch arm64
+          New-Item -ItemType Directory evidence|Out-Null
+          '0d0cb76eae286b4a0b499f3e39c40e15002a4918'|Set-Content evidence/candidate-commit.txt
+          cargo build --locked --release --target aarch64-pc-windows-msvc --example v08_parallel_bake_qa
+          if($LASTEXITCODE -ne 0){throw 'Native bake QA build failed'}
+          & ./target/aarch64-pc-windows-msvc/release/examples/v08_parallel_bake_qa.exe --lifecycle evidence/lifecycle 2>&1|Tee-Object evidence/lifecycle.log
+          if($LASTEXITCODE -ne 0){throw 'Native ARM64 cache lifecycle regression'}
+          & ./target/aarch64-pc-windows-msvc/release/examples/v08_parallel_bake_qa.exe evidence/rabbit 11 0.275 2>&1|Tee-Object evidence/rabbit.log
+          if($LASTEXITCODE -ne 0){throw 'Native ARM64 rabbit pack parity regression'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v100-arm64-cache-independent
+          path: |
+            evidence/**/*.json
+            evidence/**/*.log
+            evidence/**/*.txt
