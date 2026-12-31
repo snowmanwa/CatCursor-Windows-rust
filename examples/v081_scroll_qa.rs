@@ -111,6 +111,8 @@ fn actual_screenshot(d:&SettingsWindow,path:&str)->f64{unsafe{
  fn GetMonitorInfoW(m:H,info:*mut MonInfo)->i32;
  fn ShowWindow(w:H,cmd:i32)->i32;fn SetForegroundWindow(w:H)->i32;fn GetForegroundWindow()->H;fn BringWindowToTop(w:H)->i32;
  fn InvalidateRect(w:H,r:*const Rect,erase:i32)->i32;
+ fn GetFocus()->H;fn SetFocus(w:H)->H;fn IsChild(parent:H,child:H)->i32;
+ fn GetKeyboardState(s:*mut u8)->i32;fn SetKeyboardState(s:*const u8)->i32;
 }
 #[link(name="gdi32")]extern "system"{fn BitBlt(dc:H,x:i32,y:i32,w:i32,h:i32,src:H,sx:i32,sy:i32,rop:u32)->i32;}
 fn settle(){pump();unsafe{GdiFlush();DwmFlush();}std::thread::sleep(std::time::Duration::from_millis(20));pump();unsafe{GdiFlush();}}
@@ -223,7 +225,34 @@ fn check_clicks(d:&mut SettingsWindow,panel:H,s:&mut Settings)->bool{
  true
 }
 
-fn try_point(d:&SettingsWindow,panel:H,path:&str,phase:&str,case:&str,table:&mut std::fs::File,bounds:&mut std::fs::File,actual_dpi:u32,sim_dpi:u32)->(usize,usize,usize){
+fn footer_and_keyboard(d:&SettingsWindow,panel:H,case:&str){
+  let root=d.hwnd().0;let window=client_screen(root);
+  // The combo's closed client bounds, not the invisible dropdown capacity.
+  let b=[LANGUAGE_ID,RESET_ID,APPLY_ID].map(|id|client_screen(ctrl(d,id)));
+  for i in 0..b.len(){let q=&b[i];assert!(q.l>=window.l&&q.t>=window.t&&q.r<=window.r&&q.b<=window.b,"footer outside client: {case}, {i}");for j in i+1..b.len(){assert!(clip(q,&b[j]).is_none(),"overlapping footer controls: {case}, {i},{j}");}}
+  let assert_focus_visible=|h:H|{
+   if unsafe{IsChild(panel,h)}==0{return}
+   let q=screen_rect(h);let v=client_screen(panel);let visible=clip(&q,&v).expect("keyboard focus outside scrolling viewport");
+   assert!(visible.b-visible.t>=(q.b-q.t).min(v.b-v.t)-2,"keyboard focus clipped: {case}");
+  };
+  msg(panel,0x115,6,0);let target=ctrl(d,UPDATES_ID);
+  unsafe{SetFocus(target);}settle();assert_eq!(unsafe{GetFocus()},target);assert_focus_visible(target);
+  for reverse in [false,true]{
+   // Native dialog navigation on the isolated runner, not SendInput. The
+   // temporary thread-local SHIFT state is restored before checking results.
+   let before=unsafe{GetFocus()};let mut old=[0u8;256];
+   assert_ne!(unsafe{GetKeyboardState(old.as_mut_ptr())},0);
+   let mut keys=old;keys[0x10]=if reverse{0x80}else{0};keys[0xa0]=keys[0x10];keys[0xa1]=0;
+   assert_ne!(unsafe{SetKeyboardState(keys.as_ptr())},0);
+   let mut key=MSG::default();key.hwnd=HWND(before);key.message=0x100;key.wParam=WPARAM(9);key.lParam=LPARAM(1);
+   let handled=d.preprocess(&mut key);
+   assert_ne!(unsafe{SetKeyboardState(old.as_ptr())},0);assert!(handled,"native Tab was not handled");
+   settle();let after=unsafe{GetFocus()};assert!(!after.is_null()&&after!=before,"Tab focus did not move");assert_focus_visible(after);
+  }
+  unsafe{SetFocus(ctrl(d,CARD_FIRST));}settle();assert_focus_visible(ctrl(d,CARD_FIRST));
+  println!("FOOTER_KEYBOARD_PASS {case}: no footer overlap; native Tab/Shift+Tab and offscreen focus");
+ }
+ fn try_point(d:&SettingsWindow,panel:H,path:&str,phase:&str,case:&str,table:&mut std::fs::File,bounds:&mut std::fs::File,actual_dpi:u32,sim_dpi:u32)->(usize,usize,usize){
  let root=d.hwnd().0;settle();let p=scroll_info(panel);let(vis,bad)=inspect_children(d,panel,bounds,case,phase);
  let live=capture_client(panel,root);write_bmp(&live,&format!("{path}/{phase}-live.bmp"));
  full_redraw(root);let clean=capture_client(panel,root);write_bmp(&clean,&format!("{path}/{phase}-clean.bmp"));
@@ -286,7 +315,7 @@ pub fn scroll_regression(){
    msg(panel,0x115,6,0);
    let(a,b,c)=try_point(&d,panel,&path,"return-top",&case,&mut table,&mut bounds,actual,sim);points+=1;visually_bad+=(a>0)as usize;unstable+=(b>0)as usize;hit_bad+=c;
    let returned=capture_client(panel,root);let(n,_)=diff(&top,&returned);return_bad+=(n>0)as usize;
-   let clickok=check_clicks(&mut d,panel,&mut s);click_bad+=(!clickok)as usize;writeln!(clicklog,"{case},{clickok}").unwrap();
+   let clickok=check_clicks(&mut d,panel,&mut s);click_bad+=(!clickok)as usize;writeln!(clicklog,"{case},{clickok}").unwrap();footer_and_keyboard(&d,panel,&case);
    println!("{case}: top round-trip {n}px; real clicks={clickok}");
   }}
  }
