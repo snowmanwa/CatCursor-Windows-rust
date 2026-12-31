@@ -37,45 +37,54 @@ pub struct VmContext<'a> {
     inputs: &'a [Val;INPUT_COUNT+1], caps: &'a [String], skin_caps: &'a [String],
     enabled:&'a [String], requested:Option<&'a [String]>,
     pub commands:Vec<Value>, pub skipped:Vec<String>,
+    pub active_capabilities:Vec<String>, capture_commands:bool,
     state:PaintState, saves:Vec<PaintState>,
 }
 impl<'a> VmContext<'a> {
     pub fn new(inputs:&'a [Val;INPUT_COUNT+1],caps:&'a [String],skin_caps:&'a [String],enabled:&'a [String],requested:Option<&'a [String]>) -> Self {
-        Self{inputs,caps,skin_caps,enabled,requested,commands:vec![],skipped:vec![],state:PaintState::default(),saves:vec![]}
+        Self{inputs,caps,skin_caps,enabled,requested,commands:vec![],skipped:vec![],active_capabilities:vec![],capture_commands:true,state:PaintState::default(),saves:vec![]}
     }
-    fn emit(&mut self, v:Value){self.commands.push(v);}
+    /// Production needs the active capability sequence, not adapter draw JSON.
+    /// Still execute the same interpreter, all validations and draw state.
+    pub fn capabilities_only(mut self)->Self{self.capture_commands=false;self}
+    fn emit(&mut self, v:Value){if self.capture_commands{self.commands.push(v);}}
     fn skip(&mut self,id:String){if !self.skipped.iter().any(|s|s==&id){self.skipped.push(id)}}
     fn call_cap(&mut self, i:u32){
         let id=self.caps.get(i as usize).cloned().unwrap_or_else(||format!("unknown#{i}"));
         if self.enabled.contains(&id)&&self.skin_caps.contains(&id)&&self.requested.map_or(true, |r|r.contains(&id)){
-            self.emit(json!({"op":"capability","capability":id}));
+            if !self.active_capabilities.contains(&id){self.active_capabilities.push(id.clone());}
+            if self.capture_commands{self.emit(json!({"op":"capability","capability":id}));}
         }else{self.skip(id);}
     }
     fn apply_fill(&self, mut cmd:Value)->Value{
+        if !self.capture_commands{return Value::Null;}
         if let Some(g)=&self.state.gradient {cmd["gradient"]=g.clone()}else{cmd["color"]=json!(hex(self.state.fill))}
         cmd["alpha"]=json!(self.state.alpha);cmd
     }
     fn draw(&mut self,sub:u32,st:&mut Stack,grads:&mut Vec<Value>)->Result<(),String>{
+        // This macro omits only JSON serialization, never stack pops,
+        // numeric checks, gradient creation/indexing, or paint-state changes.
+        macro_rules! draw_json {($($t:tt)*)=>{if self.capture_commands{json!($($t)*)}else{Value::Null}};}
         let cmd=match sub {
-            0=>{self.saves.push(self.state.clone());json!({"op":"save"})},
-            1=>{self.state=self.saves.pop().ok_or("restore underflow")?;json!({"op":"restore"})},
-            2=>json!({"op":"begin_path"}),3=>json!({"op":"close_path"}),
-            4|5=>{let [x,y]=st.numbers()?;json!({"op":if sub==4{"move_to"}else{"line_to"},"x":x,"y":y})},
-            6=>{let[cx,cy,x,y]=st.numbers()?;json!({"op":"quad_to","cx":cx,"cy":cy,"x":x,"y":y})},
-            7=>{let [x,y,r,a,b]=st.numbers()?;if r<0. {return Err("negative arc radius".into())}json!({"op":"arc","x":x,"y":y,"radius":r,"startAngle":a,"endAngle":b,"counterclockwise":false})},
-            8=>self.apply_fill(json!({"op":"fill"})),
-            9=>json!({"op":"stroke","alpha":self.state.alpha,"color":hex(self.state.stroke),"lineWidth":self.state.line_width}),
-            10=>{let [x,y,w,h]=st.numbers()?;self.apply_fill(json!({"op":"fill_rect","x":x,"y":y,"width":w,"height":h}))},
-            11=>json!({"op":"clip"}),
-            12=>{self.state.fill=st.pop()?.color()?;self.state.gradient=None;json!({"op":"set_fill","color":hex(self.state.fill)})},
-            13=>{self.state.stroke=st.pop()?.color()?;json!({"op":"set_stroke","color":hex(self.state.stroke)})},
-            14=>{let [w]=st.numbers()?;self.state.line_width=w;json!({"op":"set_line_width","width":w})},
-            15=>{let [a]=st.numbers()?;self.state.alpha=a.clamp(0.,1.);json!({"op":"set_alpha","alpha":self.state.alpha})},
+            0=>{self.saves.push(self.state.clone());draw_json!({"op":"save"})},
+            1=>{self.state=self.saves.pop().ok_or("restore underflow")?;draw_json!({"op":"restore"})},
+            2=>draw_json!({"op":"begin_path"}),3=>draw_json!({"op":"close_path"}),
+            4|5=>{let [x,y]=st.numbers()?;draw_json!({"op":if sub==4{"move_to"}else{"line_to"},"x":x,"y":y})},
+            6=>{let[cx,cy,x,y]=st.numbers()?;draw_json!({"op":"quad_to","cx":cx,"cy":cy,"x":x,"y":y})},
+            7=>{let [x,y,r,a,b]=st.numbers()?;if r<0. {return Err("negative arc radius".into())}draw_json!({"op":"arc","x":x,"y":y,"radius":r,"startAngle":a,"endAngle":b,"counterclockwise":false})},
+            8=>self.apply_fill(draw_json!({"op":"fill"})),
+            9=>draw_json!({"op":"stroke","alpha":self.state.alpha,"color":hex(self.state.stroke),"lineWidth":self.state.line_width}),
+            10=>{let [x,y,w,h]=st.numbers()?;self.apply_fill(draw_json!({"op":"fill_rect","x":x,"y":y,"width":w,"height":h}))},
+            11=>draw_json!({"op":"clip"}),
+            12=>{self.state.fill=st.pop()?.color()?;self.state.gradient=None;draw_json!({"op":"set_fill","color":hex(self.state.fill)})},
+            13=>{self.state.stroke=st.pop()?.color()?;draw_json!({"op":"set_stroke","color":hex(self.state.stroke)})},
+            14=>{let [w]=st.numbers()?;self.state.line_width=w;draw_json!({"op":"set_line_width","width":w})},
+            15=>{let [a]=st.numbers()?;self.state.alpha=a.clamp(0.,1.);draw_json!({"op":"set_alpha","alpha":self.state.alpha})},
             16=>{let[x0,y0,x1,y1]=st.numbers()?;st.push(Val::Grad(grads.len()));grads.push(json!({"type":"linear","x0":x0,"y0":y0,"x1":x1,"y1":y1,"stops":[]}));return Ok(())},
             17=>{let[x0,y0,r0,x1,y1,r1]=st.numbers()?;if r0<0.||r1<0. {return Err("negative gradient radius".into())} st.push(Val::Grad(grads.len()));grads.push(json!({"type":"radial","x0":x0,"y0":y0,"r0":r0,"x1":x1,"y1":y1,"r1":r1,"stops":[]}));return Ok(())},
             18=>{let c=st.pop()?.color()?;let[t]=st.numbers()?;let g=st.pop()?.grad()?;
                 grads.get_mut(g).ok_or("gradient index")?["stops"].as_array_mut().ok_or("gradient stops")?.push(json!({"offset":t.clamp(0.,1.),"color":hex(c)}));return Ok(())},
-            19=>{let g=st.pop()?.grad()?;self.state.gradient=Some(grads.get(g).ok_or("gradient index")?.clone());json!({"op":"set_fill_gradient","gradient":self.state.gradient})},
+            19=>{let g=st.pop()?.grad()?;self.state.gradient=Some(grads.get(g).ok_or("gradient index")?.clone());draw_json!({"op":"set_fill_gradient","gradient":self.state.gradient})},
             _=>return Err(format!("unknown DRAW subop {sub}"))
         };
         self.emit(cmd);Ok(())
@@ -99,7 +108,7 @@ impl<'a> VmContext<'a> {
                     0x05=>{let v=*locals.get(ins.operand as usize).ok_or("local index")?;if matches!(v,Val::Missing){return Err("uninitialized local".into())}s.push(v)},
                     0x06=>{let d=locals.get_mut(ins.operand as usize).ok_or("local index")?;let v=s.pop()?;if !matches!(d,Val::Missing)&&std::mem::discriminant(d)!=std::mem::discriminant(&v){return Err("local type changed".into())} *d=v},
                     0x07..=0x09=>{if ins.opcode==0x07{s.pop()?.num()?;}if ins.opcode==0x08{s.pop()?.vec()?;}s.empty()?;if self.saves.len()!=original_saves{return Err("unbalanced draw saves".into())}return Ok(true)},
-                    0x0a=>{let i=ins.operand.checked_sub(1).ok_or("output index")? as usize;let name=*OUTPUT_NAMES.get(i).ok_or("output index")?;outputs.insert(name,finite(s.pop()?.num()?)?);},
+                    0x0a=>{let i=ins.operand.checked_sub(1).ok_or("output index")? as usize;let name=*OUTPUT_NAMES.get(i).ok_or("output index")?;let v=finite(s.pop()?.num()?)?;if self.capture_commands{outputs.insert(name,v);}},
                     0x10..=0x14|0x1a|0x1d|0x1e=>{let b=s.pop()?.num()?;let a=s.pop()?.num()?;let n=match ins.opcode{0x10=>a+b,0x11=>a-b,0x12=>a*b,0x13=>a/b,0x14=>a%b,0x1a=>a.atan2(b),0x1d=>if b<a{b}else{a},_=>if a<b{b}else{a}};s.push(Val::Num(n))},
                     0x15..=0x19|0x1b|0x1c=>{let a=s.pop()?.num()?;let n=match ins.opcode{0x15=>-a,0x16=>a.abs(),0x17=>a.sqrt(),0x18=>a.sin(),0x19=>a.cos(),0x1b=>a.floor(),_=>(a+0.5).floor()};s.push(Val::Num(n))},
                     0x20..=0x25=>{let b=s.pop()?.num()?;let a=s.pop()?.num()?;s.push(Val::Bool(match ins.opcode{0x20=>a<b,0x21=>a<=b,0x22=>a>b,0x23=>a>=b,0x24=>a==b,_=>a!=b}))},
@@ -156,6 +165,21 @@ mod tests {
     fn num(x:f64)->Instruction{instr(1,0,x)}
     fn op(code:u16)->Instruction{instr(code,0,0.)}
     fn out(id:u32)->Instruction{instr(0xa,id,0.)}
+    #[test]fn collector_keeps_checks_and_caps(){
+        let inputs=[Val::Missing;INPUT_COUNT+1];let caps=["enabled".to_owned(),"disabled".to_owned()];
+        let cases=vec![
+            prog(vec![instr(0x50,0,0.),instr(0x5f,0,0.),instr(0x5f,1,0.),instr(0x5f,0,0.),instr(0x50,1,0.),op(9)]),
+            prog(vec![instr(0x50,1,0.),op(9)]),
+            prog(vec![num(0.),num(0.),num(-1.),num(0.),num(6.),instr(0x50,7,0.),op(9)]),
+            prog(vec![num(1.),num(0.),op(0x13),out(1),op(9)]),
+            prog(vec![num(1.),num(0.),op(0x13),num(0.),instr(0x50,4,0.),op(9)]),
+        ];
+        for p in cases{let mut full=VmContext::new(&inputs,&caps,&caps,&caps[..1],None);
+          let mut collect=VmContext::new(&inputs,&caps,&caps,&caps[..1],None).capabilities_only();
+          assert_eq!(full.run(&p).err(),collect.run(&p).err());
+          assert_eq!(full.active_capabilities,collect.active_capabilities);assert_eq!(full.skipped,collect.skipped);
+          assert!(collect.commands.is_empty());}
+    }
     #[test]fn numeric_and_vector_primitives(){
         let inputs=[Val::Missing;INPUT_COUNT+1];let mut vm=VmContext::new(&inputs,&[],&[],&[],None);
         let mut code=vec![];

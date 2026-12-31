@@ -144,7 +144,7 @@ impl RuntimeIndex{
             if rows.iter().any(|r|r.board!=0.||r.height!=0.||r.fold!=0.||r.tail_index>=0){None}
             else{
               let first=gait_rows.len();
-              gait_rows.extend(rows.iter().map(|r|r.pose.map(|n|n as f32)));
+              gait_rows.extend(rows.iter().map(|r|r.pose));
               seen.insert(frame_key,first);Some(first)
             }
           }
@@ -185,7 +185,7 @@ pub fn retained_gait_bytes()->Result<usize,String>{
  Ok(runtime_index()?.gait_rows.len()*std::mem::size_of::<[f32;70]>())
 }
 pub struct FrameRef<'a>{
- pub skin:&'a Skin,pub frame:&'a Frame,pub meta:ClipMeta,pub kind:usize,pub coat:u8,pub local:u32,
+ pub skin:&'a Skin,pub frame:Frame,pub meta:ClipMeta,pub kind:usize,pub coat:u8,pub local:u32,
 }
 /// Typed selection for foreground and bake rendering using their retained Arc.
 pub fn frame_for_id(pack:&Pack,id:u32)->Result<FrameRef<'_>,String>{
@@ -198,7 +198,7 @@ pub fn frame_for_id(pack:&Pack,id:u32)->Result<FrameRef<'_>,String>{
  let meta=packed_meta(kind,clip)?;
  if local>=meta.dirs*meta.count{return Err("local frame out of range".into())}
  let frame=pack.frames.get(clip.frame_start+local as usize).ok_or("frame index out of range")?;
- Ok(FrameRef{skin,frame,meta,kind,coat,local})
+ Ok(FrameRef{skin,frame:frame.widen(),meta,kind,coat,local})
 }
 
 #[derive(Clone,Copy,Debug,Eq,PartialEq)] pub enum ClipRole{Unknown,Idle,Locomotion,Push,Rest,Sleep,Wake,Recovery,Gesture,Action,Prop}

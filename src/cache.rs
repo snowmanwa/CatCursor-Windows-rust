@@ -28,7 +28,10 @@ static STAGING_SEQ:AtomicU64=AtomicU64::new(0);
 #[derive(Clone,Copy,Debug,Hash,PartialEq,Eq)] struct Target{coat:u8,scale:u64}
 impl Target{fn new(coat:u8,scale:f64)->Option<Self>{if coat>14||!scale.is_finite()||scale<=0.||scale>20.{return None}Some(Self{coat,scale:scale.to_bits()})}fn value(self)->f64{f64::from_bits(self.scale)}fn file(self)->String{format!("cat-{}-{:016x}.ccrp",self.coat,self.scale)}}
 #[derive(Clone,Copy)] struct Record{x:i32,y:i32,w:u32,h:u32,off:u64,len:u32}
-struct Disk{path:PathBuf,records:HashMap<u32,Record>}
+// The same validated read-only descriptor serves all LRU misses. A ready
+// Disk always owns its reader; only the coordinator's rare sharing fallback
+// temporarily drops it before publication. Cancel/target switch drops it.
+struct Disk{path:PathBuf,records:HashMap<u32,Record>,reader:Option<File>}
 struct Entry{frame:Rc<Frame>,used:u64,bytes:usize}
 struct Memory{entries:HashMap<(u32,u64),Entry>,bytes:usize,clock:u64,baked:bool,sleep:bool}
 impl Memory{
@@ -72,8 +75,18 @@ fn valid_dims(w:u32,h:u32)->bool{w>0&&h>0&&w<=MAX_IMAGE&&h<=MAX_IMAGE}
 fn png_size(data:&[u8],w:u32,h:u32)->bool{data.len()>=24&&data[..8]==[137,80,78,71,13,10,26,10]&&data[8..16]==[0,0,0,13,73,72,68,82]&&data[16..20]==w.to_be_bytes()&&data[20..24]==h.to_be_bytes()}
 fn encode(frame:&Frame)->Result<Vec<u8>,String>{if !valid_dims(frame.width,frame.height)||frame.pixels.len()!=frame.width as usize*frame.height as usize*4{return Err("invalid renderer frame".into())}let mut rgba=frame.pixels.clone();for p in rgba.chunks_exact_mut(4){p.swap(0,2)}let size=tiny_skia::IntSize::from_wh(frame.width,frame.height).ok_or("invalid frame size")?;let pix=tiny_skia::Pixmap::from_vec(rgba,size).ok_or("invalid pixel buffer")?;let bytes=pix.encode_png().map_err(|e|e.to_string())?;if bytes.len()>MAX_ENCODED{return Err("frame PNG too large".into())}Ok(bytes)}
 fn decode(data:&[u8],r:Record)->Result<Frame,String>{if !valid_dims(r.w,r.h)||!png_size(data,r.w,r.h){return Err("invalid cached PNG".into())}let pix=tiny_skia::Pixmap::decode_png(data).map_err(|e|e.to_string())?;if pix.width()!=r.w||pix.height()!=r.h{return Err("cache dimension mismatch".into())}let mut bgra=pix.take();for p in bgra.chunks_exact_mut(4){p.swap(0,2)}Frame::from_pixels(r.w,r.h,r.x,r.y,bgra)}
-fn inspect(path:&Path,t:Target)->Result<Disk,String>{let mut f=File::open(path).map_err(ioerr)?;let size=f.metadata().map_err(ioerr)?.len();if size>MAX_FILE||size<24{return Err("invalid cache length".into())}let mut magic=[0;8];f.read_exact(&mut magic).map_err(ioerr)?;if &magic!=MAGIC||size<HEADER_BYTES{return Err("unsupported cache header".into())}let ids=frame_ids(t.coat);if read_u32(&mut f)?!=t.coat as u32||read_u64(&mut f)?!=t.scale||read_u32(&mut f)?!=ids.len() as u32{return Err("unsupported cache header".into())}let mut digest=[0u8;64];f.read_exact(&mut digest).map_err(ioerr)?;if digest.as_slice()!=EMBEDDED_PACK_SHA256.as_bytes(){return Err("cache pack identity mismatch".into())}let mut records=HashMap::with_capacity(ids.len());for expected in ids{let id=read_u32(&mut f)?;let x=read_u32(&mut f)? as i32;let y=read_u32(&mut f)? as i32;let w=read_u32(&mut f)?;let h=read_u32(&mut f)?;let len=read_u32(&mut f)?;let off=f.stream_position().map_err(ioerr)?;let end=off.checked_add(len as u64).ok_or("cache overflow")?;if id!=expected||!valid_dims(w,h)||x.unsigned_abs()>4096||y.unsigned_abs()>4096||len<24||len as usize>MAX_ENCODED||end>size{return Err("invalid cache record".into())}let mut header=[0;24];f.read_exact(&mut header).map_err(ioerr)?;if !png_size(&header,w,h){return Err("invalid cache PNG header".into())}records.insert(id,Record{x,y,w,h,off,len});f.seek(SeekFrom::Start(end)).map_err(ioerr)?;}if f.stream_position().map_err(ioerr)?!=size{return Err("unexpected cache trailing data".into())}Ok(Disk{path:path.to_owned(),records})}
-impl Disk{fn load(&self,id:u32)->Result<Option<Frame>,String>{let Some(r)=self.records.get(&id).copied()else{return Ok(None)};let mut f=File::open(&self.path).map_err(ioerr)?;f.seek(SeekFrom::Start(r.off)).map_err(ioerr)?;let mut data=vec![0;r.len as usize];f.read_exact(&mut data).map_err(ioerr)?;decode(&data,r).map(Some)}}
+fn inspect(path:&Path,t:Target)->Result<Disk,String>{let mut f=File::open(path).map_err(ioerr)?;let size=f.metadata().map_err(ioerr)?.len();if size>MAX_FILE||size<24{return Err("invalid cache length".into())}let mut magic=[0;8];f.read_exact(&mut magic).map_err(ioerr)?;if &magic!=MAGIC||size<HEADER_BYTES{return Err("unsupported cache header".into())}let ids=frame_ids(t.coat);if read_u32(&mut f)?!=t.coat as u32||read_u64(&mut f)?!=t.scale||read_u32(&mut f)?!=ids.len() as u32{return Err("unsupported cache header".into())}let mut digest=[0u8;64];f.read_exact(&mut digest).map_err(ioerr)?;if digest.as_slice()!=EMBEDDED_PACK_SHA256.as_bytes(){return Err("cache pack identity mismatch".into())}let mut records=HashMap::with_capacity(ids.len());for expected in ids{let id=read_u32(&mut f)?;let x=read_u32(&mut f)? as i32;let y=read_u32(&mut f)? as i32;let w=read_u32(&mut f)?;let h=read_u32(&mut f)?;let len=read_u32(&mut f)?;let off=f.stream_position().map_err(ioerr)?;let end=off.checked_add(len as u64).ok_or("cache overflow")?;if id!=expected||!valid_dims(w,h)||x.unsigned_abs()>4096||y.unsigned_abs()>4096||len<24||len as usize>MAX_ENCODED||end>size{return Err("invalid cache record".into())}let mut header=[0;24];f.read_exact(&mut header).map_err(ioerr)?;if !png_size(&header,w,h){return Err("invalid cache PNG header".into())}records.insert(id,Record{x,y,w,h,off,len});f.seek(SeekFrom::Start(end)).map_err(ioerr)?;}if f.stream_position().map_err(ioerr)?!=size{return Err("unexpected cache trailing data".into())}Ok(Disk{path:path.to_owned(),records,reader:Some(f)})}
+impl Disk{
+ fn load(&mut self,id:u32)->Result<Option<Frame>,String>{
+  let Some(r)=self.records.get(&id).copied()else{return Ok(None)};
+  // No path reopen (or TOCTOU substitution) on a normal read. Seek and
+  // decode remain unchanged; malformed bytes on this open file still fail.
+  let f=self.reader.as_mut().ok_or("validated cache reader absent")?;
+  f.seek(SeekFrom::Start(r.off)).map_err(ioerr)?;
+  let mut data=vec![0;r.len as usize];f.read_exact(&mut data).map_err(ioerr)?;
+  decode(&data,r).map(Some)
+ }
+}
 fn prune(dir:&Path,keep:&Path){let Ok(entries)=fs::read_dir(dir)else{return};let mut items:Vec<_>=entries.flatten().filter_map(|e|{let p=e.path();let n=p.file_name()?.to_str()?;if !n.starts_with("cat-")||!n.ends_with(".ccrp"){return None}let m=e.metadata().ok()?;if !m.is_file(){return None}Some((m.modified().ok(),m.len(),p))}).collect();items.sort_by_key(|e|e.0);let mut bytes=items.iter().map(|x|x.1).sum::<u64>();let mut n=items.len();for (_,size,path) in items{if bytes<=MAX_DISK&&n<=8{break}if path!=keep&&fs::remove_file(path).is_ok(){bytes=bytes.saturating_sub(size);n-=1}}}
 // Once a staging file is created, remove it on every error/cancellation/panic.
 // The worker's catch_unwind keeps the UI state coherent and accepts the next job.
@@ -184,12 +197,23 @@ fn bake(s:&Shared,j:Job,dir:&Path)->Result<Disk,String>{
  // and rename; cancellation never joins or waits while holding the UI lock.
  {let _a=lock(s);if !active(s,j){return Err("cancelled".into())}
   if path.exists(){if let Ok(d)=inspect(&path,j.target){return Ok(d)}fs::remove_file(&path).map_err(ioerr)?}
-  fs::rename(&temp,&path).map_err(ioerr)?;
+  // Rust File's Windows default sharing includes FILE_SHARE_DELETE, so
+  // normally the validated staging descriptor follows the rename. A volume
+  // refusing open-file renames gets one close-and-retry; revalidation runs
+  // on the coordinator after releasing this lock, never on the UI thread.
+  if let Err(e)=fs::rename(&temp,&path){
+   if cfg!(windows)&&matches!(e.raw_os_error(),Some(5|32)){
+    d.reader.take();
+    fs::rename(&temp,&path).map_err(ioerr)?;
+   }else{return Err(ioerr(e))}
+  }
   // Retention must finish before a generation change and warm lookup.
   // An already-cancelled predecessor cannot prune the newly selected key.
   prune(dir,&path);
  }
- d.path=path;Ok(d)
+ d.path=path;
+ if d.reader.is_none(){return inspect(&d.path,j.target)}
+ Ok(d)
 }
 fn worker(s:Arc<Shared>,dir:Option<PathBuf>){
  loop{
@@ -316,7 +340,7 @@ impl FrameCache{
   if let Some(s)=self.transient_session.take(){self.canvas_history=s.canvas_history();drop(s);}
  }
  pub fn release_native(&mut self){self.end_gait_transition();if let Some(s)=self.session.as_mut(){s.release_surface();}}
- pub fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{let t=Target::new(0,scale).ok_or("invalid scale")?;let key=(id,t.scale);if self.baked&&self.disk.is_none(){self.poll();}if let Some(f)=self.mem.get(key){return Ok(f)}if self.baked{if self.target.map(|a|a.scale)==Some(t.scale){if let Some(d)=self.disk.as_ref(){match d.load(id){Ok(Some(f))=>{let f=Rc::new(f);self.mem.put(key,f.clone());return Ok(f)},Ok(None)=>{},Err(_)=>{self.disk=None;lock(&self.shared).status.state=3;}}}}}// An uncommon cache miss while a transient native session exists reuses it.
+ pub fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{let t=Target::new(0,scale).ok_or("invalid scale")?;let key=(id,t.scale);if self.baked&&self.disk.is_none(){self.poll();}if let Some(f)=self.mem.get(key){return Ok(f)}if self.baked{if self.target.map(|a|a.scale)==Some(t.scale){if let Some(d)=self.disk.as_mut(){match d.load(id){Ok(Some(f))=>{let f=Rc::new(f);self.mem.put(key,f.clone());return Ok(f)},Ok(None)=>{},Err(_)=>{self.disk=None;lock(&self.shared).status.state=3;}}}}}// An uncommon cache miss while a transient native session exists reuses it.
   // Avoid owning two foreground renderers simultaneously.
   let f=if let Some(s)=self.transient_session.as_mut(){Rc::new(s.render(id,t.value())?)}else{
    if self.session.is_none(){self.session=Some(render::RenderSession::with_canvas_history(self.canvas_history)?);}
@@ -457,6 +481,57 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
   assert_eq!(c.poll().state,2);
   assert_eq!(fs::read(root.join(a.file())).unwrap(),original);assert_eq!(fs::metadata(root.join(a.file())).unwrap().modified().unwrap(),stamp);
   assert_eq!(fs::read_dir(&root).unwrap().count(),2);drop(c);fs::remove_dir_all(root).unwrap();
+ }
+ // Synthetic exact-format packs exercise persisted PNG bytes and ownership,
+ // not the independent real-render SHA oracle (the native QA owns that).
+ fn io_fixture(label:&str)->(PathBuf,Target,Vec<u32>){
+  let root=std::env::temp_dir().join(format!("ccr-io-{label}-{}-{}",std::process::id(),STAGING_SEQ.fetch_add(1,Ordering::Relaxed)));
+  fs::create_dir_all(&root).unwrap();let t=Target::new(2,0.275).unwrap();let ids=frame_ids(t.coat);
+  let pngs=[encode(&Frame::from_pixels(2,1,-2,3,vec![11,22,33,255,44,55,66,255]).unwrap()).unwrap(),encode(&Frame::from_pixels(2,1,4,-5,vec![77,88,99,255,100,110,120,255]).unwrap()).unwrap()];
+  let mut f=BufWriter::new(File::create(root.join(t.file())).unwrap());write_header(&mut f,t,ids.len()).unwrap();
+  for (i,&id) in ids.iter().enumerate(){let k=i%2;let (x,y)=if k==0{(-2i32,3i32)}else{(4,-5)};let data=&pngs[k];for v in [id,x as u32,y as u32,2,1,data.len() as u32]{write_u32(&mut f,v).unwrap()}f.write_all(data).unwrap();}
+  f.flush().unwrap();drop(f);(root,t,ids)
+ }
+ #[test]fn persistent_reader_matches_independent_reopens_and_rejects_corruption(){
+  let (root,t,ids)=io_fixture("seek");let path=root.join(t.file());let mut disk=inspect(&path,t).unwrap();
+  assert!(disk.reader.is_some());assert!(disk.load(u32::MAX).unwrap().is_none());
+  // Read all exact bytes out of order; compare against prior open/seek path.
+  for &id in ids.iter().rev().chain(ids.iter()){
+   let r=disk.records[&id];let mut old=File::open(&path).unwrap();old.seek(SeekFrom::Start(r.off)).unwrap();let mut bytes=vec![0;r.len as usize];old.read_exact(&mut bytes).unwrap();let expected=decode(&bytes,r).unwrap();let actual=disk.load(id).unwrap().unwrap();
+   assert_eq!((actual.x,actual.y,actual.width,actual.height),(expected.x,expected.y,expected.width,expected.height));assert_eq!(actual.pixels,expected.pixels);
+  }
+  // Corruption in the held inode (not only a replaced path) still fails.
+  let id=ids[0];let r=disk.records[&id];let mut writer=OpenOptions::new().write(true).open(&path).unwrap();writer.seek(SeekFrom::Start(r.off)).unwrap();writer.write_all(&[0]).unwrap();writer.sync_all().unwrap();drop(writer);
+  assert_eq!(disk.load(id).err().unwrap(),"invalid cached PNG");assert!(inspect(&path,t).is_err());
+  drop(disk);fs::remove_dir_all(root).unwrap();
+ }
+ #[test]fn persistent_reader_rename_replacement_delete_and_prune(){
+  let (root,t,ids)=io_fixture("rename");let path=root.join(t.file());let staged=root.join("staging-test.tmp");
+  // Validate a staging reader, then transfer across an ordinary publication.
+  fs::rename(&path,&staged).unwrap();let mut d=inspect(&staged,t).unwrap();let expected=d.load(ids[0]).unwrap().unwrap().pixels;
+  fs::rename(&staged,&path).unwrap();d.path=path.clone();assert_eq!(d.load(ids[0]).unwrap().unwrap().pixels,expected);
+  // Same descriptor keeps immutable bytes when the name is replaced.
+  let moved=root.join("old-valid.tmp");fs::rename(&path,&moved).unwrap();fs::write(&path,b"not a cache").unwrap();
+  assert!(inspect(&path,t).is_err());assert_eq!(d.load(ids[0]).unwrap().unwrap().pixels,expected);
+  fs::remove_file(&path).unwrap();fs::remove_file(&moved).unwrap();assert_eq!(d.load(ids[0]).unwrap().unwrap().pixels,expected);
+  drop(d);
+  // Retention must not be blocked by our reader on Windows (share-delete).
+  let (pr,t2,keys)=io_fixture("prune");let old=pr.join(t2.file());let mut d=inspect(&old,t2).unwrap();let expected=d.load(keys[0]).unwrap().unwrap().pixels;
+  OpenOptions::new().write(true).open(&old).unwrap().set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH+Duration::from_secs(10_000))).unwrap();
+  let mut keep=PathBuf::new();for i in 0..8{let p=pr.join(format!("cat-prune-{i}.ccrp"));fs::write(&p,b"unused fixture").unwrap();keep=p;}
+  prune(&pr,&keep);
+  assert!(File::open(&old).is_err());assert_eq!(d.load(keys[0]).unwrap().unwrap().pixels,expected);
+  drop(d);assert_eq!(fs::read_dir(&pr).unwrap().count(),8);fs::remove_dir_all(pr).unwrap();fs::remove_dir_all(root).unwrap();
+ }
+ #[test]fn persistent_reader_lifecycle_switch_cancel_and_drop(){
+  let (root,a,ids)=io_fixture("lifecycle");let mut c=FrameCache::new();c.set_baked(true);c.set_target_at(a,Some(root.clone()));assert_eq!(c.poll().state,2);assert!(c.disk.as_ref().unwrap().reader.is_some());assert!(!c.diagnostic_resources().0);
+  c.frame(ids[0],a.value()).unwrap();let other=Target::new(a.coat,0.39).unwrap();let mut bytes=fs::read(root.join(a.file())).unwrap();bytes[12..20].copy_from_slice(&other.scale.to_le_bytes());fs::write(root.join(other.file()),bytes).unwrap();
+  c.set_target_at(other,Some(root.clone()));assert_eq!(c.poll().state,2);assert_eq!(c.disk.as_ref().unwrap().path,root.join(other.file()));
+  // Switch and cancel release the former descriptor: opening a Windows
+  // delete-denying exclusive handle after cancellation must succeed.
+  fs::remove_file(root.join(a.file())).unwrap();c.frame(ids[0],other.value()).unwrap();c.cancel();assert!(c.disk.is_none());assert_eq!(c.poll().state,0);
+  #[cfg(windows)] {use std::os::windows::fs::OpenOptionsExt;let _exclusive=OpenOptions::new().read(true).share_mode(0).open(root.join(other.file())).unwrap();}
+  fs::remove_file(root.join(other.file())).unwrap();drop(c);fs::remove_dir_all(root).unwrap();
  }
  #[test]fn disabling_cancels_without_disk(){let mut c=FrameCache::new();c.set_target(3,1.0);assert_eq!(c.poll().state,0);assert!(!c.worker_started);c.cancel();assert_eq!(c.poll().state,0);}
 }

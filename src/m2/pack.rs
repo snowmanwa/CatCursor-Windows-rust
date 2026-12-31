@@ -1,6 +1,6 @@
 //! CatCursor spec-v1.0 CCPACK reader and static CCIR validator.
 //! Normative layout: upstream 583fa37 spec/SPEC.md, schemas/pack.schema.json, HOOK_IR.md.
-//! The independently implemented decoder preserves every f32 payload value as an exact f64 widening.
+//! The independently implemented decoder preserves original f32 payload bits, widening selected values exactly to f64 before computation.
 use std::collections::{BTreeMap, HashSet};
 use flate2::{Decompress, FlushDecompress, Status};
 use serde_json::Value;
@@ -13,8 +13,8 @@ const ROLES: &[&str] = &["idle","locomotion","push","rest","sleep","wake","recov
 
 #[derive(Clone,Debug)]
 pub struct Pack {
-    pub minor: u16, pub skins: Vec<Skin>, pub clips: Vec<Clip>, pub frames: Vec<Frame>,
-    pub tails: Vec<[f64;39]>, pub contracts: Vec<Contract>,
+    pub minor: u16, pub skins: Vec<Skin>, pub clips: Vec<Clip>, pub frames: Vec<PackedFrame>,
+    pub tails: Vec<[f32;39]>, pub contracts: Vec<Contract>,
     pub capability_refs: Vec<String>, pub capabilities: Vec<Capability>,
     pub hooks: Vec<HookProgram>, pub specs: Option<Value>,
     pub event_slots: Vec<EventSlot>, pub event_candidates: Vec<EventCandidate>,
@@ -28,7 +28,13 @@ pub struct Skin {
 }
 #[derive(Clone,Debug)]
 pub struct Clip { pub id:String,pub contract_index:usize,pub frame_start:usize,pub frame_count:usize,pub duration:f64,pub looped:bool }
+/// Stored wire values; no f32 arithmetic is performed on these fields.
 #[derive(Clone,Debug)]
+pub struct PackedFrame { pub pose:[f32;70],pub board:f32,pub height:f32,pub fold:f32,pub tail_index:i32 }
+impl PackedFrame {
+    pub fn widen(&self)->Frame { Frame {pose:self.pose.map(f64::from),board:f64::from(self.board),height:f64::from(self.height),fold:f64::from(self.fold),tail_index:self.tail_index} }
+}
+#[derive(Clone,Copy,Debug)]
 pub struct Frame { pub pose:[f64;70],pub board:f64,pub height:f64,pub fold:f64,pub tail_index:i32 }
 #[derive(Clone,Debug)]
 pub struct Contract { pub id:String,pub role:String,pub placement:String,pub gait_family:String,pub transition:String,pub version:u16 }
@@ -50,7 +56,7 @@ fn u32_at(b:&[u8],p:usize)->u32 { u32::from_le_bytes(b[p..p+4].try_into().unwrap
 fn usize_at(b:&[u8],p:usize)->usize { u32_at(b,p) as usize }
 fn u64_at(b:&[u8],p:usize)->u64 { u64::from_le_bytes(b[p..p+8].try_into().unwrap()) }
 fn f64_at(b:&[u8],p:usize)->f64 { f64::from_bits(u64_at(b,p)) }
-fn f32_at(b:&[u8],p:usize)->f64 { f32::from_bits(u32_at(b,p)) as f64 }
+fn f32_at(b:&[u8],p:usize)->f32 { f32::from_bits(u32_at(b,p)) }
 fn check(ok:bool,code:&str)->Result<()> { if ok { Ok(()) } else { Err(code.into()) } }
 fn bounded(start:usize,count:usize,max:usize)->bool { start<=max && count<=max-start }
 fn zeros(b:&[u8])->bool { b.iter().all(|&x|x==0) }
@@ -168,7 +174,7 @@ impl Pack {
             let board=f32_at(r,280); let height=f32_at(r,284); let fold=f32_at(r,288); let tail_index=u32_at(r,292) as i32;
             check(pose.iter().chain([&board,&height,&fold]).all(|x|x.is_finite()),"non_finite_number: FRAMES")?;
             check(tail_index==-1 || (tail_index>=0&&(tail_index as usize)<tails.len()),"bad_reference: frame tail index")?;
-            frames.push(Frame{pose,board,height,fold,tail_index});
+            frames.push(PackedFrame{pose,board,height,fold,tail_index});
         }
         let mut contracts=Vec::new();let mut ids=HashSet::new();
         for r in sec(0x22).data.chunks_exact(32) {

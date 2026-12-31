@@ -62,6 +62,17 @@ jobs:
           cargo run --locked --release --example v09_smoothed_asset_probe | tee m2-evidence/transient-after.json
           python -c 'import json; a=json.load(open("m2-evidence/transient-before.json")); b=json.load(open("m2-evidence/transient-after.json")); assert a["sessions"]==b["sessions"]==180 and a["samples"]==b["samples"]==540 and a["newPackLoads"]==180 and b["newPackLoads"]==0 and not a["packLoadedAfter"] and not b["packLoadedAfter"] and a["sha256"]==b["sha256"],(a,b)'
           cargo test --locked --release --bin CatCursorRust
+      - name: Independently compare combined packed-pool and capability evaluator paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/v09-opt-base" 9453aaf5eb519cad56bd6530009231ab72d57db2
+          for x in v09_f32_frame_probe v09_eval_perf_probe v09_metadata_alloc_probe; do
+            cp "examples/$x.rs" "$RUNNER_TEMP/v09-opt-base/examples/"
+            cargo run --locked --release --manifest-path "$RUNNER_TEMP/v09-opt-base/Cargo.toml" --example "$x" | tee "m2-evidence/$x-before.json"
+            cargo run --locked --release --example "$x" | tee "m2-evidence/$x-after.json"
+          done
+          python qa/v09/verify-opt-probes.py m2-evidence
       - name: Run official-pack data-driven native commands test
         if: always() && steps.linux_build.outcome == 'success'
         shell: bash

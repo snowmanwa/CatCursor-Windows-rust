@@ -14,7 +14,7 @@ use serde_json::{Value,json,Map};
 
 pub struct FrameEval<'a> {
     pub skin:&'a Skin,
-    pub frame:&'a Frame,
+    pub frame:Frame,
     pub raw_pose:Pose,
     pub modified_pose:Pose,
     pub spec:AnimalSpec, // pack render spec; for legacy all-skins packs see note below
@@ -116,14 +116,14 @@ pub fn frame_eval<'a>(pack:&'a Pack, req:&Value)->Result<FrameEval<'a>,String>{
     if frame_no>=count{return Err("frame out of range".into())}
     let i=clip.frame_start.checked_add(yaw_index.checked_mul(count).ok_or("frame overflow")?).and_then(|x|x.checked_add(frame_no)).ok_or("frame overflow")?;
     let frame=pack.frames.get(i).ok_or("frame index out of range")?;
-    build_frame_eval(pack,skin,frame,yaw_index,direction,frame_no,None)
+    build_frame_eval(pack,skin,frame.widen(),yaw_index,direction,frame_no,None,true)
 }
 
 // The same independent evaluation path handles adapter requests and the
 // actual application's typed frame selection. An interpolated gait uses its
 // current f64 pose channels and has no stored-frame tail override.
-fn build_frame_eval<'a>(pack:&'a Pack,skin:&'a Skin,frame:&'a Frame,
-    yaw_index:usize,direction:usize,frame_no:usize,override_pose:Option<&[f64;70]>)
+fn build_frame_eval<'a>(pack:&'a Pack,skin:&'a Skin,frame:Frame,
+    yaw_index:usize,direction:usize,frame_no:usize,override_pose:Option<&[f64;70]>,geometry_required:bool)
     ->Result<FrameEval<'a>,String>{
     let mut raw_pose=Pose::default();
     let channels=override_pose.unwrap_or(&frame.pose);
@@ -151,20 +151,20 @@ fn build_frame_eval<'a>(pack:&'a Pack,skin:&'a Skin,frame:&'a Frame,
     }else{(base,hooks)};
     let sk_spec=if production{render_spec}else{fill_spec(sk_base,animal,coat)};
     let mut modified_pose=raw_pose;
-    if let Some(h)=sk_hooks{h.pose(&mut modified_pose,&sk_spec);}
+    if geometry_required{if let Some(h)=sk_hooks{h.pose(&mut modified_pose,&sk_spec);}}
     // The canonical v1 skeleton transform clamps the explicit squash channel
     // to [0.4,2] before constructing the root matrix. The legacy solver maps
     // 0 to the UI's missing/default 1.0, which differs for a valid zero channel.
     modified_pose.root.squash=modified_pose.root.squash.clamp(0.4,2.0);
-    let mut skeleton=solveSkeleton(&modified_pose,&sk_spec,sk_hooks);
+    let mut skeleton=if geometry_required{solveSkeleton(&modified_pose,&sk_spec,sk_hooks)}else{Skeleton::default()};
     if override_pose.is_none()&&frame.tail_index>=0 {
         let t=pack.tails.get(frame.tail_index as usize).ok_or("tail reference out of range")?;
-        skeleton.tail=std::array::from_fn(|i|v3(t[3*i],t[3*i+1],t[3*i+2]));
+        skeleton.tail=std::array::from_fn(|i|v3(f64::from(t[3*i]),f64::from(t[3*i+1]),f64::from(t[3*i+2])));
     }
     Ok(FrameEval{skin,frame,raw_pose,modified_pose,spec:render_spec,skeleton,hooks,yaw_index,direction,frame_no})
 }
 
-fn make_inputs(pack:&Pack, x:&FrameEval<'_>)->[Val;INPUT_COUNT+1]{
+fn make_inputs(pack:&Pack, x:&FrameEval<'_>,production:bool)->[Val;INPUT_COUNT+1]{
     let mut vals=[Val::Missing;INPUT_COUNT+1];
     vals[1]=Val::Num(1.);
     let coat=pack.coat_spec(x.skin);
@@ -183,7 +183,7 @@ fn make_inputs(pack:&Pack, x:&FrameEval<'_>)->[Val;INPUT_COUNT+1]{
         s.legFL.paw,s.legFR.paw,s.legBL.paw,s.legBR.paw,
         s.earL.tip,s.earR.tip,s.earL.base,s.earR.base,s.tail[0],s.tail[3],s.tail[6],s.tail[12]];
     for (i,v) in points.into_iter().enumerate(){vals[16+i]=Val::Vec(v);}
-    let dims=fill_spec(AnimalSpec::default(),pack.animal_spec(x.skin),None);
+    let dims=if production{x.spec}else{fill_spec(AnimalSpec::default(),pack.animal_spec(x.skin),None)};
     let sc=if x.skin.animal_scale==0.{1.}else{x.skin.animal_scale};
     let numbers=[dims.skull.x,dims.skull.y,dims.skull.z,dims.tailN,dims.tailLen,dims.tailR0,dims.tailR1,
         0.374606593415912,0.9271838545667874,std::f64::consts::TAU,sc];
@@ -245,18 +245,21 @@ pub struct ProductionFrame<'a>{
     pub skipped_capabilities:Vec<String>,
 }
 
-fn production_effects(pack:&Pack,x:&FrameEval<'_>,capabilities:&[String])->Result<(Vec<String>,Vec<String>),String>{
+/// Geometry is required by any explicit skeleton input or implicit geometry
+/// primitive. All selected programs are still executed and validated.
+fn geometry_required(programs:&[&HookProgram])->bool{
+    programs.iter().any(|p|p.instructions.iter().any(|i|
+        (i.opcode==0x04&&(16..=42).contains(&i.operand))||matches!(i.opcode,0x43..=0x45)))
+}
+fn production_effects(pack:&Pack,x:&FrameEval<'_>,capabilities:&[String],programs:&[&HookProgram])->Result<(Vec<String>,Vec<String>),String>{
     if x.hooks.is_none(){return Err(format!("no native engine morphology for {}",x.skin.key));}
     if !has_skin_entry(pack,x.skin){return Err(format!("production skin {} missing authoritative SPECS.skinSpecs",x.skin.key));}
-    let inputs=make_inputs(pack,x);
+    if programs.is_empty(){return Ok((Vec::new(),Vec::new()));}
+    let inputs=make_inputs(pack,x,true);
     let caps:Vec<String>=pack.capabilities.iter().map(|c|c.id.clone()).collect();
-    let mut vm=VmContext::new(&inputs,&caps,pack.capabilities_for(x.skin),capabilities,None);
-    for h in hooks_for(pack,x.skin){vm.run(h)?;}
-    let mut active_capabilities=Vec::<String>::new();
-    for cmd in &vm.commands{
-      if cmd["op"]=="capability"{if let Some(id)=cmd["capability"].as_str(){if !active_capabilities.iter().any(|x|x==id){active_capabilities.push(id.to_owned());}}}
-    }
-    Ok((active_capabilities,vm.skipped))
+    let mut vm=VmContext::new(&inputs,&caps,pack.capabilities_for(x.skin),capabilities,None).capabilities_only();
+    for h in programs{vm.run(h)?;}
+    Ok((vm.active_capabilities,vm.skipped))
 }
 
 fn production_impl<'a>(pack:&'a Pack,id:u32,capabilities:&[String],override_pose:Option<&[f64;70]>)->Result<ProductionFrame<'a>,String>{
@@ -267,8 +270,9 @@ fn production_impl<'a>(pack:&'a Pack,id:u32,capabilities:&[String],override_pose
     let direction=f.meta.dirs as usize;
     let yaw_index=(f.local/f.meta.count)as usize;
     let frame_no=(f.local%f.meta.count)as usize;
-    let x=build_frame_eval(pack,f.skin,f.frame,yaw_index,direction,frame_no,override_pose)?;
-    let (active_capabilities,skipped_capabilities)=production_effects(pack,&x,capabilities)?;
+    let programs=hooks_for(pack,f.skin);
+    let x=build_frame_eval(pack,f.skin,f.frame,yaw_index,direction,frame_no,override_pose,geometry_required(&programs))?;
+    let (active_capabilities,skipped_capabilities)=production_effects(pack,&x,capabilities,&programs)?;
 
     // Upstream v1.9 graphics.h seeds classic-only auxiliary channels
     // (reaction, folded-ear gravity and small-animal extras) from its existing
@@ -315,8 +319,9 @@ pub fn production_smoothed_from_index(id:u32,capabilities:&[String],channels:&[f
  let skin=data.skin(key).ok_or("missing verified smoothed skin")?;
  let frame=Frame{pose:target,board:0.,height:0.,fold:0.,tail_index:-1};
  let direction=meta.dirs as usize;let yaw_index=(local/meta.count)as usize;let frame_no=(local%meta.count)as usize;
- let x=build_frame_eval(data,skin,&frame,yaw_index,direction,frame_no,Some(channels))?;
- let (active_capabilities,skipped_capabilities)=production_effects(data,&x,capabilities)?;
+ let programs=hooks_for(data,skin);
+ let x=build_frame_eval(data,skin,frame,yaw_index,direction,frame_no,Some(channels),geometry_required(&programs))?;
+ let (active_capabilities,skipped_capabilities)=production_effects(data,&x,capabilities,&programs)?;
  Ok(SmoothedProductionFrame{skin,raw_pose:x.raw_pose,spec:x.spec,active_capabilities,skipped_capabilities})
 }
 
@@ -389,7 +394,7 @@ mod production_tests{
 
 pub fn evaluate(pack:&Pack,req:&Value,capabilities:&[String])->Result<Evaluation,String>{
     let x=frame_eval(pack,req)?;
-    let inputs=make_inputs(pack,&x);
+    let inputs=make_inputs(pack,&x,false);
     let caps:Vec<_>=pack.capabilities.iter().map(|c|c.id.clone()).collect();
     let requested:Option<Vec<String>>=req["useCapabilities"].as_array().map(|a|a.iter().filter_map(|v|v.as_str().map(str::to_owned)).collect());
     let mut vm=VmContext::new(&inputs,&caps,pack.capabilities_for(x.skin),capabilities,requested.as_deref());
