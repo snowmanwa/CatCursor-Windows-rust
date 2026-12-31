@@ -23,6 +23,7 @@ jobs:
       - name: Match Cargo, lockfile, PE resources and candidate branch
         id: version
         run: |
+          python -B -m unittest discover -s qa/release -p 'test_candidate.py' -v
           python qa/release/version.py --branch "$GITHUB_REF_NAME" --github-output "$GITHUB_OUTPUT"
   native:
     needs: version
