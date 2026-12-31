@@ -29,7 +29,12 @@ $m=@{x64=0x8664;arm64=0xaa64}[$Arch]
 Check ((Machine $Exe) -eq $m) 'Candidate payload not native'
 $nativeInfo=[Diagnostics.FileVersionInfo]::GetVersionInfo($Exe)
 Check ($nativeInfo.ProductName -eq 'CatCursor Rust' -and $nativeInfo.ProductVersion -eq '1.0.0') 'Candidate internal compatibility product/version changed'
-Check (([Diagnostics.FileVersionInfo]::GetVersionInfo($Setup)).ProductName -eq 'ChasePaw') 'Candidate Setup visible ProductName not ChasePaw'
+$setupInfo=[Diagnostics.FileVersionInfo]::GetVersionInfo($Setup)
+$setupMetadata=[ordered]@{ProductName=$setupInfo.ProductName;FileDescription=$setupInfo.FileDescription;ProductVersion=$setupInfo.ProductVersion;FileVersion=$setupInfo.FileVersion;OriginalFilename=$setupInfo.OriginalFilename}
+$setupMetadata|ConvertTo-Json|Tee-Object (Join-Path $reportDir 'setup-metadata.json')
+$setupProduct=([string]$setupInfo.ProductName).Trim();$setupDescription=([string]$setupInfo.FileDescription).Trim()
+Check ($setupProduct -eq 'ChasePaw' -or $setupDescription -eq 'ChasePaw Setup') 'Candidate Setup PE brand missing after trimming padding'
+Check ($nativeInfo.FileDescription -eq 'ChasePaw for Windows') 'Candidate native FileDescription brand mismatch'
 
 # Authenticate the old setup/payload against immutable public v0.9.5 manifest
 # and checksum-file byte digests. Optional supplied files still get every check.

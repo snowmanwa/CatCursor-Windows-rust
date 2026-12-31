@@ -1,4 +1,4 @@
-name: ChasePaw v1.0.0 verified dual-architecture release packaging (no publication)
+name: ChasePaw v1.0.0 verified dual-architecture release packaging (candidate retry; no publication)
 on:
   push:
     branches: ['candidate/chasepaw-v1.0.0']
