@@ -1,0 +1,330 @@
+name: v1.0.1 final combination exact native regression
+on:
+  push:
+    branches: ['opt/v101-final-strict-qa']
+    paths: ['.github/workflows/qa-v101-final-strict.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: chasepaw-v101-final-strict-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, arch: x64, target: x86_64-pc-windows-msvc}
+          - {runner: windows-11-arm, arch: arm64, target: aarch64-pc-windows-msvc}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Frozen source and actual native runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $source='7e6babe758d5922876f98814ebe9b030e9f1ea34'
+          git merge-base --is-ancestor $source HEAD
+          if($LASTEXITCODE -ne 0){throw 'exact final optimization source is not ancestor'}
+          $delta=@(git diff --name-only $source HEAD)
+          $allowed=@('qa/v101/final-arm-scroll-proof.rs','.github/workflows/qa-v101-final-strict.yml')
+          if($delta.Count -ne 2 -or @($delta|Where-Object{$_ -notin $allowed}).Count -ne 0){throw 'non-QA source drift after final combination freeze'}
+          git diff --exit-code $source HEAD -- src Cargo.toml Cargo.lock build.rs resources assets
+          if($LASTEXITCODE -ne 0){throw 'final production source mismatch'}
+          $arch=if('${{ matrix.arch }}' -eq 'arm64'){'Arm64'}else{'X64'}
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $arch){throw 'native runner mismatch'}
+          New-Item -ItemType Directory evidence|Out-Null
+          $source|Set-Content evidence/source.txt
+          git rev-parse HEAD | Set-Content evidence/marker.txt
+          Get-CimInstance Win32_OperatingSystem|Select Caption,Version,BuildNumber|ConvertTo-Json|Set-Content evidence/os.json
+          Get-CimInstance Win32_Processor|Select Name,NumberOfCores,NumberOfLogicalProcessors|ConvertTo-Json|Set-Content evidence/cpu.json
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - name: Retrieve exact successful final trial native bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory native-bins|Out-Null
+          $arch='${{ matrix.arch }}'
+          $product='7e6babe758d5922876f98814ebe9b030e9f1ea34'; $buildCommit='e3aa92c5e688c07152d592f3dbe2532f2d24b851'
+          $frozen='8a7ebbd55082d1dd627bdc917dbf86eb40d0a99b'; $buildRun=52974747383
+          $archPins=@{
+            x64=@{id=18333657382;digest='sha256:fb15a31beacafd25a62be6371013ccf82dadb0b0f3804c46b68f169f4212588c';sha='1ebd57bf7936e5417df43f19280b49b33488c1ddf516951a259152b929ac5a60';bytes=5424128;pe='0x8664'}
+            arm64=@{id=18334715474;digest='sha256:e3ccb02ce0891eb7e90fb1d421f1ddcd8f631d77e1c4320b0b0dbcb59516b309';sha='42408dea9d7d0183d33cf1861d0f394452a57efa3b555ba8340fe3b39b855fa4';bytes=5014528;pe='0xaa64'}
+          }
+          $pin=$archPins[$arch]
+          $raw=gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$buildRun"
+          if($LASTEXITCODE -ne 0){throw 'final native run missing'}
+          $run=$raw|ConvertFrom-Json
+          if($run.head_sha -ne $buildCommit -or $run.conclusion -ne 'success'){throw 'Combined build run identity mismatch'}
+          $run|ConvertTo-Json -Depth 8|Set-Content evidence/build-run.json
+          $raw=gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$buildRun/artifacts?per_page=100"
+          if($LASTEXITCODE -ne 0){throw 'native final artifact lookup failed'}
+          $name="chasepaw-v101-finaltest-$arch"
+          $artifact=@(($raw|ConvertFrom-Json).artifacts|Where-Object{$_.id -eq $pin.id -and $_.name -eq $name -and $_.digest -eq $pin.digest -and !$_.expired})
+          if($artifact.Count -ne 1){throw 'pinned combined native artifact mismatch'}
+          $folder=Join-Path $env:RUNNER_TEMP "v101-final-strict-$arch"
+          gh run download $buildRun --repo $env:GITHUB_REPOSITORY --name $name --dir $folder
+          if($LASTEXITCODE -ne 0){throw 'native final artifact download failed'}
+          $proofs=@(Get-ChildItem -Recurse -File -LiteralPath $folder -Filter 'build-proof.json')
+          $exes=@(Get-ChildItem -Recurse -File -LiteralPath $folder -Filter 'CatCursorRust.exe')
+          if($proofs.Count -ne 1 -or $exes.Count -ne 1){throw 'bad native final file set'}
+          $p=Get-Content -Raw $proofs[0].FullName|ConvertFrom-Json
+          if($p.scope -ne 'Combined DIB/input/pump/clip-index optimization finaltest only, not a release candidate' -or $p.version -ne '1.0.1' -or $p.architecture -ne $arch -or $p.pe_machine -ne $pin.pe -or $p.source_commit -ne $product -or $p.baseline_source_commit -ne $frozen -or $p.workflow_commit -ne $buildCommit -or $p.native_tests_passed -ne 198 -or $p.dynamic_msvc_runtime -ne $false -or $p.published -ne $false -or $p.exe.name -ne 'CatCursorRust.exe' -or $p.exe.sha256 -ne $pin.sha -or [long]$p.exe.bytes -ne $pin.bytes){throw 'final build proof mismatch'}
+          if($exes[0].Length -ne $pin.bytes -or (Get-FileHash $exes[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pin.sha){throw 'final exact executable SHA/size mismatch'}
+          Copy-Item $exes[0].FullName "native-bins/ChasePaw-v1.0.1-Windows-$arch.exe"
+          Copy-Item $proofs[0].FullName evidence/final-build-proof.json
+          [ordered]@{source_commit=$product;workflow_commit=$buildCommit;run=$buildRun;artifact_id=$pin.id;artifact_digest=$pin.digest;exe_sha256=$pin.sha;exe_bytes=$pin.bytes;published=$false}|ConvertTo-Json|Set-Content evidence/final-artifact.json
+      - name: Build fresh independent native probes only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          ./qa/v092/init-msvc.ps1 -TargetArch '${{ matrix.arch }}'
+          rustc -vV | Set-Content evidence/rust.txt
+          Copy-Item qa/v101/render-proof.rs examples/v101_render_proof.rs
+          Copy-Item qa/v101/bake-proof.rs examples/v101_bake_proof.rs
+          if('${{ matrix.arch }}' -eq 'arm64'){Copy-Item qa/v101/final-arm-scroll-proof.rs examples/v081_scroll_qa.rs -Force}
+          cargo build --locked --release --target '${{ matrix.target }}' --example v101_render_proof --example v101_bake_proof --example v081_native_live_qa --example v081_scroll_qa --example ui_contract_qa 2>&1 | Tee-Object evidence/build.log
+          if($LASTEXITCODE -ne 0){throw 'native probe build failed'}
+          $target="target/${{ matrix.target }}/release"
+          Copy-Item "$target/examples/v101_render_proof.exe","$target/examples/v101_bake_proof.exe","$target/examples/v081_native_live_qa.exe","$target/examples/v081_scroll_qa.exe","$target/examples/ui_contract_qa.exe" native-bins/
+          Get-ChildItem native-bins -File|Get-FileHash -Algorithm SHA256|ConvertTo-Json|Set-Content evidence/bin-sha256.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-v101-evidence-${{ matrix.arch }}
+          path: evidence/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-v101-${{ matrix.arch }}
+          path: native-bins/
+          if-no-files-found: error
+  ui:
+    needs: native
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, arch: x64}
+          - {runner: windows-11-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-v101-${{ matrix.arch }}
+          path: native-bins
+      - name: Real native settings, scrollbar, keyboard and controls
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $target=(Resolve-Path "native-bins").Path
+          $env:LOCALAPPDATA=Join-Path $env:RUNNER_TEMP 'v101-ui-profile'
+          New-Item -ItemType Directory $env:LOCALAPPDATA|Out-Null
+          $ui=(New-Item -ItemType Directory ui-evidence).FullName
+          Push-Location $ui
+          try{
+            & "$target/v081_native_live_qa.exe" 2>&1 | Tee-Object native-live.log
+            if($LASTEXITCODE -ne 0){throw 'native live settings failed'}
+            & "$target/ui_contract_qa.exe" 2>&1 | Tee-Object controls.log
+            if($LASTEXITCODE -ne 0){throw 'native settings controls failed'}
+            if('${{ matrix.arch }}' -eq 'arm64'){
+              & "$target/v081_scroll_qa.exe" window-only "$ui/scroll" 2>&1 | Tee-Object scroll.log
+              if($LASTEXITCODE -ne 0){throw 'ARM64 HWND/PrintWindow behavior failed'}
+              'ARM64 desktop compositor and actual foreground keyboard UNTESTED; window-only HWND/layout/keyboard-thread and PrintWindow are separate evidence.'|Set-Content scope.txt
+            }else{
+              & "$target/v081_scroll_qa.exe" fixed "$ui/scroll" 2>&1 | Tee-Object scroll.log
+              if($LASTEXITCODE -ne 0){throw 'x64 native scroll/keyboard DPI/theme proof incomplete; inspect logs'}
+            }
+          }finally{Pop-Location}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-v101-${{ matrix.arch }}
+          path: ui-evidence/
+  strict:
+    needs: native
+    runs-on: windows-2025
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-v101-x64
+          path: native-bins
+      - name: Fresh x64 command BGRA crop comparison
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          python qa/v101/verify-render.py prepare --folder strict --shard ${{ matrix.shard }} --shards 6
+          if($LASTEXITCODE -ne 0){throw 'frozen public oracle verification failed'}
+          & ./native-bins/v101_render_proof.exe strict/inputs.jsonl strict/actual.jsonl
+          if($LASTEXITCODE -ne 0){throw 'fresh native render failed'}
+          python qa/v101/verify-render.py strict --folder strict --shard ${{ matrix.shard }} --shards 6
+          if($LASTEXITCODE -ne 0){
+            Get-Content strict/failed-inputs.jsonl -TotalCount 6 | Set-Content -Encoding utf8 strict/capture-inputs.jsonl
+            & ./native-bins/v101_render_proof.exe strict/capture-inputs.jsonl strict/capture-results.jsonl strict/first-failures
+            throw 'strict native SHA mismatch; raw candidate buffers and frozen inputs retained'
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: strict-${{ matrix.shard }}
+          path: strict/
+  transitions:
+    needs: native
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, arch: x64}
+          - {runner: windows-11-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-v101-${{ matrix.arch }}
+          path: native-bins
+      - name: Full 540 same-ISA commands and typed operands plus BGRA crop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory transition|Out-Null
+          & ./native-bins/v101_render_proof.exe --transitions transition/first.jsonl
+          if($LASTEXITCODE -ne 0){throw 'native transition failure'}
+          if('${{ matrix.arch }}' -eq 'arm64'){
+            & ./native-bins/v101_render_proof.exe --transitions transition/repeat.jsonl
+            if($LASTEXITCODE -ne 0){throw 'independent ARM64 repeat failed'}
+          }
+          python qa/v101/verify-render.py transitions --folder transition --arch '${{ matrix.arch }}'
+          if($LASTEXITCODE -ne 0){throw 'arch-specific transition hashes differ'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: transition-${{ matrix.arch }}
+          path: transition/
+  bake:
+    needs: native
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, arch: x64, shard: 0, coats: '0,1,2,3,4'}
+          - {runner: windows-2025, arch: x64, shard: 1, coats: '5,6,7,8,9,10,11'}
+          - {runner: windows-2025, arch: x64, shard: 2, coats: '12,13,14'}
+          - {runner: windows-11-arm, arch: arm64, shard: 0, coats: '11,12'}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-v101-${{ matrix.arch }}
+          path: native-bins
+      - name: Actual parallel cold bake and each decoded frame versus live
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $env:CHASEPAW_CACHE_QA='v101-disposable'
+          New-Item -ItemType Directory bake|Out-Null
+          foreach($coat in '${{ matrix.coats }}'.Split(',')){
+            $env:LOCALAPPDATA=Join-Path $env:RUNNER_TEMP "v101-bake-$coat"
+            New-Item -ItemType Directory $env:LOCALAPPDATA|Out-Null
+            & ./native-bins/v101_bake_proof.exe cold $coat 0.275 "bake/coat-$coat"
+            if($LASTEXITCODE -ne 0){throw "full cache mismatch $coat"}
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bake-${{ matrix.arch }}-${{ matrix.shard }}
+          path: bake/
+  lifecycle:
+    needs: native
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, arch: x64, target: x86_64-pc-windows-msvc}
+          - {runner: windows-11-arm, arch: arm64, target: aarch64-pc-windows-msvc}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-v101-${{ matrix.arch }}
+          path: native-bins
+      - name: Native old rabbit migration/indexed warm/corruption repair/cancel
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          ./qa/v092/init-msvc.ps1 -TargetArch '${{ matrix.arch }}'
+          git worktree add --detach baseline bc4381e52856458faa0acb311c40d20ccd40170a
+          if($LASTEXITCODE -ne 0){throw 'frozen baseline source checkout failed'}
+          Copy-Item qa/v101/bake-proof.rs baseline/examples/v101_bake_proof.rs
+          Push-Location baseline
+          try{
+            cargo build --locked --release --target '${{ matrix.target }}' --example v101_bake_proof
+            if($LASTEXITCODE -ne 0){throw 'native baseline cache fixture build failed'}
+          }finally{Pop-Location}
+          $env:CHASEPAW_CACHE_QA='v101-disposable'
+          $env:LOCALAPPDATA=Join-Path $env:RUNNER_TEMP 'v101-lifecycle'
+          New-Item -ItemType Directory $env:LOCALAPPDATA,lifecycle|Out-Null
+          & ./baseline/target/${{ matrix.target }}/release/examples/v101_bake_proof.exe cold-old 11 0.275 lifecycle/old
+          if($LASTEXITCODE -ne 0){throw 'original native rabbit cache failed'}
+          foreach($mode in @('migrate','warm','repair','warm')){
+            $folder=if(Test-Path "lifecycle/$mode"){"lifecycle/$mode-repeat"}else{"lifecycle/$mode"}
+            & ./native-bins/v101_bake_proof.exe $mode 11 0.275 $folder
+            if($LASTEXITCODE -ne 0){throw "$mode cache failed"}
+          }
+          & ./native-bins/v101_bake_proof.exe cancel 12 0.39 lifecycle/cancel
+          if($LASTEXITCODE -ne 0){throw 'actual cancellation test failed'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lifecycle-${{ matrix.arch }}
+          path: lifecycle/
+  aggregate:
+    needs: [strict, transitions, bake, lifecycle]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@v4
+        with:
+          path: evidence
+      - name: Verify full ledgers and exact cache coverage
+        run: |
+          python qa/v101/verify-render.py aggregate --folder evidence
+          python qa/v101/verify-bake.py --folder evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v101-final-strict-summary
+          path: |
+            evidence/summary.json
+            evidence/comparison.csv
+            evidence/cross-arch.csv
+            evidence/bake-summary.json
