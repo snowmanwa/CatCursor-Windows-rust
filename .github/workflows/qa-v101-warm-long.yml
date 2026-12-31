@@ -1,0 +1,49 @@
+name: v1.0.1 warm CPU targeted independent supplement
+on:
+  push:
+    branches: ['opt/v101-warm-long-qa']
+    paths: ['.github/workflows/qa-v101-warm-long.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: chasepaw-v101-warm-only
+  cancel-in-progress: false
+jobs:
+  real-warm:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: No production byte changes; retrieve same verified candidate artifact
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $frozen='8a7ebbd55082d1dd627bdc917dbf86eb40d0a99b'
+          $diff=@(git diff --name-only $frozen HEAD)
+          $permitted=@('qa/v101/warm-long-driver.cs','qa/v101/run-warm-long.ps1','qa/v101/analyze-warm-long.py','.github/workflows/qa-v101-warm-long.yml')
+          if($diff.Count -ne 4 -or @($diff|Where-Object{$_ -notin $permitted}).Count -ne 0){throw 'non-QA source delta'}
+          New-Item -ItemType Directory native-bins,provenance|Out-Null
+          ./qa/v101/fetch-candidate.ps1 -FrozenSource $frozen -Arch x64 -Destination 'native-bins/ChasePaw-v1.0.1-Windows-x64.exe' -Evidence provenance
+      - name: Actual normal-mode warm cursor ABBA plus same synthetic benchmark
+        shell: pwsh
+        run: ./qa/v101/run-warm-long.ps1 -CandidateExe native-bins/ChasePaw-v1.0.1-Windows-x64.exe -OutDir warm-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v101-warm-only-evidence
+          path: |
+            provenance/
+            warm-evidence/**/*.json
+            warm-evidence/**/*.csv
+            warm-evidence/**/*.txt
+            warm-evidence/seed-and-short-bench.ps1
+            !warm-evidence/**/*appdata*/**
