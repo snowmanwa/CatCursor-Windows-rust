@@ -225,11 +225,13 @@ fn check_clicks(d:&mut SettingsWindow,panel:H,s:&mut Settings)->bool{
  true
 }
 
-fn footer_and_keyboard(d:&SettingsWindow,panel:H,case:&str){
+fn footer_bounds(d:&SettingsWindow,case:&str){
   let root=d.hwnd().0;let window=client_screen(root);
   // The combo's closed client bounds, not the invisible dropdown capacity.
   let b=[LANGUAGE_ID,RESET_ID,APPLY_ID].map(|id|client_screen(ctrl(d,id)));
   for i in 0..b.len(){let q=&b[i];assert!(q.l>=window.l&&q.t>=window.t&&q.r<=window.r&&q.b<=window.b,"footer outside client: {case}, {i}");for j in i+1..b.len(){assert!(clip(q,&b[j]).is_none(),"overlapping footer controls: {case}, {i},{j}");}}
+ }
+ fn keyboard_focus(d:&SettingsWindow,panel:H,case:&str){
   let assert_focus_visible=|h:H|{
    if unsafe{IsChild(panel,h)}==0{return}
    let q=screen_rect(h);let v=client_screen(panel);let visible=clip(&q,&v).expect("keyboard focus outside scrolling viewport");
@@ -250,8 +252,10 @@ fn footer_and_keyboard(d:&SettingsWindow,panel:H,case:&str){
    settle();let after=unsafe{GetFocus()};assert!(!after.is_null()&&after!=before,"Tab focus did not move");assert_focus_visible(after);
   }
   unsafe{SetFocus(ctrl(d,CARD_FIRST));}settle();assert_focus_visible(ctrl(d,CARD_FIRST));
-  println!("FOOTER_KEYBOARD_PASS {case}: no footer overlap; native Tab/Shift+Tab and offscreen focus");
+  println!("KEYBOARD_THREAD_NATIVE_PASS {case}: native Tab/Shift+Tab and offscreen focus");
  }
+ fn footer_and_keyboard(d:&SettingsWindow,panel:H,case:&str){footer_bounds(d,case);keyboard_focus(d,panel,case);println!("FOOTER_KEYBOARD_PASS {case}");}
+
  fn try_point(d:&SettingsWindow,panel:H,path:&str,phase:&str,case:&str,table:&mut std::fs::File,bounds:&mut std::fs::File,actual_dpi:u32,sim_dpi:u32)->(usize,usize,usize){
  let root=d.hwnd().0;settle();let p=scroll_info(panel);let(vis,bad)=inspect_children(d,panel,bounds,case,phase);
  let live=capture_client(panel,root);write_bmp(&live,&format!("{path}/{phase}-live.bmp"));
@@ -261,8 +265,68 @@ fn footer_and_keyboard(d:&SettingsWindow,panel:H,case:&str){
  println!("{case}/{phase}: scroll {}/{}; {} visible; actual live vs clean {n} pixels max {max}; clean repeat {unstable}; child hits {bad}",p.pos,scroll_max(&p),vis);
  (n,unstable,bad)
 }
+// Independent ARM64 fallback: verify actual HWND geometry, Win32 message
+// navigation and PrintWindow on the same frozen production source. This mode
+// intentionally never calls capture_client(): a blocked desktop is NOT a
+// passing compositor/live-scroll pixel result.
+fn window_only(out:&str){
+ let owner=Owner::new();let mut s=Settings::default();let mut d=SettingsWindow::open(owner.inst,owner.h,&s,false,false,"").unwrap();assert!(d.is_modern());no_event();
+ let root=d.hwnd().0;let panel=unsafe{GetParent(ctrl(&d,QUIET_ID))};
+ let actual=unsafe{GetDpiForWindow(root)};assert!(actual>0);
+ let mut mon=MonInfo{size:std::mem::size_of::<MonInfo>()as u32,..Default::default()};assert_ne!(unsafe{GetMonitorInfoW(MonitorFromWindow(root,2),&mut mon)},0);
+ std::fs::create_dir(out).expect("exclusive window-only output");
+ let mut evidence=std::fs::File::create(format!("{out}/window-only.csv")).unwrap();
+ writeln!(evidence,"case,actual_dpi,synthetic_dpi,theme,language,root_foreground,layout,footer,thread_native_keyboard,printwindow_top,printwindow_bottom,desktop_compositor").unwrap();
+ let mut bounds=std::fs::File::create(format!("{out}/window-only-child-bounds.csv")).unwrap();writeln!(bounds,"case,phase,id,left,top,right,bottom,visible_w,visible_h,enabled,shown,centre_hit").unwrap();
+ let mut cases=0;let mut layout_fail=0;let mut footer_fail=0;let mut keyboard_fail=0;let mut keyboard_unverified=0;let mut print_fail=0;let mut fg_missing=0;
+ let avail_w=(mon.work.r-mon.work.l-12).max(400);let avail_h=(mon.work.b-mon.work.t-12).max(350);
+ for(sim,simulated)in [(actual,false),(96,true),(120,true),(144,true),(168,true),(192,true)]{
+  for dark in [false,true]{for narrow in [false,true]{
+   establish_qa_foreground(root);
+   let desired_w=if narrow{760}else{990};let desired_h=if narrow{530}else{740};
+   let scale=sim as f64/96.;let w=((desired_w as f64*scale).round()as i32).min(avail_w);let h=((desired_h as f64*scale).round()as i32).min(avail_h);
+   let x=mon.work.l+(mon.work.r-mon.work.l-w)/2;let y=mon.work.t+(mon.work.b-mon.work.t-h)/2;
+   let proposed=Rect{l:x,t:y,r:x+w,b:y+h};
+   if simulated{msg(root,0x02e0,(sim as usize)|((sim as usize)<<16),(&proposed as *const Rect)as isize);}else{assert_ne!(unsafe{SetWindowPos(root,null_mut(),x,y,w,h,0x4|0x10)},0);}
+   d.set_theme_for_test(dark);settle();
+   let case=format!("{}-dpi{sim}-{}-{}",if simulated{"sim"}else{"actual"},if dark{"dark"}else{"light"},if narrow{"narrow-en"}else{"wide-zh"});
+   let dir=format!("{out}/{case}");std::fs::create_dir(&dir).unwrap();
+   let fg=unsafe{GetForegroundWindow()}==root;if !fg{fg_missing+=1}
+   println!("WINDOW_ONLY {case}: root={root:?} foreground={:?}; desktop compositor NOT_TESTED",unsafe{GetForegroundWindow()});
+   let layout_ok=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||{
+    assert!(d.title_icon_contract_for_test());
+    if s.english!=narrow{set_language(&d,usize::from(narrow));assert!(commit(&mut d,&mut s));}
+    msg(panel,0x115,6,0);settle();assert_eq!(scroll_info(panel).pos,0);
+    let(visible,bad)=inspect_children(&d,panel,&mut bounds,&case,"top");assert!(visible>0&&bad==0,"top HWND layout/hit failed");
+    for _ in 0..5{wheel(panel,-120);}for _ in 0..3{wheel(panel,120);}settle();
+    let(visible,bad)=inspect_children(&d,panel,&mut bounds,&case,"wheel-burst");assert!(visible>0&&bad==0,"wheel HWND layout/hit failed");
+    msg(panel,0x115,7,0);settle();let sc=scroll_info(panel);assert_eq!(sc.pos,scroll_max(&sc));
+    let(visible,bad)=inspect_children(&d,panel,&mut bounds,&case,"bottom");assert!(visible>0&&bad==0,"bottom HWND layout/hit failed");
+    assert!(check_clicks(&mut d,panel,&mut s),"native control actions/ACK fixture failed");
+   })).is_ok();if !layout_ok{layout_fail+=1}
+   let footer_ok=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||footer_bounds(&d,&case))).is_ok();if !footer_ok{footer_fail+=1}
+   let keyboard_fg=unsafe{GetForegroundWindow()}==root;
+   let keyboard_ok=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||keyboard_focus(&d,panel,&case))).is_ok();
+   let keyboard=if keyboard_ok{"PASS_THREAD_NATIVE"}else if !keyboard_fg{keyboard_unverified+=1;"UNVERIFIED_FOREGROUND_BLOCKED"}else{keyboard_fail+=1;"FAIL"};
+   msg(panel,0x115,6,0);settle();
+   let top=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||actual_screenshot(&d,&format!("{dir}/top-printwindow.bmp")))).is_ok();
+   msg(panel,0x115,7,0);settle();
+   let bottom=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||actual_screenshot(&d,&format!("{dir}/bottom-printwindow.bmp")))).is_ok();
+   if !top{print_fail+=1}if !bottom{print_fail+=1}
+   let _=raw();cases+=1;
+   writeln!(evidence,"{case},{actual},{sim},{},{},{fg},{layout_ok},{footer_ok},{keyboard},{top},{bottom},UNTESTED",if dark{"dark"}else{"light"},if narrow{"en"}else{"zh-Hans"}).unwrap();
+   println!("WINDOW_ONLY_RESULT {case} layout={layout_ok} footer={footer_ok} keyboard={keyboard} PrintWindow={top}/{bottom}");
+  }}
+ }
+ d.close();let _=raw();
+ let summary=format!("source=independent window-only QA; cases={cases},layout_fail={layout_fail},footer_fail={footer_fail},keyboard_fail={keyboard_fail},keyboard_unverified={keyboard_unverified},foreground_missing={fg_missing},printwindow_fail={print_fail},desktop_compositor=UNTESTED");
+ println!("{summary}");std::fs::write(format!("{out}/summary.txt"),summary).unwrap();
+ assert_eq!(cases,24);assert_eq!((layout_fail,footer_fail,keyboard_fail,print_fail),(0,0,0,0),"window-only QA has failures");
+ // An unverified keyboard result is deliberately not treated as pass.
+ if keyboard_unverified>0{println!("KEYBOARD_PARTIAL: hosted foreground blocked in {keyboard_unverified} cases");}
+}
 pub fn scroll_regression(){
- let args:Vec<_>=std::env::args().collect();assert_eq!(args.len(),3,"modern_scroll_qa baseline|fixed output-dir");let fixed=match args[1].as_str(){"baseline"=>false,"fixed"=>true,_=>panic!("baseline|fixed")};let out=&args[2];std::fs::create_dir(out).expect("exclusive output directory");
+ let args:Vec<_>=std::env::args().collect();assert_eq!(args.len(),3,"modern_scroll_qa baseline|fixed|window-only output-dir");if args[1]=="window-only"{window_only(&args[2]);return}let fixed=match args[1].as_str(){"baseline"=>false,"fixed"=>true,_=>panic!("baseline|fixed")};let out=&args[2];std::fs::create_dir(out).expect("exclusive output directory");
  let owner=Owner::new();let mut s=Settings::default();let mut d=SettingsWindow::open(owner.inst,owner.h,&s,false,false,"").unwrap();assert!(d.is_modern());if std::env::var_os("CATCURSOR_QA_FORCE_GLASS").is_some(){d.set_glass_for_test(Some(true));println!("QA forced native backdrop configured={}",d.backdrop_active_for_test());}no_event();
  let root=d.hwnd().0;let panel=unsafe{GetParent(ctrl(&d,QUIET_ID))};assert!(!panel.is_null());
  let actual=unsafe{GetDpiForWindow(root)};assert!(actual>0);let mut mon=MonInfo{size:std::mem::size_of::<MonInfo>()as u32,..Default::default()};assert_ne!(unsafe{GetMonitorInfoW(MonitorFromWindow(root,2),&mut mon)},0);
