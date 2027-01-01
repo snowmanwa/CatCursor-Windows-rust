@@ -1,0 +1,19 @@
+name: Research-only native path bridge (no new pose)
+on:
+  push:
+    branches: [qa/v14-natural-motion-bridge]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify real native body and safety planning; fail-closed missing solver
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./tools/init-msvc.ps1 -TargetArch x64
+          cargo test --locked --release --bin CatCursorRust v14_natural_motion_bridge -- --nocapture --test-threads=1
+          if($LASTEXITCODE -ne 0){throw 'research bridge failed'}

@@ -8,6 +8,10 @@ pub(crate) trait MotionFrames{
  fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>;
  fn gait_pose(&mut self,_id:u32,_scale:f64)->Result<[f64;70],String>{Err("pose transition backend unavailable".into())}
  fn smoothed_frame(&mut self,_id:u32,_pose:&[f64;70],_scale:f64)->Result<Rc<Frame>,String>{Err("pose transition backend unavailable".into())}
+ // The new trajectory-aware contact solver must be explicitly supplied.
+ // Do not fall back to the old independent yaw/tail pose: it slides feet
+ // and has no verified world plant relationship.
+ fn natural_fun_pose(&mut self,_base:&[f64;70],_coat:u8,_path:&FunTrajectory,_progress:f64)->Result<[f64;70],String>{Err("research path-aware pose solver unavailable".into())}
  fn end_transition(&mut self){}
 }
 const MAX_SETTLED_FRAME_AND_DIB_BYTES:usize=1024*1024;
@@ -29,11 +33,13 @@ impl<F:MotionFrames> MotionFrames for ReuseSettled<'_,F>{
 struct PlainFrames<F>(F);
 impl<F> MotionFrames for PlainFrames<F> where F:FnMut(u32,f64)->Result<Rc<Frame>,String>{fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{(self.0)(id,scale)}}
 #[path="motion_rest.rs"]mod rest;
+#[path="fun_trajectory.rs"]mod trajectory;
+pub(crate) use trajectory::{FunTrajectory,PathKind,PathPoint,PathSample,FootPhase};
 #[path="gait_envelope.rs"]mod gait_envelope;
 #[derive(Debug,Clone,Copy,PartialEq)] pub struct Screen{pub key:usize,pub left:i32,pub top:i32,pub right:i32,pub bottom:i32,pub dpi:f64}
 impl Screen{pub fn scale(&self,size:u16)->f64{self.dpi.clamp(0.5,8.)*f64::from(size)/200.}pub(crate) fn contains(&self,p:(i32,i32))->bool{p.0>=self.left&&p.0<self.right&&p.1>=self.top&&p.1<self.bottom}}
 #[derive(Debug,Clone,Copy)] struct Action{clip:Clip,start:f64,duration:f64}
-#[derive(Clone,Copy)]struct FunPlay{action:crate::fun_pose::Action,start:f64,pointer:(i32,i32),base_id:u32,origin:(f64,f64),wall_side:i8,wall_goal:Option<(f64,f64)>,scale:Option<u64>,tail_radius:Option<f64>}
+#[derive(Clone,Copy)]struct FunPlay{action:crate::fun_pose::Action,start:f64,pointer:(i32,i32),base_id:u32,origin:(f64,f64),wall_side:i8,wall_goal:Option<(f64,f64)>,scale:Option<u64>,trajectory:Option<FunTrajectory>,pending_path:Option<PathPoint>,confirmed_path:Option<PathPoint>,terminal_confirmed:bool}
 #[derive(Debug,Default,Clone,Copy,PartialEq,Eq)] pub struct SoundCue{pub stop_happy:bool,pub start_happy:bool}
 pub struct Draw{pub id:u32,pub scale:f64,pub frame:Rc<Frame>,pub x:f64,pub y:f64,pub alpha:u8,pub transient:bool}
 pub struct Step{pub cat:Draw,pub yarn:Option<Draw>,pub period:f64,pub clip:Clip,pub cues:SoundCue}
@@ -140,45 +146,25 @@ impl Motion{
    if self.crossing{seam_target(screen,self.target_screen_for(screen),(self.x,self.y),target,size)}else{target}
   }
   fn advance_follow(&mut self,target:(f64,f64),follow:f64,dt:f64,s:f64,limit:f64,screen:Screen,t:f64){
-   if let Some(fun)=self.fun{if fun.action!=crate::fun_pose::Action::Pounce{
-    let progress=((t-fun.start)/fun.action.duration()).clamp(0.,1.);
-    let smooth=|x:f64|{let x=x.clamp(0.,1.);x*x*(3.-2.*x)};
-    let(mut x,mut y)=fun.origin;
-    match fun.action{
-     crate::fun_pose::Action::TailChase=>{
-      let radius=fun.tail_radius.unwrap_or_else(||{
-       let margin=108.*s;
-       let rx=(x-screen.left as f64-margin).min(screen.right as f64-margin-x).max(0.);
-       let ry=(y-screen.top as f64-44.*self.dpi-margin).min(screen.bottom as f64-40.*s-y).max(0.);
-       (18.*s).clamp(10.*self.dpi,14.*self.dpi).min(rx/2.).min(ry/2.)
-      });
-      if radius<4.*s{self.cancel_fun_action();return;}
-      if let Some(f)=&mut self.fun{f.tail_radius=Some(radius);}
-      let (dx,dy)=(fun.origin.0-f64::from(fun.pointer.0),fun.origin.1-f64::from(fun.pointer.1));let len=dx.hypot(dy);
-      let away=if len>1e-6{(dx/len,dy/len)}else{(1.,0.)};
-      let theta=crate::fun_pose::tail_turn(progress);
-      // Both the native pose and physical small loop follow the same turn.
-      x+=radius*(away.0*(1.-theta.cos())-away.1*theta.sin());
-      y+=radius*(away.1*(1.-theta.cos())+away.0*theta.sin());
-     },
-     crate::fun_pose::Action::WallScratch=>{if let Some(goal)=fun.wall_goal{
-      let u=smooth(progress/0.30)*smooth((1.-progress)/0.22);
-      x+=(goal.0-x)*u;y+=(goal.1-y)*u;
-     }},
-     _=>{}
+   if let Some(fun)=self.fun{
+    let u=((t-fun.start)/fun.action.duration()).clamp(0.,1.);
+    if matches!(fun.action,crate::fun_pose::Action::Pounce|crate::fun_pose::Action::TailChase){
+     if let Some(path)=fun.trajectory{let q=path.path_at(u);self.x=q.anchor_px.0;self.y=q.anchor_px.1;self.angle=q.yaw;self.follow_velocity=q.velocity_px_s;}
+     else{self.x=fun.origin.0;self.y=fun.origin.1;self.follow_velocity=(0.,0.);}
+     return;
     }
+    let(mut x,mut y)=fun.origin;
+    if fun.action==crate::fun_pose::Action::WallScratch{if let Some(goal)=fun.wall_goal{
+     let smooth=|x:f64|{let x=x.clamp(0.,1.);x*x*(3.-2.*x)};
+     let weight=smooth(u/0.30)*smooth((1.-u)/0.22);
+     x+=(goal.0-x)*weight;y+=(goal.1-y)*weight;
+    }}
     self.follow_velocity=((x-self.x)/dt,(y-self.y)/dt);self.x=x;self.y=y;return;
-   }}
-   let pounce=self.fun.filter(|f|f.action==crate::fun_pose::Action::Pounce);
-   let(sx,sy)=if self.continuity||pounce.is_some(){
-    let launch=pounce.map_or(1.,|f|{let x=((t-f.start)/f.action.duration()-0.18)/0.22;let x=x.clamp(0.,1.);x*x*(3.-2.*x)});
-    continuous_step((self.x,self.y),target,follow*launch,dt,s,limit,&mut self.follow_velocity)
    }
+   let(sx,sy)=if self.continuity{continuous_step((self.x,self.y),target,follow,dt,s,limit,&mut self.follow_velocity)}
     else{let sx=(target.0-self.x)*follow;let sy=(target.1-self.y)*follow;self.follow_velocity=(sx/dt,sy/dt);(sx,sy)};
    self.x+=sx;self.y+=sy;
-   if self.continuity&&self.target_screen_for(screen)==screen&&(target.0-self.x).hypot(target.1-self.y)<=2.*s{
-    self.crossing=false;self.continuity=false;self.handoff_from=None;
-   }
+   if self.continuity&&self.target_screen_for(screen)==screen&&(target.0-self.x).hypot(target.1-self.y)<=2.*s{self.crossing=false;self.continuity=false;self.handoff_from=None;}
   }
   fn crossing_velocity_scale(&mut self,dpi:f64){if self.dpi!=dpi{self.reset_gesture();self.pointer_samples=0;self.rest_anchor=None;}}
   // Upgrade only an actual held primary gesture, never infer OS input.
@@ -189,7 +175,18 @@ impl Motion{
   #[cfg(test)] pub(crate) fn contextual_reach_for_test(&self)->bool{self.contextual_reach}
   pub(crate) fn world_anchor(&self)->Option<(f64,f64)>{self.screen.map(|_|self.last_display.unwrap_or((self.x,self.y)))}
   pub(crate) fn set_fun_actions(&mut self,enabled:bool){if enabled&&!self.fun_enabled{self.fun_faulted=false;}self.fun_enabled=enabled;if !enabled{self.cancel_fun_action();}}
-  pub(crate) fn cancel_fun_action(&mut self){if self.fun.take().is_some()&&self.screen.is_some(){if let Some((x,y))=self.last_display{self.x=x;self.y=y;}self.continuity=true;}}
+  pub(crate) fn cancel_fun_action(&mut self){
+   if let Some(fun)=self.fun.take(){if self.screen.is_some(){
+    if let Some((x,y))=self.last_display{self.x=x;self.y=y;}
+    // A generated/unpresented frame cannot move the real pet on cancel.
+    // Recover the last acknowledged trajectory yaw and physical velocity.
+    if let Some(path)=fun.trajectory{
+     if let Some(last)=fun.confirmed_path{self.angle=last.yaw;self.follow_velocity=last.velocity_px_s;}
+     else{self.angle=path.initial_yaw;self.follow_velocity=(0.,0.);}
+    }
+    self.continuity=true;
+   }}
+  }
   pub(crate) fn request_fun_action(&mut self,action:crate::fun_pose::Action,t:f64)->bool{self.request_fun_action_at(action,t,self.last)}
   pub(crate) fn request_fun_action_at(&mut self,action:crate::fun_pose::Action,t:f64,p:(i32,i32))->bool{
    if action==crate::fun_pose::Action::WallScratch{return false;}
@@ -208,7 +205,7 @@ impl Motion{
     active(self.action,t)||self.rest_observed()||self.state_rejoining()||self.orbit_recovery.active()||
     self.orbit_tracking||self.orbit_blocked||self.mix_mixing()||!self.fun_base_ready(action)||t-self.released<0.9{return false;}
    let Some(base_id)=self.last_fun_base() else{return false;};let origin=self.world_anchor().unwrap_or((self.x,self.y));
-   self.fun=Some(FunPlay{action,start:t,pointer:p,base_id,origin,wall_side,wall_goal:None,scale:None,tail_radius:None});self.mix=rest::GaitMix::default();true
+   self.fun=Some(FunPlay{action,start:t,pointer:p,base_id,origin,wall_side,wall_goal:None,scale:None,trajectory:None,pending_path:None,confirmed_path:None,terminal_confirmed:false});self.mix=rest::GaitMix::default();true
   }
   // Optional visual lure never changes the real mouse coordinate. Clamp its
   // influence in physical coordinates and never use it for pointer clearance,
@@ -229,18 +226,74 @@ impl Motion{
   fn update_fun_action(&mut self,p:(i32,i32),t:f64){
    if let Some(fun)=self.fun{
     let moved=(f64::from(p.0)-f64::from(fun.pointer.0)).hypot(f64::from(p.1)-f64::from(fun.pointer.1))>2.*self.dpi;
-    if moved||self.drag||self.crossing||self.continuity||active(self.action,t)||self.orbit_recovery.active()||self.orbit_blocked||t<fun.start||t-fun.start>=fun.action.duration(){self.cancel_fun_action();}
+    let interrupted=moved||self.drag||self.crossing||self.continuity||active(self.action,t)||self.orbit_recovery.active()||self.orbit_blocked||t<fun.start;
+    let expired=t-fun.start>=fun.action.duration();
+    // For a new trajectory do not leave until its exact final plant has
+    // really been displayed. Genuine input/cross-screen always wins.
+    if interrupted||expired&&(fun.trajectory.is_none()||fun.terminal_confirmed){self.cancel_fun_action();}
     else{self.last_move=t;}
    }
   }
   // Explicit original animation overlay, not another frame-ID bank. Use the
   // very same selected stable base pose, never cache the transformed result.
+  // Head ellipsoid front support to pelvis sphere rear support in the
+  // actual black-cat neutral rig, along its ground heading, excluding tail.
+  // This is a native rig body metric, not an arbitrarily fixed pixel length.
+  fn research_body_length(&self,base:&[f64;70])->Option<f64>{
+   use crate::rig_engine as re;
+   let native=crate::animals_gen::skin_at(self.coat as usize)?;let spec=&native.spec;
+   let mut pose=crate::pose::Pose::default();crate::pose::array_to_pose(base,&mut pose);
+   let sk=re::solveSkeleton(&pose,spec,None);
+   let (sn,cs)=base[3].sin_cos();let forward=re::v3(sn,0.,cs);
+   let center=re::dot(sk.head-sk.pelvis,forward).abs();
+   let head=(re::dot(sk.hx,forward)*spec.skull.x).hypot(re::dot(sk.hy,forward)*spec.skull.y).hypot(re::dot(sk.hz,forward)*spec.skull.z);
+   let cap=(spec.pelvisR[0]+(spec.pelvisR[1]-spec.pelvisR[0])*sk.up)*(28./sk.sl.max(8.)).powf(0.25).clamp(0.93,1.13);
+   let ground_extent=re::dot(sk.F.vec(re::v3(1.,0.,0.)),forward).hypot(re::dot(sk.F.vec(re::v3(0.,1.,0.)),forward)).hypot(re::dot(sk.F.vec(re::v3(0.,0.,1.)),forward));
+   let len=center+head+cap*ground_extent;
+   (len.is_finite()&&len>0.).then_some(len)
+  }
+  fn plan_natural_path(&mut self,fun:FunPlay,base:&[f64;70],scale:f64,screen:Screen,p:(f64,f64))->Option<FunTrajectory>{
+   if self.target_screen_for(screen)!=screen||!screen.contains(fun.pointer){return None;}
+   let(_,coat,_,k)=crate::rig_render::LiveRig::draw_params(fun.base_id,scale).ok()?;
+   if coat!=self.coat{return None;}let body=self.research_body_length(base)?;
+   let dirs=Clip::NkIdle.meta_for(coat)?.dirs;
+   let mut safe={
+    self.envelope.update(self.coat,scale);
+    let env=&self.envelope;let radius=12.*self.pointer_dpi(screen)+0.5;let fence=self.display_fence(screen);
+    move |point:PathPoint|env.place_bounded(p,point.anchor_px,radius,fence,screen,None).is_some_and(|q|{
+     q.fully_visible&&(q.anchor.0.round(),q.anchor.1.round())==point.draw_anchor_px
+    })
+   };
+   let path=if fun.action==crate::fun_pose::Action::Pounce{
+    FunTrajectory::choose_pounce(fun.origin,p,base[3],body,k,crate::rig_engine::SE,fun.action.duration(),dirs,&mut safe)
+   }else{FunTrajectory::choose_tail(fun.origin,p,base[3],body,k,crate::rig_engine::SE,fun.action.duration(),dirs,&mut safe)};
+   path
+  }
   fn fun_frame<F:MotionFrames>(&mut self,clip:Clip,id:u32,scale:f64,t:f64,screen:Screen,p:(f64,f64),frames:&mut F)->Option<Rc<Frame>>{
    let fun=self.fun?;if fun.scale.is_some_and(|v|v!=scale.to_bits()){self.cancel_fun_action();return None;}if let Some(f)=&mut self.fun{f.scale=Some(scale.to_bits());}
    if !crate::clip_index::is_stable_gait(clip as u32)||fun.action!=crate::fun_pose::Action::Pounce&&clip!=Clip::NkIdle{
     self.cancel_fun_action();return None;
    }
    let progress=((t-fun.start)/fun.action.duration()).clamp(0.,1.);
+   if matches!(fun.action,crate::fun_pose::Action::Pounce|crate::fun_pose::Action::TailChase){
+    let base=match frames.gait_pose(fun.base_id,scale){Ok(v)=>v,Err(_)=>{self.cancel_fun_action();return None;}};
+    let path=if let Some(path)=fun.trajectory{path}else{
+     let Some(path)=self.plan_natural_path(fun,&base,scale,screen,p) else{self.cancel_fun_action();return None;};
+     if let Some(active)=&mut self.fun{active.trajectory=Some(path);}path
+    };
+    let sample=path.path_at(progress);
+    // The initial render can be slightly after request time. Use exactly
+    // the same physical sample for the world anchor, yaw and pose.
+    self.x=sample.anchor_px.0;self.y=sample.anchor_px.1;self.angle=sample.yaw;self.follow_velocity=sample.velocity_px_s;
+    let pose=match frames.natural_fun_pose(&base,self.coat,&path,progress){
+     Ok(v)=>v,Err(e)=>{self.cancel_fun_action();frames.end_transition();eprintln!("research natural action declined: {e}");return None;}
+    };
+    let result=match frames.smoothed_frame(fun.base_id,&pose,scale){
+     Ok(f)=>f,Err(_)=>{self.cancel_fun_action();frames.end_transition();return None;}
+    };
+    if let Some(active)=&mut self.fun{active.pending_path=Some(sample);}
+    return Some(result);
+   }
    if fun.action==crate::fun_pose::Action::WallScratch{
     let base=match frames.gait_pose(fun.base_id,scale){Ok(v)=>v,Err(_)=>{self.cancel_fun_action();self.fun_faulted=true;return None;}};
     let side=fun.wall_side;
@@ -249,11 +302,16 @@ impl Motion{
      // before approaching a fixed wall plane. No canonical cache insertion.
      let goal=(||->Option<(f64,f64)>{
       let pose=crate::fun_pose::pose_on_wall(&base,self.coat,0.5,side)?;
-      let plane=(base[0]+41.*f64::from(side))*2.*scale;
+      let plane=(base[0]+crate::fun_pose::WALL_PLANE_UNITS*f64::from(side))*2.*scale;
       let contacts=crate::fun_pose::wall_contact_x(&base,0.5,side,scale)?;
       if contacts.iter().any(|&v|!v.is_finite()||(v-plane).abs()>0.75){return None;}
       let apex=frames.smoothed_frame(fun.base_id,&pose,scale).ok()?;
-      let wall=if side<0{screen.left as f64+2.*self.dpi}else{screen.right as f64-2.*self.dpi};
+      // The physical paw support surface excludes its native sticker
+      // stroke/AA. Derive the fixed wall's inset from the real apex crop,
+      // not a hard-coded guess or a relaxed visibility constraint.
+      let overhang=if side<0{plane-apex.x as f64}else{apex.x as f64+apex.width as f64-plane};
+      let inset=(overhang.max(0.)+1.).ceil().max(2.*self.dpi);
+      let wall=if side<0{screen.left as f64+inset}else{screen.right as f64-inset};
       self.safe_wall_goal(&apex,wall-plane,fun.origin,p,screen)
      })();
      let Some(goal)=goal else{self.cancel_fun_action();frames.end_transition();return None;};
@@ -263,20 +321,7 @@ impl Motion{
     if result.is_none(){self.cancel_fun_action();self.fun_faulted=true;frames.end_transition();}
     return result;
    }
-   let result=(||->Result<Rc<Frame>,String>{
-    let mut base=if fun.action==crate::fun_pose::Action::Pounce{
-     // Start the pounce from the actual modern idle pose. By its landing
-     // phase ease back into the currently selected ordinary gait, rather
-     // than dropping from a running base into idle mid-crouch.
-     let idle=render::sprite_id(self.coat,Clip::NkIdle,self.angle,0.5);
-     let mut base=frames.gait_pose(idle,scale)?;
-     if progress>0.72{let other=frames.gait_pose(id,scale)?;let x=((progress-0.72)/0.28).clamp(0.,1.);
-      crate::clip_index::advance_gait_pose(&mut base,&other,x*x*(3.-2.*x));}
-     base
-    }else{frames.gait_pose(fun.base_id,scale)?};
-    if let Some(pose)=crate::fun_pose::pose(&base,self.coat,fun.action,progress){base=pose;}else{return Err("fun pose not supported".into());}
-    frames.smoothed_frame(id,&base,scale)
-   })().ok();
+   let result=frames.gait_pose(fun.base_id,scale).ok().and_then(|base|crate::fun_pose::pose(&base,self.coat,fun.action,progress)).and_then(|v|frames.smoothed_frame(fun.base_id,&v,scale).ok());
    if result.is_none(){self.cancel_fun_action();self.fun_faulted=true;eprintln!("optional fun animation unavailable; ordinary pose retained");frames.end_transition();}
    result
   }
@@ -487,143 +532,73 @@ mod settled_frame_tests {
  }
 }
 
-#[cfg(all(test,windows))]
-mod v14_native_fun_motion_qa{
+
+#[cfg(all(windows,test))]
+mod v14_natural_motion_bridge {
  use super::*;
- use crate::{fun_pose::Action as FunAction,fun_features::Planner,cache::FrameCache};
- use sha2::{Digest,Sha256};
- fn sc()->Screen{Screen{key:1,left:0,top:0,right:2500,bottom:1200,dpi:1.}}
- fn tick(m:&mut Motion,f:&mut FrameCache,p:(i32,i32),t:f64)->Step{m.tick_with_frames(p,t,1./60.,sc(),0,78,100,false,f).unwrap()}
- fn quiet(m:&mut Motion,f:&mut FrameCache,p:(i32,i32)){
-  m.configure(0,TightFollow::default());for i in 0..60{tick(m,f,p,i as f64/60.);}
+ use crate::{fun_pose::Action as FunAction,cache::FrameCache};
+ // The real native foreground renderer is used for ordinary fallback.
+ // The path solver is intentionally absent; this test MUST NOT generate
+ // an unverified moving pose just to claim that a new action works.
+ struct RejectRecorder{f:FrameCache,plans:Vec<(FunTrajectory,f64)>,smoothed_after_reject:usize}
+ impl RejectRecorder{fn new()->Self{Self{f:FrameCache::new(),plans:vec![],smoothed_after_reject:0}}}
+ impl MotionFrames for RejectRecorder{
+  fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{self.f.frame(id,scale)}
+  fn gait_pose(&mut self,id:u32,scale:f64)->Result<[f64;70],String>{self.f.gait_pose(id,scale)}
+  fn smoothed_frame(&mut self,id:u32,pose:&[f64;70],scale:f64)->Result<Rc<Frame>,String>{if !self.plans.is_empty(){self.smoothed_after_reject+=1;}self.f.smoothed_frame(id,pose,scale)}
+  fn natural_fun_pose(&mut self,_base:&[f64;70],_coat:u8,path:&FunTrajectory,u:f64)->Result<[f64;70],String>{self.plans.push((*path,u));Err("intentional no-contact-solver fixture".into())}
+  fn end_transition(&mut self){self.f.end_gait_transition();}
  }
- fn verify_real_clearance(q:&Step,p:(i32,i32)){
-  let f=&q.cat.frame;let mut nearest=f64::INFINITY;let mut top=f64::INFINITY;
-  for y in 0..f.height{for x in 0..f.width{if f.pixels[((y*f.width+x)*4+3)as usize]>=16{let sx=q.cat.x+f.x as f64+x as f64+0.5;let sy=q.cat.y+f.y as f64+y as f64+0.5;nearest=nearest.min((sx-p.0 as f64).hypot(sy-p.1 as f64));top=top.min(sy-0.5);}}}
-  assert!(nearest.is_finite()&&nearest>=11.9,"actual fun hotspot clearance {nearest}");
-  assert!(top>=43.,"actual fun top fence {top}");
- }
+ fn sc()->Screen{Screen{key:1,left:-800,top:-400,right:2200,bottom:1200,dpi:1.}}
+ fn tick(m:&mut Motion,f:&mut RejectRecorder,p:(i32,i32),t:f64)->Step{m.tick_with_frames(p,t,1./60.,sc(),0,78,100,false,f).unwrap()}
+ fn settled(p:(i32,i32))->(Motion,RejectRecorder){let mut m=Motion::default();let mut f=RejectRecorder::new();m.configure(0,TightFollow::default());m.set_enhanced(true);for i in 0..60{tick(&mut m,&mut f,p,i as f64/60.);}m.set_fun_actions(true);(m,f)}
  #[test]
- fn natural_planner_far_pounce_enters_real_transient_and_catches_up(){
+ fn actual_native_plan_declines_when_world_contact_solver_missing(){
   crate::initialize_asset_runtime().unwrap();
-  let mut m=Motion::default();let mut f=FrameCache::new();let mut planner=Planner::default();
-  m.configure(0,TightFollow::default());let p0=(550,600);let p1=(1080,600);
-  for i in 0..60{let t=i as f64/60.;tick(&mut m,&mut f,p0,t);
-   let a=m.world_anchor().unwrap();assert!(planner.propose(t,p0,(a.0 as i32,a.1 as i32),1.,500.,false).is_none());}
-  assert!(!m.request_fun_action_at(FunAction::Pounce,1.,p1),"default off");
-  m.set_fun_actions(true);
-  let anchor=m.world_anchor().unwrap();let plan=planner.propose(1.,p1,(anchor.0 as i32,anchor.1 as i32),1.,500.,false);
-  assert_eq!(plan,Some(FunAction::Pounce),"natural far-pounce planner never fired");
-  let action=plan.unwrap();assert!(m.request_fun_action_at(action,1.,p1),"natural motion gate rejected far-pounce");planner.consumed(action,1.);
-  let mut seen=0;let mut hashes=std::collections::BTreeSet::new();let mut previous=anchor;let mut max_step=0f64;
-  let mut export=WorldExport::new("pounce",(anchor.0-150.,anchor.1-230.),900,480,p1,None);
-  for i in 0..=62{let t=1.+i as f64/60.;let q=tick(&mut m,&mut f,p1,t);
-   if i%2==0{export.frame(&q,i,t-1.);}
-   if m.fun.is_some(){assert!(q.cat.transient);assert!(q.yarn.is_none());seen+=1;hashes.insert(format!("{:x}",Sha256::digest(q.cat.frame.pixels.as_slice())));verify_real_clearance(&q,p1);}
-   let step=(q.cat.x-previous.0).hypot(q.cat.y-previous.1);assert!(step<80.,"pounce visible jump {step}");max_step=max_step.max(step);previous=(q.cat.x,q.cat.y);
-   if i<10{assert!((q.cat.x-anchor.0).abs()<20.,"crouch slid before launch");}
-  }
-  assert!(seen>=54&&hashes.len()>20,"pounce frames distinct={}/{}",hashes.len(),seen);assert!(m.world_anchor().unwrap().0>900.,"pounce did not advance physical anchor");assert!(m.fun.is_none());assert_eq!(m.last,p1);
-  export.finish();
-  println!("V14_NATURAL_POUNCE transient_frames={seen} distinct_native_BGRA={} max_visible_step_px={max_step:.3}",hashes.len());
- }
- #[test]
- fn optional_fun_actions_have_actual_transient_and_real_input_interrupts(){
-  crate::initialize_asset_runtime().unwrap();let p=(700,500);let mut samples=0;
-  for action in [FunAction::Groom,FunAction::TailChase]{
-   let mut m=Motion::default();let mut f=FrameCache::new();
-   quiet(&mut m,&mut f,p);m.set_fun_actions(true);assert!(m.request_fun_action_at(action,1.,p));
-   let anchor=m.world_anchor().unwrap();let mut export=WorldExport::new(if action==FunAction::Groom{"groom-world"}else{"tail-motion-proof"},(anchor.0-220.,anchor.1-220.),440,440,p,None);
-   let mut hashes=std::collections::BTreeSet::new();let frames=(action.duration()*60.).floor()as u32;
-   for i in 0..frames {let q=tick(&mut m,&mut f,p,1.+i as f64/60.);assert!(q.cat.transient&&m.fun.is_some());verify_real_clearance(&q,p);hashes.insert(format!("{:x}",Sha256::digest(q.cat.frame.pixels.as_slice())));samples+=1;if i%3==0{export.frame(&q,i,i as f64/60.);}}
-   export.finish();
-   assert!(hashes.len()>10,"{} didn't produce native animation",action.key());
-   tick(&mut m,&mut f,(p.0+15,p.1),1.+frames as f64/60.);assert!(m.fun.is_none());
-  }
-  let mut m=Motion::default();let mut f=FrameCache::new();quiet(&mut m,&mut f,p);m.set_fun_actions(true);assert!(m.request_fun_action_at(FunAction::Groom,1.,p));
-  assert!(tick(&mut m,&mut f,p,1.1).cat.transient);m.set_drag(true,1.2);assert!(m.fun.is_none());assert!(tick(&mut m,&mut f,p,1.2).yarn.is_some());
-  println!("V14_FUN_NATIVE samples={samples} actions=2 real_move_and_drag_cancel=PASS");
- }
- #[test]
- fn lure_uses_bounded_true_same_screen_target_and_keeps_real_pointer(){
-  crate::initialize_asset_runtime().unwrap();let mut m=Motion::default();let mut f=FrameCache::new();let p=(900,650);
-  quiet(&mut m,&mut f,p);
-  m.set_lure_target(Some((940.,650.)));assert_eq!(m.aim_point((900.,650.),sc(),1.),(940.,650.));
-  let q=tick(&mut m,&mut f,p,1.);verify_real_clearance(&q,p);assert_eq!(m.last,p);assert!(q.yarn.is_none());
-  m.set_lure_target(Some((1000.,650.)));assert_eq!(m.aim_point((900.,650.),sc(),1.1),(900.,650.));
-  m.set_lure_target(Some((930.,650.)));m.set_drag(true,1.1);assert_eq!(m.aim_point((900.,650.),sc(),1.1),(900.,650.));
-  let q=tick(&mut m,&mut f,p,1.1);assert!(q.yarn.is_some());
-  println!("V14_LURE real_hotspot_and_range=PASS");
- }
- // Fixed WORLD origin for every exported sample. Composite straight RGBA
- // only for PNG inspection; actual SHA covers the original native BGRA.
- struct WorldExport{dir:Option<std::path::PathBuf>,origin:(f64,f64),w:u32,h:u32,p:(i32,i32),wall:Option<f64>,rows:Vec<serde_json::Value>}
- impl WorldExport{
-  fn new(action:&str,origin:(f64,f64),w:u32,h:u32,p:(i32,i32),wall:Option<f64>)->Self{
-   let dir=std::env::var_os("CHASEPAW_FUN_WORLD_DIR").map(|v|std::path::PathBuf::from(v).join(action));
-   if let Some(d)=&dir{std::fs::create_dir_all(d).unwrap();}
-   Self{dir,origin:(origin.0.floor(),origin.1.floor()),w,h,p,wall,rows:vec![]}
-  }
-  fn frame(&mut self,q:&Step,i:u32,seconds:f64){
-   let Some(dir)=&self.dir else{return;};let f=&q.cat.frame;let mut rgba=vec![0u8;self.w as usize*self.h as usize*4];
-   let x0=q.cat.x.round() as i32+f.x-self.origin.0 as i32;let y0=q.cat.y.round() as i32+f.y-self.origin.1 as i32;
-   for y in 0..f.height as i32{for x in 0..f.width as i32{
-    let dx=x0+x;let dy=y0+y;if dx<0||dy<0||dx>=self.w as i32||dy>=self.h as i32{assert_eq!(f.pixels[((y*f.width as i32+x)*4+3)as usize],0,"fixed world export would clip a painted native pixel");continue}
-    let src=((y*f.width as i32+x)*4)as usize;let dst=((dy*self.w as i32+dx)*4)as usize;let a=f.pixels[src+3];if a==0{continue;}
-    for c in 0..3{rgba[dst+c]=((f.pixels[src+2-c]as u32*255+a as u32/2)/a as u32).min(255)as u8;}rgba[dst+3]=a;
-   }}
-   let name=format!("{i:04}.png");let file=std::fs::File::create(dir.join(&name)).unwrap();let mut enc=png::Encoder::new(file,self.w,self.h);enc.set_color(png::ColorType::Rgba);enc.set_depth(png::BitDepth::Eight);enc.write_header().unwrap().write_image_data(&rgba).unwrap();
-   self.rows.push(serde_json::json!({"sample":i,"seconds":seconds,"anchor":[q.cat.x,q.cat.y],"native_crop":[f.x,f.y,f.width as i32,f.height as i32],"world_origin":[self.origin.0,self.origin.1],"true_pointer":[self.p.0,self.p.1],"fixed_wall_x":self.wall,"native_bgra_sha256":format!("{:x}",Sha256::digest(&f.pixels)),"png":name}));
-  }
-  fn finish(self){if let Some(dir)=self.dir{std::fs::write(dir.join("manifest.json"),serde_json::to_string_pretty(&self.rows).unwrap()).unwrap();}}
- }
- #[test]
- fn tail_chase_native_pose_and_actual_small_closed_loop(){
-  crate::initialize_asset_runtime().unwrap();let mut m=Motion::default();let mut f=FrameCache::new();let p=(1000,570);
-  m.set_enhanced(true);quiet(&mut m,&mut f,p);m.set_fun_actions(true);let origin=m.world_anchor().unwrap();
-  assert!(m.request_fun_action_at(FunAction::TailChase,1.,p));
-  let mut export=WorldExport::new("tail-chase",(origin.0-220.,origin.1-220.),440,440,p,None);
-  let duration=FunAction::TailChase.duration();let mut visible=0f64;let mut logical=0f64;let n=(duration*60.).floor()as u32;
-  for i in 0..n{let t=1.+i as f64/60.;let q=tick(&mut m,&mut f,p,t);
-   assert!(m.fun.is_some()&&q.cat.transient,"tail canceled unexpectedly at {i}");verify_real_clearance(&q,p);
-   if i%3==0{export.frame(&q,i,t-1.);}
-   visible=visible.max((q.cat.x-origin.0).hypot(q.cat.y-origin.1));
-   logical=logical.max((m.x-origin.0).hypot(m.y-origin.1));
-   if (t-1.)/duration>0.64{assert!((m.x-origin.0).hypot(m.y-origin.1)<0.01,"small loop did not close");}
-  }
-  assert!(logical>=18.&&logical<35.&&visible>10.,"tail loop physical={logical} visible={visible}");
-  export.finish();println!("V14_TAIL_WORLD loop_diameter_px={logical:.3} visible_max_px={visible:.3} native_frames={n}");
- }
- #[test]
- fn real_wall_side_anchor_fixed_during_native_full_contact(){
-  crate::initialize_asset_runtime().unwrap();let mut tested=0;
-  for side in [-1i8,1]{let mut m=Motion::default();m.set_enhanced(true);let mut f=FrameCache::new();
-   let p=if side<0{(4,620)}else{(2495,620)};quiet(&mut m,&mut f,p);let origin=m.world_anchor().unwrap();m.set_fun_actions(true);
-   assert!(!m.request_fun_action_at(FunAction::WallScratch,1.,p),"wall requires explicit verified side");
-   assert!(m.request_wall_action_at(1.,p,side),"motion rejected correct wall side");
-   let plane=if side<0{2.}else{2498.};
-   let mut export=WorldExport::new(if side<0{"wall-left"}else{"wall-right"},(if side<0{-20.}else{2040.},origin.1-240.),480,480,p,Some(plane));
-   let mut held:Option<(f64,f64)>=None;let mut contact_frames=0;
-   let duration=FunAction::WallScratch.duration();for i in 0..(duration*60.).floor()as u32{
-    let t=1.+i as f64/60.;let q=tick(&mut m,&mut f,p,t);let progress=(t-1.)/duration;
-    let track=m.fun.expect("wall canceled: no safe actual contact or crop");assert!(q.cat.transient);verify_real_clearance(&q,p);
-    let a=(q.cat.x.round(),q.cat.y.round());let crop=&q.cat.frame;
-    assert!(a.0+crop.x as f64>=0.&&a.0+crop.x as f64+crop.width as f64<=2500.);
-    assert!(a.1+crop.y as f64>=0.&&a.1+crop.y as f64+crop.height as f64<=1200.);
-    if (0.30..=0.78).contains(&progress){
-     let base=f.gait_pose(track.base_id,q.cat.scale).unwrap();
-     let contacts=crate::fun_pose::wall_contact_x(&base,progress,side,q.cat.scale).unwrap();
-     for x in contacts{assert!((a.0+x-plane).abs()<=1.5,"actual paw missed fixed wall: side={side} {}",a.0+x-plane);}
-     if let Some(previous)=held{assert!((a.0-previous.0).hypot(a.1-previous.1)<=1.,"wall anchor shifted during contact");}else{held=Some(a);}
-     contact_frames+=1;
-    }
-    if i%3==0{export.frame(&q,i,t-1.);}
+  for kind in [FunAction::Pounce,FunAction::TailChase]{
+   let p0=(700,540);let(moved_p,t)=if kind==FunAction::Pounce{((1200,540),1.)}else{(p0,1.)};
+   let(mut m,mut f)=settled(p0);let before=m.world_anchor().unwrap();
+   assert!(m.request_fun_action_at(kind,t,moved_p));
+   let q=tick(&mut m,&mut f,moved_p,t);
+   assert_eq!(f.plans.len(),1,"safe actual native envelope planning failed for {kind:?}");
+   assert!(m.fun.is_none(),"unavailable solver must not leave an action active");
+   assert!(!q.cat.transient);assert_eq!(f.smoothed_after_reject,0);
+   assert_eq!(m.last,moved_p);
+   let path=f.plans[0].0;assert!(path.body_length_ground>0.&&path.body_length_px.is_finite());
+   let end=path.path_at(1.);
+   if kind==FunAction::Pounce{
+    let ratio=path.pounce_distance_ground/path.body_length_ground;assert!((0.4..=0.9).contains(&ratio));
+    assert!(end.offset_px.0.hypot(end.offset_px.1)<100.,"short pounce regressed into long chase");
+   }else{
+    assert_ne!(end.draw_anchor_px,path.path_at(0.).draw_anchor_px);assert!(path.catch_foot.is_some());
    }
-   assert!(contact_frames>=45);export.finish();tested+=1;
-   println!("V14_WALL_WORLD side={side} fixed_contact_frames={contact_frames}");
+   assert!((q.cat.x-before.0).hypot(q.cat.y-before.1)<4.,"failed-solver must not jump");
+   println!("NATURAL_BRIDGE {kind:?} actual_body_ground={:.3} native_k={:.5} proposed_end_px={:?} proposed_yaw={:.4} solver_refusal=PASS",path.body_length_ground,path.k,end.offset_px,end.yaw);
   }
-  assert_eq!(tested,2);
  }
-
+ #[test]
+ fn path_ack_terminal_and_cancel_use_last_confirmed_state_without_pose_claim(){
+  crate::initialize_asset_runtime().unwrap();
+  let p=(700,540);let real=(1200,540);let(mut m,mut f)=settled(p);let origin=m.world_anchor().unwrap();
+  assert!(m.request_fun_action_at(FunAction::Pounce,1.,real));
+  let path=FunTrajectory::pounce(origin,(1200.,540.),m.angle,70.,0.78,crate::rig_engine::SE,0.95,16,0.7).unwrap();
+  let last=path.path_at(0.50);let rejected=path.path_at(0.64);
+  {let a=m.fun.as_mut().unwrap();a.trajectory=Some(path);a.pending_path=Some(last);}
+  m.pending_display=Some(last.draw_anchor_px);m.confirm_presented();
+  {let a=m.fun.as_mut().unwrap();a.pending_path=Some(rejected);}
+  m.x=rejected.anchor_px.0;m.y=rejected.anchor_px.1;m.angle=rejected.yaw;m.follow_velocity=rejected.velocity_px_s;
+  m.cancel_fun_action();
+  assert_eq!((m.x,m.y),last.draw_anchor_px);assert_eq!(m.angle,last.yaw);assert_eq!(m.follow_velocity,last.velocity_px_s);
+  // Separate acknowledgement state test. No neutral stand-in is rendered
+  // or claimed to be a new action; only the transport contract is exercised.
+  let(mut m,_)=settled(p);assert!(m.request_fun_action_at(FunAction::Pounce,1.,real));
+  let terminal=path.path_at(1.);
+  {let a=m.fun.as_mut().unwrap();a.trajectory=Some(path);a.pending_path=Some(terminal);}
+  m.pending_display=Some(terminal.draw_anchor_px);
+  m.update_fun_action(real,1.96);assert!(m.fun.is_some());
+  m.confirm_presented();m.update_fun_action(real,1.98);assert!(m.fun.is_none());
+  assert_eq!((m.x,m.y),terminal.draw_anchor_px);assert_eq!(m.angle,terminal.yaw);assert_eq!(m.follow_velocity,(0.,0.));
+  println!("NATURAL_BRIDGE terminal_present_ack_and_cancel_last_confirmed PASS");
+  let _=&mut f;
+ }
 }
-

@@ -138,7 +138,15 @@ impl Motion{
   let f=gait_envelope::Footprint::from_frame(frame.x,frame.y,frame.width,frame.height)?;
   let(edge,top)=frame.placement_geometry();let legacy=render::place(frame,p,a,radius,min_top);
   let q=gait_envelope::resolve_bounded(edge,f,f64::from(top),p,legacy,radius,min_top,screen,self.placement_side);
-  let progress=(t-fun.start)/fun.action.duration();let wall_contact=fun.wall_side!=0&&(0.30..=0.78).contains(&progress);
+  let progress=(t-fun.start)/fun.action.duration();
+  if let Some(path)=fun.trajectory{
+   let expected=path.path_at(progress).draw_anchor_px;
+   // Foot plants are locked to exact ROUNDED native origin. Never correct
+   // a custom world path behind the solver's back; reject the frame.
+   if !q.fully_visible||(q.anchor.0.round(),q.anchor.1.round())!=expected{return None;}
+   self.placement_side=Some(q.side);return Some(a);
+  }
+  let wall_contact=fun.wall_side!=0&&(0.30..=0.78).contains(&progress);
   let tolerance=if wall_contact{1.0}else{8.*self.dpi};
   if !q.fully_visible||(q.anchor.0-a.0).hypot(q.anchor.1-a.1)>tolerance{return None;}
   self.placement_side=Some(q.side);Some(q.anchor)
@@ -159,7 +167,11 @@ impl Motion{
   r.rest_clip=None;r.rise_lead_in=None;r.breed_follow_clip=None;r.last_action_time=-10.;r.prepared_at=None;r.accepted_pointer=None;r.landing_pending=false;r.landing_presented=false;r.pending_stop=false;
   self.action=None;self.last_move=t;self.vx=0.;self.vy=0.;self.released=-10.;self.wake=-10.;self.wake_full=false;self.rest_anchor=None;self.pointer_samples=0;self.screen=None;
  }
- pub(crate) fn confirm_presented(&mut self){if let Some(anchor)=self.pending_display.take(){self.last_display=Some(anchor);}if self.state.landing_pending{self.state.landing_presented=true;}}
+ pub(crate) fn confirm_presented(&mut self){
+  if let Some(anchor)=self.pending_display.take(){self.last_display=Some(anchor);}
+  if self.state.landing_pending{self.state.landing_presented=true;}
+  if let Some(fun)=&mut self.fun{if let Some(sample)=fun.pending_path.take(){fun.confirmed_path=Some(sample);if sample.progress>=1.{fun.terminal_confirmed=true;}}}
+ }
   pub(super) fn holds_position(&self,t:f64)->bool{self.state.rejoining&&(t<self.state.follow_after||self.state.landing_pending&&!self.state.landing_presented)}
  fn tracks_during(&self,clip:Clip)->bool{clip==NkRoll||(clip==NkSpinFall&&self.tight.enabled&&self.tight.dizzy)}
  fn skip_rest_recovery(&self)->bool{
@@ -474,17 +486,17 @@ impl Motion {
   else{r.sleeping=!r.rejoining&&matches!(clip,NkSleep|NkSleepOnBack|NkSleepTurn);r.seated=r.rest_start>=0.&&matches!(clip,NkSit|NkSitDown);r.lying_down=r.rest_start>=0.&&matches!(clip,NkLieDown|NkDoze|NkEarFlickLeft|NkEarFlickRight);}
   if r.seated||r.lying_down||r.sleeping{r.rest_clip=Some(clip);r.rest_progress=progress;}
   if !is_available(self.coat,clip){return Err(format!("upstream-selected absent clip {:?} for coat {}",clip,self.coat));}
-  if self.fun.is_some_and(|f|f.action!=crate::fun_pose::Action::Pounce){clip=NkIdle;progress=0.5;}
-  let id=render::sprite_id(self.coat,clip,self.angle,progress);
+  if self.fun.is_some(){clip=NkIdle;progress=0.5;}
+  let mut id=render::sprite_id(self.coat,clip,self.angle,progress);
   let custom=self.fun_frame(clip,id,scale,t,screen,(px,py),frames);
   let (f,transient,show)=if let Some(f)=custom{
    if let Some(show)=self.safe_fun_display(&f,screen,(px,py),t){hz=self.cap_hz;(f,true,show)}
-   else{self.cancel_fun_action();frames.end_transition();let(f,tr)=self.mix.present(clip,id,interactive,scale,t,dt,frames)?;let a=self.display_position(clip,&f,interactive,screen,(px,py),scale);(f,tr,a)}
-  }else{let(f,tr)=self.mix.present(clip,id,interactive,scale,t,dt,frames)?;let a=self.display_position(clip,&f,interactive,screen,(px,py),scale);(f,tr,a)};
+   else{self.cancel_fun_action();frames.end_transition();id=render::sprite_id(self.coat,clip,self.angle,progress);let(f,tr)=self.mix.present(clip,id,interactive,scale,t,dt,frames)?;let a=self.display_position(clip,&f,interactive,screen,(px,py),scale);(f,tr,a)}
+  }else{id=render::sprite_id(self.coat,clip,self.angle,progress);let(f,tr)=self.mix.present(clip,id,interactive,scale,t,dt,frames)?;let a=self.display_position(clip,&f,interactive,screen,(px,py),scale);(f,tr,a)};
   let(show_x,show_y)=show;
   let alpha=((u32::from(opacity.clamp(10,100))*255+50)/100)as u8;let cat=Draw{id,scale,frame:f,x:show_x,y:show_y,alpha,transient};
   let r=&mut self.state;
-  if self.fun.is_some_and(|f|f.action!=crate::fun_pose::Action::Pounce){r.travel_speed=0.;r.stopped_at=-1.;}
+  if self.fun.is_some(){r.travel_speed=0.;r.stopped_at=-1.;}
   else if follow_branch&&dt>0.{let raw=(self.x-pre_x).hypot(self.y-pre_y)/(s*dt);
    if !self.drag&&!r.rejoining&&!r.step_into_follow&&!self.continuity&&!self.crossing&&self.fun.is_none()&&!active(self.action,t)&&(!self.enhanced||!self.orbit_recovery.active())&&raw<STOP_SPEED{self.x=target_x;self.y=target_y;r.travel_speed*=(-dt/0.02).exp();if r.travel_speed<STOP_SPEED{r.travel_speed=0.;}}
    else{r.travel_speed+=(raw-r.travel_speed)*(1.-(-dt*18.).exp());}
