@@ -1,0 +1,200 @@
+name: ChasePaw v1.1 refined exact native proofs (never publish)
+on:
+  push:
+    branches: ['qa/v1.1-refined-native']
+    paths: ['qa/v110/REFINED_SOURCE']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: chasepaw-v110-refined-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      previous_tag: ${{ steps.version.outputs.previous_tag }}
+      source: ${{ steps.version.outputs.source }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Match Cargo, lockfile, PE resources and candidate branch
+        id: version
+        run: |
+          python -B -m unittest discover -s qa/release -p 'test_candidate.py' -v
+          SOURCE="$(tr -d '\r\n' < qa/v110/REFINED_SOURCE)"
+          [[ "$SOURCE" =~ ^[a-f0-9]{40}$ ]]
+          test "$(git diff --name-only "$SOURCE" HEAD | sort)" = "$(printf '%s\n' .github/workflows/qa-v110-refined-native.yml qa/v110/REFINED_SOURCE qa/v110/diagnostic-motion.rs | sort)"
+          git diff --name-only 11056dbcf44afa170282252aeef05b3f3ab19111 "$SOURCE" > refined-changes.txt
+          echo "Refined path scope:"
+          cat refined-changes.txt
+          while IFS= read -r p; do
+            case "$p" in
+              src/app.rs|src/pet.rs|src/motion.rs|src/motion_rest.rs|src/text_fade.rs|src/gait_placement.rs|src/gait_envelope.rs|qa/*|.github/workflows/qa-*) ;;
+              *) echo "Unexpected product path: $p"; exit 1 ;;
+            esac
+          done < refined-changes.txt
+          git merge-base --is-ancestor "$SOURCE" HEAD
+          git checkout --detach "$SOURCE"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          echo "source=$SOURCE" >> "$GITHUB_OUTPUT"
+          python qa/release/version.py --github-output "$GITHUB_OUTPUT"
+          grep -Fx version=1.1.0 "$GITHUB_OUTPUT"
+          grep -Fx previous_tag=v1.0.1 "$GITHUB_OUTPUT"
+          python qa/v110/protected-content.py protected-content.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: v110-refined-protected-content
+          path: |
+            protected-content.json
+            refined-changes.txt
+  native:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, target: x86_64-pc-windows-msvc, os_arch: X64, runner: windows-2025}
+          - {arch: arm64, target: aarch64-pc-windows-msvc, os_arch: Arm64, runner: windows-11-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      NATIVE_OS_ARCH: ${{ matrix.os_arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout exact frozen candidate source
+        shell: bash
+        run: |
+          git checkout --detach '${{ needs.version.outputs.source }}'
+          test "$(git rev-parse HEAD)" = '${{ needs.version.outputs.source }}'
+      - name: Native tests, lockfile build and executable proof
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:NATIVE_OS_ARCH){throw 'Wrong native Windows architecture'}
+          # Regression: initialize with RUNNER_TEMP absent, as in a local Windows checkout.
+          $runnerTemp=$env:RUNNER_TEMP
+          Remove-Item Env:RUNNER_TEMP -ErrorAction SilentlyContinue
+          try { ./qa/v092/init-msvc.ps1 -TargetArch $env:ARCH } finally { $env:RUNNER_TEMP=$runnerTemp }
+          New-Item -ItemType Directory native-proof|Out-Null
+          $rust=@(rustc -vV);if($LASTEXITCODE -ne 0){throw 'rustc unavailable'}
+          $cargo=(cargo --version);if($LASTEXITCODE -ne 0){throw 'cargo unavailable'}
+          $os=Get-CimInstance Win32_OperatingSystem|Select-Object Caption,Version,BuildNumber
+          $cl=(Get-Item (Get-Command cl.exe).Source).VersionInfo.FileVersion
+          $link=(Get-Item (Get-Command link.exe).Source).VersionInfo.FileVersion
+          $rc=(Get-Item (Get-Command rc.exe).Source).VersionInfo.FileVersion
+          $tools=[ordered]@{rustc=$rust;cargo=$cargo;msvc_cl=$cl;msvc_link=$link;rc=$rc;vs_tools=$env:VCToolsVersion;windows_sdk=$env:WindowsSDKVersion;os=$os;target=$env:TARGET;rustflags=$env:RUSTFLAGS}
+          $tools|ConvertTo-Json -Depth 6|Set-Content native-proof/toolchain.json
+          $env:CHASEPAW_DIB_PROOF=Join-Path $PWD.Path 'native-proof/dib-matrix.csv'
+          cargo test --locked --release --target $env:TARGET --bin CatCursorRust -- --test-threads=1 2>&1|Tee-Object native-proof/native-tests.log
+          if($LASTEXITCODE -ne 0){throw 'Native unit tests failed'}
+          # Child updater fixture processes print individual summaries too; require the full outer suite.
+          $summary=@(Get-Content native-proof/native-tests.log|Where-Object {$_ -match '^test result: ok\.\s+\d+ passed;\s+0 failed;\s+\d+ ignored;\s+\d+ measured;\s+0 filtered out;'})
+          if($summary.Count -ne 1 -or $summary[0] -notmatch '(\d+) passed; 0 failed'){throw 'Native test evidence missing'}
+          $passed=[int]$Matches[1];if($passed -lt 235){throw 'Native coverage below frozen v1.1 suite'}
+          cargo build --locked --release --target $env:TARGET --bin CatCursorRust 2>&1|Tee-Object native-proof/build.log
+          if($LASTEXITCODE -ne 0){throw 'Native release build failed'}
+          # All native tests passed; build proof uses unchanged exact source.
+          $exe=(Resolve-Path "target/$env:TARGET/release/CatCursorRust.exe").Path
+          $meta=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+          if($meta.ProductName -ne 'CatCursor Rust' -or $meta.FileDescription -ne 'ChasePaw for Windows' -or $meta.ProductVersion -ne $env:VERSION -or $meta.FileVersion -ne $env:VERSION){throw 'PE metadata mismatch'}
+          $r=[IO.BinaryReader]::new([IO.File]::OpenRead($exe))
+          try {
+            if($r.ReadUInt16() -ne 0x5a4d){throw 'Invalid DOS header'}
+            $r.BaseStream.Position=0x3c;$off=$r.ReadUInt32()
+            if($off -lt 64 -or $off+94 -gt $r.BaseStream.Length){throw 'Invalid PE offset'}
+            $r.BaseStream.Position=$off
+            if($r.ReadUInt32() -ne 0x4550){throw 'Invalid PE signature'}
+            $machine=$r.ReadUInt16();$want=if($env:ARCH -eq 'arm64'){0xaa64}else{0x8664}
+            if($machine -ne $want){throw 'Wrong PE architecture'}
+            $r.BaseStream.Position=$off+22;$flags=$r.ReadUInt16()
+            if(($flags -band 2) -eq 0 -or ($flags -band 0x2000) -ne 0 -or $r.ReadUInt16() -ne 0x20b){throw 'Not a native PE32+ EXE'}
+            $r.BaseStream.Position=$off+24+68;if($r.ReadUInt16() -ne 2){throw 'Not a GUI EXE'}
+          } finally { $r.Dispose() }
+          $deps=& dumpbin /dependents $exe
+          if($LASTEXITCODE -ne 0){throw 'PE dependency inspection failed'}
+          $deps|Set-Content native-proof/pe-dependents.txt
+          if(($deps -join "\n") -match '(?i)(VCRUNTIME|MSVCP|MSVCR)[0-9]+[^\s]*\.dll'){throw 'Dynamic MSVC runtime found'}
+          foreach($arg in @('--benchmark','--benchmark-idle')){
+            $dir=Join-Path $PWD.Path "native-proof/$($arg.TrimStart('-'))";New-Item -ItemType Directory $dir|Out-Null
+            $savedLocal=$env:LOCALAPPDATA
+            $env:LOCALAPPDATA=Join-Path $dir 'isolated-appdata';New-Item -ItemType Directory $env:LOCALAPPDATA|Out-Null
+            try {
+              $p=Start-Process -FilePath $exe -ArgumentList $arg -WorkingDirectory $dir -PassThru
+              try {
+                if(!$p.WaitForExit(120000)){throw 'Native startup benchmark timeout'}
+                if($p.ExitCode -ne 0 -or !(Test-Path "$dir/benchmark.txt")){throw 'Native startup benchmark failed'}
+                Get-Content "$dir/benchmark.txt"
+              } finally {if(!$p.HasExited){Stop-Process -Id $p.Id -Force}}
+            } finally {$env:LOCALAPPDATA=$savedLocal}
+          }
+          Copy-Item -LiteralPath $exe -Destination 'native-proof/CatCursorRust.exe'
+          $hash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          [ordered]@{version=$env:VERSION;architecture=$env:ARCH;pe_machine=('0x{0:x4}' -f $machine);source_commit=(git rev-parse HEAD).Trim();native_tests_passed=$passed;startup_bench='passed';dynamic_msvc_runtime=$false;runner_temp_unset_init='passed';exe=[ordered]@{name='CatCursorRust.exe';sha256=$hash;bytes=(Get-Item $exe).Length};toolchain=$tools}|ConvertTo-Json -Depth 8|Set-Content native-proof/build-proof.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: chasepaw-evidence-${{ matrix.arch }}
+          path: |
+            native-proof/*.log
+            native-proof/*.json
+            native-proof/*.txt
+            native-proof/*.csv
+            native-proof/**/benchmark.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: chasepaw-native-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            native-proof/CatCursorRust.exe
+            native-proof/build-proof.json
+            native-proof/pe-dependents.txt
+
+  motion-old-oracle:
+    needs: version
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Exact old vs refined motion source, isolated test-only overlay
+        shell: bash
+        run: |
+          set -euo pipefail
+          QA_HEAD="$(git rev-parse HEAD)"
+          git checkout --detach '${{ needs.version.outputs.source }}'
+          test "$(git rev-parse HEAD)" = '${{ needs.version.outputs.source }}'
+          mkdir src/v110_old_motion
+          for p in motion.rs motion_rest.rs gait_envelope.rs; do
+            git show aa30219070d7bbafbfde1538c5f12e438d423ff0:src/$p > src/v110_old_motion/$p
+          done
+          git show "$QA_HEAD:qa/v110/diagnostic-motion.rs" > src/perf_motion_diagnosis.rs
+          test "$(git hash-object src/perf_motion_diagnosis.rs)" = 'e7eee760e04e13f54cc6e0faa4bd9951c224bc44'
+          printf '\n#[cfg(test)] #[path="v110_old_motion/motion.rs"] mod v110_old_motion;\n#[cfg(test)] mod perf_motion_diagnosis;\n' >> src/main.rs
+          rustc -vV
+      - name: Actual native old-vs-refined 15-coat motion trace (not packaged executable)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          ./qa/v092/init-msvc.ps1 -TargetArch x64
+          cargo test --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust perf_motion_diagnosis::motion_hotpath_diagnosis -- --exact --nocapture --test-threads=1 2>&1 | Tee-Object motion-diagnosis.log
+          if($LASTEXITCODE -ne 0){throw 'exact old-vs-refined trace failed'}
+          if(!(Select-String -Path motion-diagnosis.log -Pattern '1 passed; 0 failed')){throw 'named test did not run'}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v110-refined-motion-old-oracle
+          path: motion-diagnosis.log
