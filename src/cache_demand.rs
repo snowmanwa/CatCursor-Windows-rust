@@ -163,7 +163,7 @@ impl Control{
  fn select(&self,t:Option<Target>)->u64{
   let mut selected=self.selection.lock().unwrap_or_else(|e|e.into_inner());*selected=t;
   let g=self.generation.fetch_add(1,Ordering::AcqRel)+1;
-  let mut known=self.known.lock().unwrap_or_else(|e|e.into_inner());known.generation=g;known.keys.clear();
+  let mut known=self.known.lock().unwrap_or_else(|e|e.into_inner());known.generation=g;if t.is_none(){known.keys=HashSet::new();}else{known.keys.clear();}
   // Old in-flight records remain keyed by epoch until their own RAII drop.
   g
  }
@@ -189,6 +189,7 @@ impl Index{
  fn add(&mut self,k:Key,bytes:u64,modified:SystemTime){self.seq=self.seq.wrapping_add(1);if let Some(old)=self.map.insert(k,IndexEntry{bytes,used:self.seq,modified}){self.bytes=self.bytes.saturating_sub(old.bytes)}self.bytes=self.bytes.saturating_add(bytes)}
  fn touch(&mut self,k:Key){self.seq=self.seq.wrapping_add(1);if let Some(e)=self.map.get_mut(&k){e.used=self.seq;}}
  fn drop_key(&mut self,k:Key,root:&Path,c:&Control)->bool{
+  if safe_dir(root).is_err(){return false}
   let p=root.join(k.name());
   if !absent(&p)&&!remove_regular(&p){return false}
   if let Some(e)=self.map.remove(&k){self.bytes=self.bytes.saturating_sub(e.bytes)}
@@ -224,6 +225,7 @@ fn scan(root:&Path,c:&Control,g:u64)->Result<Index,String>{
 }
 fn write_offer(root:&Path,c:&Control,ix:&mut Index,o:&Offer,codec:&mut Option<Xpress>)->Result<(),String>{
  if !active(c,o.g){return Err("cancelled".into())}
+ safe_dir(root)?;
  let p=root.join(o.k.name());
  if ix.map.contains_key(&o.k){
   match load_file(&p,o.k,codec){
@@ -266,11 +268,11 @@ fn warm_read(root:&Path,c:&Control,ix:&mut Index,g:u64,k:Key,codec:&mut Option<X
  // Read at most one bounded record on the worker. A valid old complete
  // v9 pack is optional read-only backing; it is never rewritten here.
  let from_demand=ix.map.contains_key(&k);
- let result=if from_demand{load_file(&root.join(k.name()),k,codec)}else{match old_frame(old,k.id){Some(f) if Shape::from_frame(&f).raw()==Some(f.pixels.len())=>Ok(f),_=>return}};
+ let result=if from_demand{if safe_dir(root).is_err(){return}load_file(&root.join(k.name()),k,codec)}else{match old_frame(old,k.id){Some(f) if Shape::from_frame(&f).raw()==Some(f.pixels.len())=>Ok(f),_=>return}};
  match result{
   Ok(frame)=>{
    if !active(c,g){return}
-   let Some(bytes)=Permit::reserve(&c.ready_bytes,frame.pixels.len(),READY_BYTES)else{return};
+   let Some(bytes)=Permit::reserve(&c.ready_bytes,frame.allocated_bytes(),READY_BYTES)else{return};
    match tx.try_send(Ready{g,k,frame,_bytes:bytes}){
     Ok(())=>{prefetched.insert(k);ix.touch(k);c.mark_known(g,k);},
     Err(TrySendError::Full(_))|Err(TrySendError::Disconnected(_))=>{}
@@ -282,7 +284,7 @@ fn warm_read(root:&Path,c:&Control,ix:&mut Index,g:u64,k:Key,codec:&mut Option<X
 }
 fn worker(c:Arc<Control>,root:PathBuf,rx:Receiver<Command>,tx:SyncSender<Ready>){
  if lower_bake_priority().is_err(){return}
- let mut ix:Option<Index>=None;let mut codec=if USE_XPRESS{Xpress::new().ok()}else{None};
+ let mut ix:Option<Index>=None;let mut codec:Option<Xpress>=None;
  let mut epoch=u64::MAX;let mut selected=None;let mut ids=HashSet::<u32>::new();let mut prefetched=HashSet::<Key>::new();let mut old:Option<super::Disk>=None;
  while let Ok(command)=rx.recv(){
   if c.stop.load(Ordering::Acquire){break}
@@ -290,6 +292,7 @@ fn worker(c:Arc<Control>,root:PathBuf,rx:Receiver<Command>,tx:SyncSender<Ready>)
   if epoch!=g{
    epoch=g;selected=t;ids.clear();prefetched.clear();old=None;
    if let Some(target)=t{
+    if USE_XPRESS&&codec.is_none(){codec=Xpress::new().ok();}
     ids.extend(super::frame_ids(target.coat));
     if ix.is_none(){
      c.index_ready.store(false,Ordering::Release);
@@ -317,6 +320,12 @@ fn worker(c:Arc<Control>,root:PathBuf,rx:Receiver<Command>,tx:SyncSender<Ready>)
       warm_read(&root,&c,index,g,k,&mut codec,&mut old,&tx,&mut prefetched);
      }
     }
+   }else{
+    // Explicit disable, pause, or quiet selection: release background
+    // compressor/decompressor, index and accepted-id allocations. No
+    // periodic wake or polling; a later active generation rescans lazily.
+    ix=None;codec=None;ids=HashSet::new();prefetched=HashSet::new();
+    c.index_ready.store(false,Ordering::Release);
    }
   }
   if let Command::Offer(o)=command{
