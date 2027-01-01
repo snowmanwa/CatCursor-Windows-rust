@@ -97,6 +97,7 @@ BEGIN
     AUTOCHECKBOX    "  眩晕转圈时继续跟随", 1035, 78, 372, 148, 10, WS_TABSTOP
     AUTOCHECKBOX    "  三花德文加快下板", 1036, 78, 387, 148, 10, WS_TABSTOP
     AUTOCHECKBOX    "互动增强（实验）", 1023, 66, 402, 160, 10, WS_TABSTOP
+    PUSHBUTTON      "关闭新增功能", 1027, 12, 416, 95, 14
     PUSHBUTTON      "暂停", 1010, 114, 416, 50, 14
     DEFPUSHBUTTON   "关闭", 1011, 176, 416, 50, 14
     LTEXT           "更改即时生效并自动保存", 1012, 12, 435, 216, 16
