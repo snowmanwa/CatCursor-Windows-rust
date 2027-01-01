@@ -115,21 +115,27 @@ fn owner_for(h:H,pid:u32)->Result<Owner,String>{unsafe{
 }}
 fn current_owner()->Result<Owner,String>{unsafe{owner_for(GetCurrentProcess(),GetCurrentProcessId())}}
 pub(crate) fn guard_parent_owner(parent:H)->Result<Owner,String>{unsafe{owner_for(parent,GetProcessId(parent))}}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Liveness{Alive,Dead,Unknown}
 fn owner_liveness(owner:Owner)->Liveness{unsafe{
  let h=OpenProcess(PROCESS_QUERY_LIMITED|SYNCHRONIZE,0,owner.pid);
  if h.is_null(){return if GetLastError()==87{Liveness::Dead}else{Liveness::Unknown}}
  let h=Handle(h);match WaitForSingleObject(h.0,0){WAIT_OBJECT_0=>Liveness::Dead,WAIT_TIMEOUT=>match owner_for(h.0,owner.pid){Ok(o) if o==owner=>Liveness::Alive,Ok(_)=>Liveness::Dead,Err(_)=>Liveness::Unknown},_=>Liveness::Unknown}
 }}
-fn authorized(j:&Journal,sid:&[u8],me:Owner,actor:Actor)->Result<(),String>{
+fn actor_allowed(owner:Owner,me:Owner,actor:Actor,live:Liveness,allow_cross_session:bool)->Result<(),String>{
+ if let Actor::Guard(parent)=actor{
+  if parent==owner&&owner.session==me.session{return Ok(())}
+  return Err("recovery guard does not own this cursor journal".into())
+ }
+ if matches!(actor,Actor::App)&&owner==me{return Ok(())}
+ match live{Liveness::Alive=>return Err("another live process owns the cursor recovery record".into()),Liveness::Unknown=>return Err("cursor recovery process identity cannot be verified".into()),Liveness::Dead=>{}}
+ if owner.session!=me.session&&!allow_cross_session{return Err("cursor recovery belongs to another Windows session; explicit recovery choice required".into())}
+ Ok(())
+}
+fn authorized(j:&Journal,sid:&[u8],me:Owner,actor:Actor,allow_cross_session:bool)->Result<(),String>{
  if j.sid!=sid{return Err("cursor recovery belongs to another Windows account".into())}
- // Do not rewrite or clear an unresolved journal from another session.
- // Session numbers may differ after sign-out/reboot; that case is deliberately
- // unresolved, not permission to act on another desktop.
- if j.owner.session!=me.session{return Err("cursor recovery belongs to another Windows session; use the original session".into())}
- if let Actor::Guard(parent)=actor{if parent==j.owner{return Ok(())}return Err("recovery guard does not own this cursor journal".into())}
- if matches!(actor,Actor::App)&&j.owner==me{return Ok(())}
- match owner_liveness(j.owner){Liveness::Dead=>Ok(()),Liveness::Alive=>Err("another live process owns the cursor recovery record".into()),Liveness::Unknown=>Err("cursor recovery process identity cannot be verified".into())}
+ let live=if matches!(actor,Actor::Guard(_))||(matches!(actor,Actor::App)&&j.owner==me){Liveness::Unknown}else{owner_liveness(j.owner)};
+ actor_allowed(j.owner,me,actor,live,allow_cross_session)
 }
 struct JournalGate(Handle);
 impl JournalGate{fn enter(sid:&[u8])->Result<Self,String>{unsafe{
@@ -178,7 +184,7 @@ fn local_appdata()->Result<PathBuf,String>{unsafe{
  let mut data:*mut u16=null_mut();let hr=SHGetKnownFolderPath(&LOCAL_APPDATA,0,null_mut(),&mut data);
  if hr<0||data.is_null(){if !data.is_null(){CoTaskMemFree(data.cast());}return Err("cannot locate Windows LocalAppData".into())}
  let mut n=0;while n<32768&&*data.add(n)!=0{n+=1}
- let p=if n==32768{Err("invalid LocalAppData path".into())}else{Ok(PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(data,n))))};
+ let p:Result<PathBuf,String>=if n==32768{Err("invalid LocalAppData path".into())}else{Ok(PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(data,n))))};
  CoTaskMemFree(data.cast());let p=p?;ordinary_local(&p,true)?;Ok(p)
 }}
 fn journal_path(create:bool)->Result<PathBuf,String>{
@@ -363,7 +369,7 @@ pub(crate) fn begin()->Result<(),String>{
 }
 pub(crate) fn verify_unchanged()->Result<(),String>{
  let sid=current_sid()?;let _gate=JournalGate::enter(&sid)?;let path=journal_path(false)?;
- let j=load(&path,&sid)?.ok_or("cursor theme backup disappeared")?;authorized(&j,&sid,current_owner()?,Actor::App)?;
+ let j=load(&path,&sid)?.ok_or("cursor theme backup disappeared")?;authorized(&j,&sid,current_owner()?,Actor::App,false)?;
  if j.phase!=Phase::Captured||capture()?!=j.saved{return Err("Windows cursor scheme changed during installation".into())}
  verify_paths(&j.saved)
 }
@@ -412,10 +418,15 @@ fn complete(path:&Path,j:&Journal,purpose:Purpose)->Result<Outcome,String>{
 pub(crate) fn recover(actor:Actor,purpose:Purpose,choice:Option<RestoreChoice>)->Result<Outcome,String>{
  let sid=current_sid()?;let _gate=JournalGate::enter(&sid)?;let me=current_owner()?;let path=journal_path(false)?;
  let Some(mut j)=load(&path,&sid)? else{return Ok(Outcome::NoRecord)};
- authorized(&j,&sid,me,actor)?;
+ // Cross-session recovery has no automatic registry writes, even with a dead
+ // owner. A verified recovery tombstone may be acknowledged; a live/unknown
+ // owner remains blocked. An explicit App choice claims ownership first.
+ authorized(&j,&sid,me,actor,true)?;
  if j.phase==Phase::RecoveredNeedsConfirm{
   return if purpose==Purpose::Uninstall{erase(&path,&j)?;Ok(Outcome::Cleared)}else{Ok(Outcome::RecoveredNeedsConfirm)}
  }
+ if j.owner.session!=me.session{return Ok(Outcome::Conflict)}
+ if choice.is_some()&&j.owner!=me{return Err("explicit cursor recovery must first claim the inactive journal".into())}
  if !interactive_default_desktop(){return Err("input desktop unavailable; cursor recovery retained".into())}
  let current=capture()?;
  if choice==Some(RestoreChoice::KeepCurrent){
@@ -443,10 +454,36 @@ pub(crate) fn recover(actor:Actor,purpose:Purpose,choice:Option<RestoreChoice>)-
  }
  reload_exact(&j.saved)?;complete(&path,&j,purpose)
 }
+// Explicit user confirmation can safely take over a dead same-SID owner,
+// including a previous login/session. Rebind the journal to this process
+// before any registry change so the new crash guard can finish an authorized
+// new intent. Clearing an old intent here requires a new persisted choice
+// before any writes. The old desktop is never claimed restored.
+pub(crate) fn claim_explicit()->Result<bool,String>{
+ let sid=current_sid()?;let _gate=JournalGate::enter(&sid)?;let me=current_owner()?;let path=journal_path(false)?;
+ let Some(j)=load(&path,&sid)?else{return Ok(false)};
+ authorized(&j,&sid,me,Actor::App,true)?;
+ if j.phase==Phase::RecoveredNeedsConfirm{return Ok(false)}
+ if !interactive_default_desktop(){return Err("input desktop unavailable; cursor recovery retained".into())}
+ let mut next=j.clone();next.owner=me;
+ if matches!(next.phase,Phase::RestoreIntent(_))||j.owner.session!=me.session{next.phase=Phase::Conflict;}
+ if next!=j{store(&path,&next,Some(&j))?}
+ Ok(true)
+}
+// A same-session retry of a previously persisted explicit original-scheme
+// choice can attach the current process's guard before resuming writes.
+pub(crate) fn claim_interrupted_intent()->Result<bool,String>{
+ let sid=current_sid()?;let _gate=JournalGate::enter(&sid)?;let me=current_owner()?;let path=journal_path(false)?;
+ let Some(j)=load(&path,&sid)?else{return Ok(false)};
+ if !matches!(&j.phase,Phase::RestoreIntent(_)){return Ok(false)}
+ authorized(&j,&sid,me,Actor::App,false)?;
+ if !interactive_default_desktop(){return Err("input desktop unavailable; cursor recovery retained".into())}
+ let mut next=j.clone();next.owner=me;if next!=j{store(&path,&next,Some(&j))?}Ok(true)
+}
 pub(crate) fn ack_recovered()->Result<(),String>{
  let sid=current_sid()?;let _gate=JournalGate::enter(&sid)?;let me=current_owner()?;let path=journal_path(false)?;
  let Some(j)=load(&path,&sid)?else{return Ok(())};
- authorized(&j,&sid,me,Actor::App)?;
+ authorized(&j,&sid,me,Actor::App,true)?;
  if j.phase!=Phase::RecoveredNeedsConfirm{return Err("cursor recovery has not completed; keep the backup".into())}
  erase(&path,&j)
 }
@@ -490,7 +527,11 @@ mod tests{
   partially.0[4]=Slot::Present{kind:1,raw:vec![b'Z',0,0,0]};assert!(!can_resume(&partially,&j.saved,&observed));
   assert_eq!(NAMES.len(),20);assert_eq!(NAMES[ROLE_START],"Arrow");assert_eq!(sid_string(&j.sid).unwrap(),"S-1-5-21");
   let mut other=j.clone();other.owner.session=2;
-  assert!(authorized(&other,&j.sid,j.owner,Actor::App).is_err());
-  assert!(authorized(&j,&[1,0,0,0,0,0,0,5],j.owner,Actor::App).is_err());
+  assert!(actor_allowed(other.owner,j.owner,Actor::Startup,Liveness::Dead,false).is_err());
+  assert!(actor_allowed(other.owner,j.owner,Actor::App,Liveness::Dead,true).is_ok());
+  assert!(actor_allowed(other.owner,j.owner,Actor::App,Liveness::Alive,true).is_err());
+  assert!(actor_allowed(other.owner,j.owner,Actor::App,Liveness::Unknown,true).is_err());
+  assert!(actor_allowed(other.owner,j.owner,Actor::Guard(other.owner),Liveness::Dead,true).is_err());
+  assert!(authorized(&j,&[1,0,0,0,0,0,0,5],j.owner,Actor::App,true).is_err());
  }
 }
