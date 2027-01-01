@@ -10,17 +10,18 @@ pub const PREVIEW_SOUND:usize=15;pub const APPLY_MODERN:usize=16;pub const LIVE_
 pub const THEME_REQUEST:usize=27;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]#[repr(u8)]pub enum ThemeOp{Disable=0,Enable=1,Recover=2}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum ThemeOutcome{Cancelled,Succeeded,Failed}
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum ThemeStatus{Off,Active,Suspended,Conflict,RecoveryFailed,Unavailable}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum ThemeStatus{Off,Active,Suspended,Conflict,RecoveryFailed,Unavailable,ActivationFailed}
 impl ThemeStatus{
  pub fn initial(s:&Settings)->Self{if s.cursor_theme{Self::Suspended}else{Self::Off}}
  pub fn label(self,en:bool)->&'static str{match(self,en){
  (Self::Off,false)=>"主题已关闭 · 完整 17 种指针",(Self::Off,true)=>"Theme off · 17 cursor roles",
  (Self::Active,false)=>"主题已生效 · 17 种系统指针",(Self::Active,true)=>"Theme active · 17 system cursor roles",
  (Self::Suspended,false)=>"主题暂挂 · 仅系统指针模式且正常运行时生效",(Self::Suspended,true)=>"Theme suspended · only active in System pointer mode",
- (Self::Conflict,false)=>"Windows 指针方案已更改。点击恢复，选择保留或还原。",(Self::Conflict,true)=>"Windows scheme changed. Choose how to restore.",
+ (Self::Conflict,false)=>"指针方案或会话需确认恢复。点击恢复，选择保留或还原。",(Self::Conflict,true)=>"Pointer scheme/session needs recovery confirmation.",
  (Self::RecoveryFailed,false)=>"恢复失败或待确认。请重试恢复，不会自动重新应用主题。",(Self::RecoveryFailed,true)=>"Recovery failed. Retry restore; theme will not reapply.",
- (Self::Unavailable,false)=>"主题暂不可用。请用新版 Setup 覆盖安装后再启用。",(Self::Unavailable,true)=>"Theme unavailable. Install the new Setup before enabling."}}
- pub fn warning(self)->bool{matches!(self,Self::Conflict|Self::RecoveryFailed|Self::Unavailable)}
+ (Self::Unavailable,false)=>"主题暂不可用。请用新版 Setup 覆盖安装后再启用。",(Self::Unavailable,true)=>"Theme unavailable. Install the new Setup before enabling.",
+ (Self::ActivationFailed,false)=>"主题未启用，系统指针已保留或恢复。可重试。",(Self::ActivationFailed,true)=>"Theme not enabled. System pointer retained or restored. Retry."}}
+ pub fn warning(self)->bool{matches!(self,Self::Conflict|Self::RecoveryFailed|Self::Unavailable|Self::ActivationFailed)}
 }
 // Theme requests deliberately stay separate from legacy pointer mode and packed Apply.
 // A serial is never reused during this process, even across window reopenings.
@@ -955,7 +956,7 @@ impl SettingsWindow{
    let (op,n)=request(owner.0,toggle);assert_eq!(op,ThemeOp::Enable);assert!(legacy.accepts_cursor_theme_request(n,op));assert_eq!(SendMessageW(toggle,0xf0,0,0),0);
    legacy.ack_cursor_theme(n,&s,ThemeOutcome::Cancelled,ThemeStatus::Off);assert!(!legacy.accepts_cursor_theme_request(n,op));assert_eq!(SendMessageW(toggle,0xf0,0,0),0);
    let (_,n)=request(owner.0,toggle);s.cursor_theme=true;legacy.ack_cursor_theme(n,&s,ThemeOutcome::Succeeded,ThemeStatus::Active);assert_eq!(SendMessageW(toggle,0xf0,0,0),1);
-   let (op,n)=request(owner.0,recover);assert_eq!(op,ThemeOp::Recover);legacy.ack_cursor_theme(n,&s,ThemeOutcome::Failed,ThemeStatus::Conflict);assert_eq!(SendMessageW(toggle,0xf0,0,0),1);assert!(title(status).contains("scheme changed"));
+   let (op,n)=request(owner.0,recover);assert_eq!(op,ThemeOp::Recover);legacy.ack_cursor_theme(n,&s,ThemeOutcome::Failed,ThemeStatus::Conflict);assert_eq!(SendMessageW(toggle,0xf0,0,0),1);assert!(title(status).contains("scheme/session needs recovery confirmation"));
    let (_,n)=request(owner.0,recover);s.cursor_theme=false;legacy.ack_cursor_theme(n,&s,ThemeOutcome::Succeeded,ThemeStatus::Off);assert_eq!(SendMessageW(toggle,0xf0,0,0),0);assert!(title(status).contains("Theme off"));legacy.close();
   }
  }
