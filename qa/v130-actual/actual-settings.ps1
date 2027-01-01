@@ -142,6 +142,10 @@ function Scroll-Audit{
  # synthetic five DPI and both supported palettes; this is actual current
  # hosted desktop. Actual owner resize and scrollbar messages, no global input.
  Page 1;[void](Click-Visible 2200)
+ # Pause the real pet by its actual Settings button to exclude the moving desktop
+ # pet overlay from foreground panel pixel comparisons. Restore later.
+ [void](Click-Visible 2174);Start-Sleep -Milliseconds 350
+ if(([V130LiveSettings]::Control($p,$exe,2174)).Name -ne 'Resume'){throw 'actual pause did not acknowledge'}
  [V130LiveSettings]::Resize($p,$exe,600,470);Start-Sleep -Milliseconds 250
  $allScreen=$true
  foreach($page in 0..3){
@@ -177,6 +181,8 @@ function Scroll-Audit{
  }
  $result.scroll_pixels=if($allScreen){'PASS real foreground native current-DPI static 3 pages live=clean; dynamic metrics page geometry only'}else{'PARTIAL actual scroll geometry/pass; screen occlusion prevents some pixels; native test separately covers dark/light and synthetic DPI'}
  [V130LiveSettings]::Resize($p,$exe,1020,780);Start-Sleep -Milliseconds 250
+ [void](Click-Visible 2174);Start-Sleep -Milliseconds 350
+ if(([V130LiveSettings]::Control($p,$exe,2174)).Name -ne 'Pause'){throw 'actual resume did not acknowledge'}
 }
 function Resource-Cycles {
  # One real warmed close baseline and two actual reopen/close rounds.
