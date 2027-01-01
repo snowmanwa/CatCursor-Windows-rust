@@ -19,7 +19,7 @@ Replace-Anchor '      $f=[IO.File]::OpenRead($file.FullName)' ('      if(!(Test-
 Replace-Anchor "[ValidateSet('all','active60','idle','baked-warm','warm-seed','normal-cold')]" "[ValidateSet('all','active60','idle','baked-warm','warm-seed','normal-cold','sleep-wake')]"
 $line="  if(`$ControlledPhase -in @('all','idle')){Benchmark 'idle' '--benchmark-idle' (Join-Path `$out 'idle-appdata') 23 `$false}"
 Replace-Anchor $line ($line+[Environment]::NewLine+"  if(`$ControlledPhase -eq 'sleep-wake'){Benchmark 'sleep-wake' '--benchmark-sleep' (Join-Path `$out 'sleep-appdata') 68 `$false}")
-$copy='       Copy-Item -LiteralPath $seed -Destination (Join-Path $dst ([IO.Path]::GetFileName($seed)))'
+$copy='      Copy-Item -LiteralPath $seed -Destination (Join-Path $dst ([IO.Path]::GetFileName($seed)))'
 $add=@'
        $side=[IO.Path]::ChangeExtension($seed,'.ccri')
        if(!(Test-Path -LiteralPath $side)){throw 'real seed sidecar missing'}
