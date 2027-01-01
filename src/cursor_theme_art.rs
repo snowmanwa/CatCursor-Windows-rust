@@ -157,31 +157,33 @@ fn arrow(c: &mut Canvas, tip: Pt, s: f64) {
         (11.0,25.45),(6.6,18.0),(0.,23.0)],tip,s);
     c.outlined_poly(&p,LIGHT,2.05*s.max(0.76));
 }
+fn static_arrow(c:&mut Canvas,tip:Pt,s:f64) {
+    // Slightly slimmer charcoal edge and a deliberately crisp pointer silhouette.
+    let p=offset_scaled(&[(0.,0.),(18.15,14.5),(10.8,15.9),(14.95,23.1),
+        (11.,25.42),(6.5,18.05),(0.,23.0)],tip,s);
+    c.outlined_poly(&p,LIGHT,1.82*s.max(0.76));
+}
 fn paw(c: &mut Canvas, (x,y): Pt, r: f64, color: u32) {
     c.ellipse((x,y+r*0.22),r*0.54,r*0.43,color);
     for (a,b) in [(-0.70,-0.18),(-0.28,-0.64),(0.28,-0.64),(0.70,-0.18)] {
         c.ellipse((x+a*r,y+b*r),r*0.22,r*0.28,color);
     }
 }
-fn cat(c: &mut Canvas, center: Pt, r: f64) {
-    // Rounded cheek silhouette with two triangular ears, hand-designed for tiny icons.
-    let p=offset_scaled(&[
-        (-0.98,-0.02),(-0.94,-0.46),(-0.79,-0.98),(-0.63,-1.01),
-        (-0.30,-0.67),(0.30,-0.67),(0.63,-1.01),(0.79,-0.98),
-        (0.94,-0.46),(0.98,-0.02),(0.96,0.34),(0.79,0.62),
-        (0.50,0.81),(0.15,0.89),(-0.15,0.89),(-0.50,0.81),
-        (-0.79,0.62),(-0.96,0.34)],center,r);
+fn cat(c:&mut Canvas,center:Pt,r:f64) {
+    // At pointer size, the mark is a simple cat-ear silhouette: no tiny
+    // inner-ear texture, nose, whiskers or ringed pupils.
+    let mut p=vec![(-0.97,0.12),(-0.90,-0.45),(-0.67,-0.98),(-0.26,-0.64)];
+    cubic(&mut p,(-0.08,-0.69),(0.08,-0.69),(0.26,-0.64));
+    p.extend_from_slice(&[(0.67,-0.98),(0.90,-0.45),(0.97,0.12)]);
+    cubic(&mut p,(0.99,0.58),(0.62,0.83),(0.0,0.85));
+    cubic(&mut p,(-0.62,0.83),(-0.99,0.58),(-0.97,0.12));
+    let p=offset_scaled(&p,center,r);
     c.poly(&p,INK);
     c.stroke(&p,0.95,HALO,true);
-    c.stroke(&p,0.30,INK,true);
-    for side in [-1.,1.] {
-        let ear=offset_scaled(&[(side*0.67,-0.87),(side*0.40,-0.60),(side*0.79,-0.49)],center,r);
-        c.poly(&ear,PEACH);
-        let eye=(center.0+side*r*0.42,center.1+r*0.08);
-        c.disk(eye,r*0.23,GOLD);
-        c.disk(eye,r*0.113,INK);
+    c.stroke(&p,0.21,INK,true);
+    if c.side >= 24*SS {
+        for side in [-1.,1.] { c.disk((center.0+side*r*0.37,center.1+r*0.08),r*0.158,GOLD); }
     }
-    c.ellipse((center.0,center.1+r*0.40),r*0.10,r*0.06,PEACH);
 }
 fn smooth(t: f64) -> f64 { let t=t.clamp(0.,1.); t*t*(3.-2.*t) }
 fn mix_opaque(a:u32,b:u32,t:f64)->u32 {
@@ -269,48 +271,65 @@ fn busy_cat(c:&mut Canvas, center:Pt, r:f64) {
     }
     c.ellipse((center.0,center.1+r*0.44),r*0.09,r*0.05,PEACH);
 }
-fn hand(c: &mut Canvas) {
-    let points=[
-        (9.85,16.3),(9.85,5.3),(10.1,4.15),(10.9,3.25),(12.2,3.0),(13.55,3.35),
-        (14.3,4.15),(14.55,5.35),(14.55,12.25),(15.35,10.75),(16.85,10.4),
-        (18.2,11.15),(18.6,13.9),(19.35,12.1),(20.7,11.9),(22.0,12.6),
-        (22.4,15.0),(23.45,13.65),(24.95,13.45),(26.35,14.15),(27.2,15.55),
-        (27.3,18.9),(26.6,22.6),(24.2,26.35),(23.7,28.0),(20.25,28.95),
-        (15.85,29.25),(12.0,28.75),(10.65,27.65),(10.15,25.35),
-        (7.3,21.0),(4.25,16.2),(3.9,14.7),(4.5,13.45),(5.9,13.0),
-        (7.25,13.65)];
-    c.outlined_poly(&points,LIGHT,1.85);
-    paw(c,(18.25,21.0),3.9,GOLD);
-    // Short orange interaction marks never obscure the finger's actual click tip.
-    for p in [[(19.2,5.9),(21.4,3.0)],[(21.6,8.0),(25.4,6.5)]] {
-        c.stroke(&p,1.55,CORAL,false);
+fn hand(c:&mut Canvas) {
+    // Rounded glove built as bespoke curves. The index tip stays at (12.2,3).
+    let mut p=vec![(9.82,16.4),(9.82,5.5)];
+    cubic(&mut p,(9.82,4.02),(10.66,3.0),(12.2,3.0));
+    cubic(&mut p,(13.7,3.0),(14.46,4.02),(14.46,5.5));
+    p.push((14.46,12.8));
+    cubic(&mut p,(14.75,10.2),(16.2,9.90),(17.5,10.75));
+    cubic(&mut p,(18.5,11.43),(18.47,12.65),(18.52,14.0));
+    cubic(&mut p,(18.97,11.85),(20.35,11.60),(21.62,12.51));
+    cubic(&mut p,(22.56,13.12),(22.60,14.11),(22.60,15.01));
+    cubic(&mut p,(23.12,13.32),(25.1,13.07),(26.31,14.45));
+    cubic(&mut p,(27.35,15.73),(27.25,17.31),(27.1,19.20));
+    cubic(&mut p,(26.99,22.00),(25.28,24.04),(24.23,25.66));
+    cubic(&mut p,(23.74,26.42),(23.66,27.42),(23.54,28.01));
+    cubic(&mut p,(20.59,29.23),(16.26,29.41),(12.20,28.64));
+    cubic(&mut p,(10.45,28.17),(10.32,26.75),(10.15,25.34));
+    p.extend_from_slice(&[(7.17,20.91),(4.20,16.38)]);
+    cubic(&mut p,(3.10,14.64),(4.33,12.96),(5.98,13.17));
+    cubic(&mut p,(7.24,13.31),(8.49,15.00),(9.82,16.4));
+    c.outlined_poly(&p,LIGHT,1.86);
+    paw(c,(18.05,20.98),3.63,GOLD);
+    for p in [[(19.5,5.8),(21.18,3.32)],[(22.10,7.82),(25.18,6.60)]] {
+        c.stroke(&p,1.50,CORAL,false);
     }
 }
-fn no_badge(c: &mut Canvas) {
-    let p=(23.0,23.3);
+fn no_badge(c:&mut Canvas) {
+    let p=(23.0,23.1);
+    const ALERT:u32=0xffd93e35;
     c.disk(p,7.35,HALO);
-    c.disk(p,6.8,INK);
-    c.disk(p,6.17,CORAL);
-    c.disk(p,4.28,LIGHT);
-    c.stroke(&[(20.0,20.1),(26.0,26.3)],2.15,CORAL,false);
+    c.disk(p,6.80,INK);
+    c.disk(p,6.25,ALERT);
+    c.disk(p,3.93,0xfffff7ee);
+    c.stroke(&[(19.94,20.0),(26.06,26.2)],2.45,ALERT,false);
 }
-fn crosshair(c: &mut Canvas) {
-    for (a,b) in [((3.,16.),(12.1,16.)),((19.9,16.),(29.,16.)),
-        ((16.,3.),(16.,12.1)),((16.,19.9),(16.,29.))] {
-        c.ink_line(&[a,b],1.85);
+fn crosshair(c:&mut Canvas) {
+    // Four unmistakable guide arms; the central optical target is untouched.
+    // A tiny pair of angular cat-ear joints lives at the outer upper endpoint.
+    for (a,b) in [((3.,16.),(12.05,16.)),((19.95,16.),(29.,16.)),
+        ((16.,6.2),(16.,12.05)),((16.,19.95),(16.,29.))] {
+        c.ink_line(&[a,b],1.86);
+    }
+    let ears=[(13.45,6.75),(13.58,3.12),(16.,5.50),(18.42,3.12),(18.55,6.75),(16.,7.55)];
+    c.outlined_poly(&ears,LIGHT,1.14);
+    for side in [-1.,1.] {
+        c.poly(&[(16.+side*1.67,4.30),(16.+side*0.52,5.90),(16.+side*1.63,6.35)],GOLD);
     }
     c.disk((16.,16.),2.10,HALO);
     c.disk((16.,16.),1.14,INK);
 }
-fn ibeam(c: &mut Canvas) {
-    // Standard centered I-beam; ears stay outside the text selection axis.
+fn ibeam(c:&mut Canvas) {
+    // Connected gold-lined ears on the *ends* of the top bar, not the center.
     for s in [-1.,1.] {
-        let p=[(16.+s*6.4,6.8),(16.+s*7.9,2.8),(16.+s*11.,6.65)];
-        c.outlined_poly(&p,GOLD,1.45);
+        let p=[(16.+s*5.00,8.9),(16.+s*7.20,3.55),(16.+s*9.70,8.9)];
+        c.outlined_poly(&p,LIGHT,1.45);
+        c.poly(&[(16.+s*7.20,5.67),(16.+s*6.36,8.04),(16.+s*8.30,8.04)],GOLD);
     }
-    c.ink_line(&[(16.,9.),(16.,27.6)],2.1);
-    c.ink_line(&[(10.7,9.),(21.3,9.)],2.1);
-    c.ink_line(&[(10.7,27.6),(21.3,27.6)],2.1);
+    c.ink_line(&[(16.,8.9),(16.,27.6)],1.95);
+    c.ink_line(&[(9.65,8.9),(22.35,8.9)],1.95);
+    c.ink_line(&[(10.2,27.6),(21.8,27.6)],1.95);
 }
 fn question(c: &mut Canvas) {
     let p=[(18.9,21.4),(19.2,19.6),(20.7,18.2),(23.2,17.5),(25.8,18.1),
@@ -320,60 +339,100 @@ fn question(c: &mut Canvas) {
     c.disk((23.5,29.0),1.72,INK);
     c.disk((23.5,29.0),1.08,GOLD);
 }
-fn pen(c: &mut Canvas) {
-    // The nib apex is the hotspot; the paw is inside the yellow barrel.
-    let p=[(3.8,28.8),(5.85,17.35),(19.6,2.5),(22.1,2.25),(28.7,8.2),
-        (29.0,10.6),(15.2,25.0)];
-    c.outlined_poly(&p,GOLD,1.9);
-    c.poly(&[(3.8,28.8),(5.85,17.35),(15.2,25.0)],LIGHT);
-    c.poly(&[(3.8,28.8),(4.75,23.65),(8.95,26.9)],INK);
-    c.ink_line(&[(5.85,17.35),(15.2,25.0)],1.13);
-    let eraser=[(19.6,2.5),(22.1,2.25),(28.7,8.2),(29.0,10.6),(25.0,14.85),(15.6,6.75)];
-    c.outlined_poly(&eraser,CORAL,1.42);
-    paw(c,(17.3,15.35),2.4,INK);
-    c.ink_line(&[(10.5,29.7),(24.1,28.35)],1.45);
+fn pen(c:&mut Canvas) {
+    // A bespoke fountain stylus, not a stock pencil. The cat-ear cap and paw
+    // barrel frame a faceted nib whose actual geometric apex is HOT[8].
+    let map=|(t,v):Pt| (HOT[8].0+t*0.657+v*0.754,HOT[8].1-t*0.754+v*0.657);
+    let outline=[(0.,0.),(8.2,-4.35),(25.3,-4.35),(28.65,-3.30),
+        (27.35,-0.85),(27.35,0.85),(28.65,3.30),(25.3,4.35),(8.2,4.35)];
+    let shape:Vec<_>=outline.iter().map(|&p|map(p)).collect();
+    c.outlined_poly(&shape,GOLD,1.86);
+    let nib=[(0.,0.),(8.2,-4.35),(8.2,4.35)];
+    c.poly(&nib.map(map),LIGHT);
+    c.poly(&[(0.,0.),(3.55,-1.76),(3.55,1.76)].map(map),INK);
+    c.stroke(&[map((3.55,0.)),map((6.42,0.))],0.90,INK,false);
+    c.ink_line(&[map((8.2,-4.35)),map((8.2,4.35))],1.10);
+    let cap=[(22.35,-4.35),(25.3,-4.35),(28.65,-3.30),
+        (27.35,-0.85),(27.35,0.85),(28.65,3.30),(25.3,4.35),(22.35,4.35)];
+    c.outlined_poly(&cap.map(map),CORAL,1.36);
+    c.stroke(&[map((21.1,-2.95)),map((21.1,2.95))],1.0,PALE_GOLD,false);
+    paw(c,map((15.35,0.)),2.35,INK);
+    c.ink_line(&[(9.75,29.36),(23.80,28.32)],1.42);
 }
-fn up(c: &mut Canvas) {
+fn up(c:&mut Canvas) {
     let p=[(16.,3.2),(25.4,15.1),(19.55,15.1),(19.55,28.5),
         (12.45,28.5),(12.45,15.1),(6.6,15.1)];
-    c.outlined_poly(&p,LIGHT,1.85);
+    c.outlined_poly(&p,LIGHT,1.8);
+    // Gold paw inside the stem, far from the arrow-tip hotspot.
+    paw(c,(16.,21.2),2.45,GOLD);
 }
-fn resize(c: &mut Canvas, (ux,uy): Pt) {
+fn resize_ears(c:&mut Canvas, tip:Pt, (ux,uy):Pt) {
+    // Two small amber inner-ear facets inside each pointed arrowhead. The
+    // outline, direction and empty central resize stem remain standard.
+    for s in [-1.,1.] {
+        let local=[(-4.60,s*2.43),(-2.70,s*1.10),(-4.60,s*0.40)];
+        let p=local.map(|(x,y)|(tip.0+x*ux-y*uy,tip.1+x*uy+y*ux));
+        c.poly(&p,GOLD);
+    }
+}
+fn resize(c:&mut Canvas,(ux,uy):Pt) {
     let len=if ux.abs()>0.1 && uy.abs()>0.1 {15.6} else {12.85};
     let shoulder=len-6.0;
-    let p=[(-len,0.),(-shoulder,-5.1),(-shoulder,-1.80),(shoulder,-1.80),
-        (shoulder,-5.1),(len,0.),(shoulder,5.1),(shoulder,1.80),
-        (-shoulder,1.80),(-shoulder,5.1)];
+    let p=[(-len,0.),(-shoulder,-5.1),(-shoulder,-1.83),(shoulder,-1.83),
+        (shoulder,-5.1),(len,0.),(shoulder,5.1),(shoulder,1.83),
+        (-shoulder,1.83),(-shoulder,5.1)];
     let p:Vec<Pt>=p.iter().map(|&(x,y)|(16.+x*ux-y*uy,16.+x*uy+y*ux)).collect();
-    c.outlined_poly(&p,LIGHT,1.68);
+    c.outlined_poly(&p,LIGHT,1.80);
+    for sign in [-1.,1.] {
+        resize_ears(c,(16.+sign*len*ux,16.+sign*len*uy),(sign*ux,sign*uy));
+    }
 }
-fn move_all(c: &mut Canvas) {
+fn move_all(c:&mut Canvas) {
     let p=[(16.,3.0),(21.0,8.8),(17.7,8.8),(17.7,14.3),(23.2,14.3),
         (23.2,11.),(29.,16.),(23.2,21.),(23.2,17.7),(17.7,17.7),
         (17.7,23.2),(21.,23.2),(16.,29.),(11.,23.2),(14.3,23.2),
         (14.3,17.7),(8.8,17.7),(8.8,21.),(3.,16.),(8.8,11.),
         (8.8,14.3),(14.3,14.3),(14.3,8.8),(11.,8.8)];
-    c.outlined_poly(&p,LIGHT,1.68);
+    c.outlined_poly(&p,LIGHT,1.80);
+    for (ux,uy) in [(1.,0.),(-1.,0.),(0.,1.),(0.,-1.)] {
+        resize_ears(c,(16.+13.*ux,16.+13.*uy),(ux,uy));
+    }
 }
-fn pin(c: &mut Canvas) {
-    let p=[(13.7,27.9),(7.1,20.0),(4.25,15.8),(3.05,11.55),(3.85,7.7),
-        (6.05,4.65),(9.45,2.65),(13.5,2.35),(17.45,2.8),(20.95,5.05),
-        (23.1,8.45),(23.6,11.9),(22.5,15.65),(19.4,20.3)];
-    c.outlined_poly(&p,CORAL,2.0);
-    c.disk((13.4,10.95),3.70,LIGHT);
-    arrow(c,HOT[15],0.43);
+fn pin(c:&mut Canvas) {
+    // Cat-eared droplet locator. The paw aperture is its own graphic;
+    // the small explicit foreground arrow still carries the same click tip.
+    let mut p=vec![(13.65,27.9),(7.3,20.60)];
+    cubic(&mut p,(3.57,16.72),(2.94,13.63),(3.25,10.16));
+    p.extend_from_slice(&[(4.22,7.40),(4.95,3.20),(8.85,5.90)]);
+    cubic(&mut p,(11.61,5.10),(15.06,5.10),(17.75,5.90));
+    p.extend_from_slice(&[(21.20,3.20),(22.45,7.42)]);
+    cubic(&mut p,(24.67,11.80),(23.04,16.80),(19.65,20.60));
+    p.push((13.65,27.9));
+    c.outlined_poly(&p,CORAL,1.86);
+    paw(c,(13.40,12.85),4.05,LIGHT);
+    static_arrow(c,HOT[15],0.43);
 }
-fn person(c: &mut Canvas) {
-    let p=[(3.0,25.7),(3.4,21.35),(5.0,18.5),(7.5,16.55),(10.8,15.6),
-        (14.1,15.7),(17.4,16.8),(19.6,18.95),(21.1,22.3),(21.3,25.7)];
-    c.outlined_poly(&p,LIGHT,1.85);
-    let p=(12.,9.1);
-    c.disk(p,7.20,HALO);
-    c.disk(p,6.65,INK);
-    c.disk(p,5.05,LIGHT);
-    arrow(c,HOT[16],0.46);
+fn person(c:&mut Canvas) {
+    // Human bust in a tiny cat-eared hoodie, rather than an abstract stock
+    // account symbol. Face clearance and explicit shoulder silhouette preserve
+    // recognition. Clicking still uses the foreground arrow.
+    let mut shoulders=vec![(2.96,25.76)];
+    cubic(&mut shoulders,(3.20,19.82),(6.21,16.12),(10.67,16.09));
+    cubic(&mut shoulders,(15.57,15.35),(19.44,18.75),(21.15,25.76));
+    c.outlined_poly(&shoulders,LIGHT,1.86);
+    paw(c,(11.85,21.60),2.50,GOLD);
+    let mut head=vec![(5.95,8.05),(6.83,2.73),(10.20,4.81)];
+    cubic(&mut head,(11.40,4.51),(12.75,4.51),(14.01,4.81));
+    head.extend_from_slice(&[(17.29,2.73),(18.27,8.05)]);
+    cubic(&mut head,(20.49,13.03),(16.65,16.59),(12.08,16.59));
+    cubic(&mut head,(7.58,16.59),(3.72,13.03),(5.95,8.05));
+    c.outlined_poly(&head,INK,1.13);
+    // Round human face opening inside the cat hood, distinct from a pet avatar.
+    c.ellipse((12.08,10.55),4.78,4.62,LIGHT);
+    c.poly(&[(7.48,4.51),(9.03,5.73),(7.12,6.69)],PEACH);
+    c.poly(&[(16.65,4.51),(15.10,5.73),(17.01,6.69)],PEACH);
+    static_arrow(c,HOT[16],0.46);
 }
-
 /// Render one of the 17 independent cursor roles into the first n*n output
 /// words. All integer sizes 16..=256 are supported. Only WAIT (2) and
 /// APPSTARTING (3) animate; their frame numbers wrap modulo eight.
@@ -385,14 +444,14 @@ pub fn rasterize(role: usize, n: i32, frame: usize, pixels: &mut [u32]) -> Resul
     let mut c=Canvas::new(size,role);
     let frame=frame%ANIMATION_FRAMES;
     match role {
-        0 => { arrow(&mut c,HOT[role],1.); cat(&mut c,(23.15,24.7),6.45); }
+        0 => { static_arrow(&mut c,HOT[role],1.); cat(&mut c,(23.1,24.8),6.20); }
         1 => hand(&mut c),
         2 => { spinner(&mut c,(16.,16.),12.0,2.55,frame); busy_cat(&mut c,(16.,16.5),6.25); }
         3 => { arrow(&mut c,HOT[role],1.); spinner(&mut c,(23.4,24.3),5.50,2.03,frame); }
-        4 => { arrow(&mut c,HOT[role],1.); no_badge(&mut c); }
+        4 => { static_arrow(&mut c,HOT[role],1.); no_badge(&mut c); }
         5 => crosshair(&mut c),
         6 => ibeam(&mut c),
-        7 => { arrow(&mut c,HOT[role],1.); question(&mut c); }
+        7 => { static_arrow(&mut c,HOT[role],1.); question(&mut c); }
         8 => pen(&mut c),
         9 => up(&mut c),
         10 => resize(&mut c,(0.,1.)),
