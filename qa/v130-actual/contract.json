@@ -1,0 +1,23 @@
+{
+  "recovery_relative_path": "CatCursorPure/cursor-theme-recovery-v2.bin",
+  "restart_after_stale_backup_enabled": false,
+  "dialogs": {
+    "confirm": {
+      "title": "Enable ChasePaw pointer theme?",
+      "body_regex": "^This will globally replace all 17 Windows system cursor roles"
+    },
+    "conflict": {
+      "title": "Confirm Windows pointer recovery",
+      "body_regex": "^The saved pointer scheme and the current Windows scheme or session cannot be reconciled automatically\\."
+    },
+    "old_setup": {
+      "title": "ChasePaw",
+      "body_regex": "^This installation cannot safely restore pointers during uninstall\\."
+    },
+    "backup_failure": {
+      "title": "ChasePaw",
+      "body_regex": "^Pointer theme operation not completed\\."
+    }
+  },
+  "physical_required": true
+}
