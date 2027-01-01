@@ -1,0 +1,125 @@
+// Independent test harness; only disposable hosted Windows runners.
+// No unowned window changes and no use of the user's real computer.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+
+public static class V120NativeControl {
+  const string ClassName="CatCursorRust.Native.v1";
+  const uint WM_SETTINGS=0x8008, WM_CLOSE=0x10, WM_DISPLAYCHANGE=0x7e;
+  [StructLayout(LayoutKind.Sequential)] struct ICONINFO { public int icon; public uint hx,hy; public IntPtr mask,color; }
+  [StructLayout(LayoutKind.Sequential)] struct BITMAP {public int type,width,height,widthBytes;public ushort planes,bitsPixel;public IntPtr bits;}
+  delegate bool EnumProc(IntPtr w,IntPtr state);
+  [DllImport("user32")] static extern IntPtr LoadCursorW(IntPtr module,IntPtr id);
+  [DllImport("user32",SetLastError=true)] static extern bool GetIconInfo(IntPtr h,out ICONINFO i);
+  [DllImport("gdi32",EntryPoint="GetObjectW")] static extern int GetObject(IntPtr h,int n,out BITMAP b);
+  [DllImport("gdi32")] static extern int GetBitmapBits(IntPtr h,int n,[Out]byte[] b);
+  [DllImport("gdi32")] static extern bool DeleteObject(IntPtr h);
+  [DllImport("user32")] static extern bool SystemParametersInfoW(uint a,uint b,IntPtr c,uint d);
+  [DllImport("user32")] static extern bool EnumWindows(EnumProc proc,IntPtr arg);
+  [DllImport("user32")] static extern bool EnumChildWindows(IntPtr w,EnumProc proc,IntPtr arg);
+  [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr w,out uint pid);
+  [DllImport("user32",CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr w,StringBuilder b,int cap);
+  [DllImport("user32",CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr w,StringBuilder b,int cap);
+  [DllImport("user32",EntryPoint="GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr w,int n);
+  [DllImport("user32")] static extern bool IsWindowVisible(IntPtr w);
+  [DllImport("user32")] static extern IntPtr SendMessageTimeoutW(IntPtr w,uint msg,UIntPtr wp,IntPtr lp,uint flags,uint timeout,out UIntPtr value);
+  [DllImport("user32")] static extern bool PostMessageW(IntPtr w,uint msg,UIntPtr wp,IntPtr lp);
+  [DllImport("user32")] static extern IntPtr GetDlgItem(IntPtr w,int id);
+  [DllImport("user32")] static extern uint GetGuiResources(IntPtr p,uint flags);
+  [DllImport("kernel32",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool QueryFullProcessImageNameW(IntPtr p,uint flags,StringBuilder b,ref uint size);
+  [DllImport("kernel32",CharSet=CharSet.Unicode)] static extern IntPtr GetModuleHandleW(string name);
+  [DllImport("user32")] static extern int GetSystemMetrics(int n);
+  [DllImport("user32",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr CreateWindowExW(uint ex,string cls,string title,uint style,int x,int y,int w,int h,IntPtr parent,IntPtr menu,IntPtr module,IntPtr param);
+  [DllImport("user32")] static extern bool ShowWindow(IntPtr w,int cmd);
+  [DllImport("user32")] static extern bool SetForegroundWindow(IntPtr w);
+  [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32")] static extern bool DestroyWindow(IntPtr w);
+  [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr w,uint flag);
+  [DllImport("user32")] static extern bool UpdateWindow(IntPtr w);
+  public sealed class CursorProof {
+    public int Id, Width, Height; public uint HotX,HotY;
+    public bool Available; public string Signature, Error;
+  }
+  static void Need(bool yes,string msg){if(!yes)throw new InvalidOperationException(msg);}
+  static string Class(IntPtr hwnd){var b=new StringBuilder(256);GetClassNameW(hwnd,b,b.Capacity);return b.ToString();}
+  static string Text(IntPtr hwnd){var b=new StringBuilder(4096);GetWindowTextW(hwnd,b,b.Capacity);return b.ToString();}
+  static BITMAP Bits(BinaryWriter w,IntPtr h){
+    if(h==IntPtr.Zero){w.Write(0);return new BITMAP();}
+    BITMAP b;Need(GetObject(h,Marshal.SizeOf(typeof(BITMAP)),out b)>0,"cursor bitmap query");
+    int n=checked(Math.Abs(b.height)*b.widthBytes);
+    Need(n>0&&n<=16*1024*1024,"cursor bitmap size");
+    var raw=new byte[n];Need(GetBitmapBits(h,n,raw)==n,"cursor bitmap read");
+    w.Write(n);w.Write(b.width);w.Write(b.height);w.Write(b.widthBytes);w.Write(b.planes);w.Write(b.bitsPixel);w.Write(raw);return b;
+  }
+  public static CursorProof Snapshot(int id){
+    var r=new CursorProof{Id=id};
+    IntPtr h=LoadCursorW(IntPtr.Zero,new IntPtr(id));if(h==IntPtr.Zero){r.Error="LoadCursorW unavailable";return r;}
+    ICONINFO a;if(!GetIconInfo(h,out a)){r.Error="GetIconInfo failed";return r;}
+    try{
+      using(var ms=new MemoryStream())using(var w=new BinaryWriter(ms)){
+        w.Write(a.hx);w.Write(a.hy);var mask=Bits(w,a.mask);var color=Bits(w,a.color);w.Flush();
+        r.Width=a.color==IntPtr.Zero?mask.width:color.width;r.Height=a.color==IntPtr.Zero?Math.Abs(mask.height)/2:Math.Abs(color.height);
+        r.HotX=a.hx;r.HotY=a.hy;using(var sha=SHA256.Create())r.Signature=BitConverter.ToString(sha.ComputeHash(ms.ToArray())).Replace("-","").ToLowerInvariant();
+        r.Available=true;return r;
+      }
+    }finally{if(a.mask!=IntPtr.Zero)DeleteObject(a.mask);if(a.color!=IntPtr.Zero)DeleteObject(a.color);}
+  }
+  public static bool ReloadScheme(){return SystemParametersInfoW(0x57,0,IntPtr.Zero,0);}
+  public static string Image(Process p){
+    var b=new StringBuilder(32768);uint n=(uint)b.Capacity;Need(QueryFullProcessImageNameW(p.Handle,0,b,ref n),"query owned exe image");return b.ToString();
+  }
+  public static void Verify(Process p,string expected){
+    Need(!p.HasExited && String.Equals(Path.GetFullPath(Image(p)),Path.GetFullPath(expected),StringComparison.OrdinalIgnoreCase),"unexpected or exited child");
+  }
+  public static IntPtr Control(Process p,string expected){
+    Verify(p,expected);IntPtr result=IntPtr.Zero;int count=0;
+    EnumWindows(delegate(IntPtr w,IntPtr state){uint pid;GetWindowThreadProcessId(w,out pid);
+      if(pid==(uint)p.Id&&Class(w)==ClassName&&(GetWindowLongPtr(w,-20).ToInt64()&0x80000)==0){result=w;count++;}return true;
+    },IntPtr.Zero);
+    return count==1?result:IntPtr.Zero;
+  }
+  public static bool Event(Process p,string expected,uint w,int l){
+    var h=Control(p,expected);if(h==IntPtr.Zero)return false;UIntPtr result;
+    return SendMessageTimeoutW(h,WM_SETTINGS,new UIntPtr(w),new IntPtr(l),3,5000,out result)!=IntPtr.Zero;
+  }
+  public static bool DisplayEvent(Process p,string expected){
+    var h=Control(p,expected);if(h==IntPtr.Zero)return false;UIntPtr result;
+    return SendMessageTimeoutW(h,WM_DISPLAYCHANGE,UIntPtr.Zero,IntPtr.Zero,3,5000,out result)!=IntPtr.Zero;
+  }
+  public static bool Close(Process p,string expected){
+    if(p.HasExited)return true;var h=Control(p,expected);
+    return h!=IntPtr.Zero&&PostMessageW(h,WM_CLOSE,UIntPtr.Zero,IntPtr.Zero)&&p.WaitForExit(15000);
+  }
+  public static string[] DismissKnownThemeInfo(Process p,string expected){
+    if(p.HasExited)return new string[0];Verify(p,expected);var ret=new List<string>();
+    EnumWindows(delegate(IntPtr w,IntPtr state){uint pid;GetWindowThreadProcessId(w,out pid);
+      if(pid!=(uint)p.Id||!IsWindowVisible(w)||Class(w)!="#32770")return true;
+      string title=Text(w);
+      if(title!="Cat theme"&&title!="猫系指针")return true;
+      var body=new List<string>();EnumChildWindows(w,delegate(IntPtr c,IntPtr q){if(Class(c).ToLowerInvariant()=="static")body.Add(Text(c));return true;},IntPtr.Zero);
+      string text=String.Join("\n",body);
+      if(!(text.Contains("Windows pointers retained: ")||text.Contains("Static cat pointers used: ")||text.Contains("以下角色继续使用 Windows 指针：")||text.Contains("以下角色使用静态猫系指针：")))return true;
+      IntPtr ok=GetDlgItem(w,1);if(ok==IntPtr.Zero)return true;
+      UIntPtr result;if(SendMessageTimeoutW(ok,0xf5,UIntPtr.Zero,IntPtr.Zero,3,5000,out result)==IntPtr.Zero)return true;
+      ret.Add(title+": "+text);return true;
+    },IntPtr.Zero);
+    return ret.ToArray();
+  }
+  public static uint[] Gui(Process p,string expected){
+    Verify(p,expected);return new uint[]{GetGuiResources(p.Handle,0),GetGuiResources(p.Handle,1)};
+  }
+  // A genuine test-owned foreground window; no attempt to bypass foreground
+  // protections. No physical desktop or other existing window is controlled.
+  public static IntPtr MakeQuietFixture(bool full){
+    int w=full?GetSystemMetrics(0):320,h=full?GetSystemMetrics(1):200;
+    var x=CreateWindowExW(0,"STATIC","ChasePaw isolated QA fullscreen fixture",0x90000000,0,0,w,h,IntPtr.Zero,IntPtr.Zero,GetModuleHandleW(null),IntPtr.Zero);
+    if(x==IntPtr.Zero)return x;ShowWindow(x,5);UpdateWindow(x);SetForegroundWindow(x);return x;
+  }
+  public static bool Foreground(IntPtr w){return w!=IntPtr.Zero&&GetAncestor(GetForegroundWindow(),2)==w;}
+  public static bool CloseFixture(IntPtr w){return w==IntPtr.Zero||DestroyWindow(w);}
+}
