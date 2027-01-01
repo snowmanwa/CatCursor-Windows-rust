@@ -1,0 +1,64 @@
+name: ChasePaw isolated placement block oracle and ABBA (no publish)
+on:
+  push:
+    branches: ['qa/v1.1-placement-perf']
+permissions:
+  contents: read
+jobs:
+  placement:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, target: x86_64-pc-windows-msvc, os_arch: X64, runner: windows-2025}
+          - {arch: arm64, target: aarch64-pc-windows-msvc, os_arch: Arm64, runner: windows-11-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      NATIVE_OS_ARCH: ${{ matrix.os_arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Exact source and original oracle review
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $source='9c6cd1c410a2544af8fe7738ce8efe49ada30dac'
+          $base='11056dbc'
+          git diff --name-only $source HEAD
+          if ((git diff --name-only $source HEAD).Trim() -ne '.github/workflows/qa-v110-placement-perf.yml'){throw 'QA source mismatch'}
+          git checkout --detach $source
+          if ((git rev-parse HEAD).Trim() -ne $source){throw 'frozen source mismatch'}
+          if ((git diff --name-only $base HEAD).Trim() -ne 'src/gait_envelope.rs'){throw 'Product scope mismatch'}
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:NATIVE_OS_ARCH){throw 'Wrong native Windows architecture'}
+          ./qa/v092/init-msvc.ps1 -TargetArch $env:ARCH
+          rustc -vV
+          # Extract the exact Screen type from actual Motion. Compile the actual
+          # gait_envelope.rs and gait_placement.rs directly without app assets.
+          $screen=@(Get-Content src/motion.rs|Where-Object {$_ -match 'pub struct Screen\{'} )
+          if($screen.Count -ne 1){throw 'Screen definition mismatch'}
+          @($screen[0], '#[path="src/gait_envelope.rs"] mod gait_envelope;')|Set-Content qa-placement-harness.rs
+          # Confirm the historical oracle is byte-identical except visibility/name.
+          $old=(git show "${base}:src/gait_envelope.rs") -join "`n"
+          $cur=(Get-Content src/gait_envelope.rs -Raw).Replace("`r`n","`n")
+          $a=$old.IndexOf(' pub(super) fn place(');$b=$old.IndexOf(' pub(super) fn place_bounded(')
+          # v1.1 base already has place_bounded.
+          $oracle=$old.Substring($a,$b-$a).Replace('pub(super) fn place(','fn place_legacy(')
+          if(!$cur.Contains($oracle)){throw 'Historical oracle altered'}
+          # Match production release opt level, LTO, codegen units; native ISA.
+          rustc --test --edition=2021 --target $env:TARGET -C opt-level=2 -C lto=thin -C codegen-units=1 --crate-name placement_proof qa-placement-harness.rs -o placement_proof.exe
+          if($LASTEXITCODE -ne 0){throw 'Placement proof compile failed'}
+          New-Item -ItemType Directory qa-placement-proof|Out-Null
+          ./placement_proof.exe --nocapture --test-threads=1 2>&1|Tee-Object qa-placement-proof/results.txt
+          if($LASTEXITCODE -ne 0){throw 'Placement proof failed'}
+          [ordered]@{source=$source;base=$base;arch=$env:ARCH;target=$env:TARGET;rustc=@(rustc -vV);profile='production opt-level=2 lto=thin codegen-units=1';cpu=(Get-CimInstance Win32_Processor|Select-Object Name,NumberOfCores,NumberOfLogicalProcessors);harness='Exact source module and exact Screen type; no actual desktop app claim'}|ConvertTo-Json -Depth 5|Set-Content qa-placement-proof/tools.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: placement-block-proof-${{ matrix.arch }}
+          path: qa-placement-proof/
+          if-no-files-found: warn
