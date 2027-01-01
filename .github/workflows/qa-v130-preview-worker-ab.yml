@@ -1,0 +1,134 @@
+name: Focused actual v1.3 warm+theme thumbnail worker A/B (no release)
+on:
+  push:
+    branches: ['qa/v1.3-preview-worker-ab']
+    paths: ['.github/workflows/qa-v130-preview-worker-ab.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  WORKER_SOURCE: 401917a28898fbf007ff9b504039bc0af1f7a0cb
+  WORKER_SHA256: 91abde77c1bbcaca5530a5009a43aac2a14ce88b93eb9b5e5e8b69600926dce9
+  WORKER_BYTES: '5688832'
+  WORKER_ZIP_ID: '18414287210'
+  WORKER_ZIP_SHA256: d5efce1d32b3939a521fda0d422c03784e948c73d8952e4e57346f741e76963c
+jobs:
+  worker-warm-memory:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Exact artifact-only input and actual Settings helpers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          git checkout f58dc15101249cab019138badfd763259bd78311 -- qa/v130-actual
+          if($LASTEXITCODE -ne 0){throw 'existing actual native QA helper overlay failed'}
+          # QA-only timestamp hook before the actual owned tray event.
+          $common='qa/v130-actual/common.ps1'
+          $s=[IO.File]::ReadAllText((Resolve-Path -LiteralPath $common))
+          $line='  if(![V120ThemeControl]::OpenTrayMenu($p,$exe)){'
+          if(!$s.Contains($line)){throw 'verified tray action not found'}
+          $hook='  if($script:MemoryABSampler){$script:MemoryABSampler.Stage($script:MemoryABCycle,"opening_from_real_tray")}'
+          $s=$s.Replace($line,$hook+[Environment]::NewLine+$line)
+          [IO.File]::WriteAllText((Resolve-Path -LiteralPath $common),$s)
+          @'
+          import pathlib as P, json, hashlib, zipfile, subprocess, os, io, struct
+          repo=os.environ['GITHUB_REPOSITORY']
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def verify(artifact_id,digest,exe_sha,size,source,dest,required_base):
+            d=subprocess.check_output(['gh','api',f'repos/{repo}/actions/artifacts/{artifact_id}/zip'])
+            assert sha(d)==digest
+            with zipfile.ZipFile(io.BytesIO(d)) as z:
+              assert z.testzip() is None
+              found=[n for n in z.namelist() if n.lower().endswith('.exe') and z.getinfo(n).file_size==size]
+              assert len(found)==1, found
+              exe=z.read(found[0]);assert len(exe)==size and sha(exe)==exe_sha and exe[:2]==b'MZ'
+              off=struct.unpack_from('<I',exe,60)[0];assert exe[off:off+4]==b'PE\0\0' and struct.unpack_from('<H',exe,off+4)[0]==0x8664
+              # Baseline provenance is in the previously tested exact build JSON.
+              if required_base:
+                assert found[0]=='ChasePaw-v1.3.0-candidate-x64.exe'
+                assert z.read('source.txt').decode('utf-8-sig').strip()==source
+                b=json.loads(z.read('build.json'))
+                assert b['source']==source and b['arch']=='x64' and b['target']=='x86_64-pc-windows-msvc'
+              else:
+                b=dict(line.split('=',1) for line in z.read('build-proof.txt').decode('utf-8-sig').splitlines() if '=' in line)
+                assert b['source_commit']==source and b['architecture']=='x64' and b['target']=='x86_64-pc-windows-msvc' and int(b['bytes'])==size and b['sha256']==exe_sha
+                assert b['filename']==found[0]=='ChasePaw-v1.3-preview-worker-x64.exe'
+              p=P.Path(dest);p.parent.mkdir(exist_ok=True,parents=True);p.write_bytes(exe)
+              print('EXACT_NATIVE_ARTIFACT',json.dumps({'source':source,'artifact':artifact_id,'artifact_sha256':digest,'entry':found[0],'exe_sha256':exe_sha,'bytes':size}))
+          verify(18412990521,'b67b4ac3cb54c247df4ab96ac32efbd738203b45216b76dce673c9931b16f22b','26724e7e57b77a730d9181142ac3c2739b3c20214da52042216ef0fd9b9039ce',5684736,'b91b2ebe83d32056569468895e85e57ad5a52751','bins/ChasePaw-b91.exe',True)
+          verify(int(os.environ['WORKER_ZIP_ID']),os.environ['WORKER_ZIP_SHA256'],os.environ['WORKER_SHA256'],int(os.environ['WORKER_BYTES']),os.environ['WORKER_SOURCE'],'bins/ChasePaw-worker.exe',False)
+          '@ | Set-Content verify-input.py
+          python verify-input.py
+          if($LASTEXITCODE -ne 0){throw 'exact inputs failed'}
+      - name: Actual warm real theme consent, seed once, same-host process memory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $path='qa/v130-actual/worker-memory-ab.ps1'
+          $tokens=$null;$errs=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path).Path,[ref]$tokens,[ref]$errs)
+          if(@($errs).Count){$errs|Format-List;throw 'QA parser failure'}
+          & "./$path" -Baseline bins/ChasePaw-b91.exe -Candidate bins/ChasePaw-worker.exe -CandidateSha $env:WORKER_SHA256 -CandidateSource $env:WORKER_SOURCE -OutDir mem-proof
+      - name: Summarize exact private commitment, guard and real worker process group
+        if: always()
+        shell: pwsh
+        run: |
+          @'
+          import pathlib as P, csv, json, itertools, statistics as S
+          root=P.Path('mem-proof')
+          if not root.exists():raise SystemExit(0)
+          summary={}
+          for path in sorted(root.glob('v*.csv')):
+            data=list(csv.DictReader(path.open(encoding='utf-8-sig')))
+            result=[]
+            for (cycle,stage),group in itertools.groupby(data,key=lambda r:(r['cycle'],r['stage'])):
+              rows=list(group)
+              if not rows:continue
+              v=lambda r,name:int(r[name])
+              med=lambda name:round(S.median(v(r,name) for r in rows)/1048576,3)
+              high=lambda name:round(max(v(r,name) for r in rows)/1048576,3)
+              last=rows[-1]
+              row={'cycle':int(cycle),'stage':stage,'samples':len(rows),'main_private_median_mib':med('private_bytes'),'main_private_peak_mib':high('private_bytes'),'main_private_last_mib':round(v(last,'private_bytes')/1048576,3),'main_ws_median_mib':med('working_set_bytes'),'main_ws_os_peak_mib':high('peak_ws_bytes'),'guard_private_median_mib':med('guard_private_bytes'),'guard_ws_median_mib':med('guard_ws_bytes'),'worker_private_peak_sampled_mib':high('worker_private_bytes'),'worker_ws_peak_sampled_mib':high('worker_ws_bytes'),'worker_count_peak':max(v(r,'worker_count') for r in rows),'worker_ids':sorted({pid for r in rows for pid in r['worker_pids'].split(';') if pid}), 'group_private_median_mib':med('group_private_bytes'),'group_private_peak_sampled_mib':high('group_private_bytes'),'group_ws_median_sum_mib':med('group_working_set_bytes'),'group_ws_peak_sampled_sum_mib':high('group_working_set_bytes'),'gdi_last':v(last,'gdi'),'user_last':v(last,'user'),'handles_last':v(last,'handles'),'threads_last':v(last,'threads'),'main_cpu_single_core_pct':round((float(last['cpu_ms'])-float(rows[0]['cpu_ms']))*100/max(1,v(last,'elapsed_ms')-v(rows[0],'elapsed_ms')),3) if len(rows)>1 else None}
+              result.append(row);print('WORKER_MEMORY_STAGE',path.stem,json.dumps(row,separators=(',',':')))
+            openings=[]
+            for cycle in (1,2,3):
+              d=[r for r in data if int(r['cycle'])==cycle]
+              start=next((r for r in d if r['stage']=='opening_from_real_tray'),None)
+              if not start:continue
+              first=next((r for r in d if int(r['settings_visible'])==1 and int(r['elapsed_ms'])>=int(start['elapsed_ms'])),None)
+              pre=[r for r in d if int(r['elapsed_ms'])>=int(start['elapsed_ms']) and (first is None or int(r['elapsed_ms'])<=int(first['elapsed_ms']))]
+              opening={'cycle':cycle,'tray_to_first_visible_sample_ms':int(first['elapsed_ms'])-int(start['elapsed_ms']) if first else None,'sample_interval_ms':100,'worker_peak_sampled_mib':round(max((int(r['worker_private_bytes']) for r in pre),default=0)/1048576,3),'group_private_peak_sampled_mib':round(max((int(r['group_private_bytes']) for r in pre),default=0)/1048576,3),'worker_pids':sorted({pid for r in pre for pid in r['worker_pids'].split(';') if pid})}
+              openings.append(opening);print('WORKER_OPENING',path.stem,json.dumps(opening,separators=(',',':')))
+            summary[path.stem]={'stages':result,'openings':openings}
+          (root/'summary.json').write_text(json.dumps(summary,indent=2))
+          '@ | Set-Content summarize-memory.py
+          python summarize-memory.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v130-preview-worker-warm-memory-ab
+          path: |
+            mem-proof/v*.csv
+            mem-proof/v*-performance.bmp
+            mem-proof/stages.json
+            mem-proof/summary.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: success()
+        with:
+          name: v130-exact-native-black78-x64-warm-cache-fixture
+          path: |
+            mem-proof/warm-seed/CatCursorPure/frame-cache-v9-ee308dd4f1e6eba407d1772a8059b5c6f21d306ec557a9655b1f90bc3854894f/*.ccrp
+            mem-proof/warm-seed/CatCursorPure/frame-cache-v9-ee308dd4f1e6eba407d1772a8059b5c6f21d306ec557a9655b1f90bc3854894f/*.ccri
+          retention-days: 7
+          if-no-files-found: error
