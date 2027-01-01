@@ -19,13 +19,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: '505ea3f57187e8cf7a12a6a2e49845de64d07205'
+          ref: 'fd0b5906ba96d86056634fad5e6dd4e75de7c481'
           fetch-depth: 1
       - name: Confirm exact candidate and append QA-only tests
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          if ((git rev-parse HEAD) -ne '505ea3f57187e8cf7a12a6a2e49845de64d07205') {throw 'wrong source'}
+          if ((git rev-parse HEAD) -ne 'fd0b5906ba96d86056634fad5e6dd4e75de7c481') {throw 'wrong source'}
           rustc -vV
           cargo -V
           $probe=@'
@@ -45,7 +45,7 @@ jobs:
            }
            fn draw<F:MotionFrames>(m:&mut Motion,f:&mut F,p:(i32,i32),t:f64,dt:f64,a:Screen,b:Screen,coat:u8,size:u16)->Step{
             let target=screen_at(p,a,b);let anchor=m.placement_screen_point(p,t,size,target);let actual=screen_at(anchor,a,b);
-            m.tick_with_screens(p,t,dt,actual,target,coat,size,100,false,f).unwrap()
+            let step=m.tick_with_screens(p,t,dt,actual,target,coat,size,100,false,f).unwrap();m.confirm_presented();step
            }
            #[test]
            fn simulated_mixed_dpi_crossings_keep_world_anchor_and_reach_destination(){
@@ -200,5 +200,6 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
+          & ./tools/init-msvc.ps1 -TargetArch ${{ matrix.arch }}
           cargo test --locked --release 'motion::' -- --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) {throw "motion regression failed $LASTEXITCODE"}
