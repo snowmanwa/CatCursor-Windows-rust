@@ -1,0 +1,35 @@
+name: v1.3 focused native theme drag proof (no publish)
+on:
+  push:
+    branches: ['test/v1.3-theme-drag']
+    paths: ['.github/workflows/qa-v13-theme-drag.yml']
+permissions:
+  contents: read
+jobs:
+  native-drag:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Build exact isolated candidate and exercise real input/guard path
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git checkout --detach 62a376859242d45bbc6a43f45390470598425c53
+          if((git rev-parse HEAD).Trim() -ne '62a376859242d45bbc6a43f45390470598425c53') { throw 'Unexpected source' }
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'X64') { throw 'Expected native x64' }
+          ./qa/v092/init-msvc.ps1 -TargetArch x64
+          rustc -vV
+          cargo build --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust
+          if($LASTEXITCODE -ne 0){throw 'Candidate build failed'}
+          $env:CHASEPAW_NATIVE_CURSOR_THEME_QA_GUARD=(Resolve-Path 'target/x86_64-pc-windows-msvc/release/CatCursorRust.exe').Path
+          Write-Host "Guard binary SHA256: $((Get-FileHash $env:CHASEPAW_NATIVE_CURSOR_THEME_QA_GUARD -Algorithm SHA256).Hash)"
+          cargo test --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust app::live_settings_tests::theme_independent_of_the_old_modes -- --exact --nocapture --test-threads=1
+          if($LASTEXITCODE -ne 0){throw 'Pointer mode policy failed'}
+          cargo test --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust app::live_settings_tests::native_theme_drag_keeps_exact_cursors_and_releases_without_transaction -- --ignored --exact --nocapture --test-threads=1 2>&1 | Tee-Object drag-proof.log
+          if($LASTEXITCODE -ne 0){throw 'Native drag proof failed'}
+          $proof=Get-Content drag-proof.log | Where-Object {$_ -match '^THEME_DRAG_NATIVE:'}
+          if(@($proof).Count -ne 1){throw 'Missing actual native drag proof'}
+          if(-not (Select-String -Path drag-proof.log -Pattern '1 passed; 0 failed; 0 ignored')){throw 'Test did not actually execute'}
