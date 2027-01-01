@@ -1,0 +1,63 @@
+name: v1.4 local input context native QA (no publication)
+on:
+  push:
+    branches: ["qa/v14-input-context-native"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: x64
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Source identity, native toolchain and production build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git rev-parse HEAD
+          $expected=@{'src/input_context.rs'='b20950cf9df8b56f297ce7fd0cbfd35a45149f08';'src/app.rs'='d4ba56d5545177a4fd3715c3f99949f78d097acb';'src/config.rs'='d0171abf9ebcdb278a5948f477bc9eeb0d50d4b8';'src/motion_rest.rs'='90e9f832c4b789883820ce364aa36c326e741adb';'src/text_fade.rs'='76f3394f42934062b8f54c42debc9aa6e8157c54'}
+          foreach($e in $expected.GetEnumerator()){if((git hash-object $e.Key).Trim() -ne $e.Value){throw "source mismatch $($e.Key)"}}
+          Write-Host "Product input source 2cbc9103e455d7b18aa2734b3d469b61d7c0e343; QA overlay exact 04 config7da8630e, 03 motion505ea3f5 with one cfg(test) getter, merged 03 Pet::render+02 advanced fade predicate; no other changes."
+          ./tools/init-msvc.ps1 -TargetArch $env:ARCH
+          rustup toolchain install "1.101.0-$env:TARGET" --profile minimal
+          if($LASTEXITCODE){throw 'native toolchain failure'}
+          $tc="+1.101.0-$env:TARGET"
+          $v=rustc $tc -vV
+          $v
+          if(($v|Where-Object {$_ -match '^host: '}) -ne "host: $env:TARGET"){throw 'wrong native compiler'}
+          cargo $tc build --release --locked --target $env:TARGET --bin CatCursorRust
+          if($LASTEXITCODE){throw 'production build failed'}
+      - name: Native cursor/IME fixtures, low frequency pure tests and old input replay
+        shell: pwsh
+        run: |
+          ./tools/init-msvc.ps1 -TargetArch $env:ARCH
+          $tc="+1.101.0-$env:TARGET"
+          foreach($filter in @('input_context::','input::','text_fade::','native_contextual_drag_app_input_edges_and_motion_handoff','native_advanced_candidate_context_presents_and_restores_same_dib','native_text_fade_recomposes_retained_crop_without_render_or_allocation','native_oversized_static_sleep_restores_original_alpha_before_dib_reclaim')){
+            Write-Host "TEST $filter"
+            cargo $tc test --release --locked --target $env:TARGET --bin CatCursorRust $filter -- --nocapture --test-threads=1
+            if($LASTEXITCODE){throw "$filter failed"}
+          }
+  pure-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Pure tracker and fade fixtures
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          cargo +1.101.0 test --release --locked --bin CatCursorRust input_context:: -- --nocapture
+          cargo +1.101.0 test --release --locked --bin CatCursorRust text_fade:: -- --nocapture
