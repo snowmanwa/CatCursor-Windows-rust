@@ -62,7 +62,12 @@ fn tail_geometry_world_contacts(){
   let base=LiveRig::gait_pose(id).unwrap();let (_,_,_,k)=LiveRig::draw_params(id,scale).unwrap();
   let body=m.research_body_length(&base).unwrap();
   let path=FunTrajectory::tail((550.4,600.2),(1100.,600.),base[3],body,k,crate::rig_engine::SE,FunAction::TailChase.duration(),16,sign,radius).unwrap();
-  assert_ne!(path.path_at(0.).draw_anchor_px,path.path_at(1.).draw_anchor_px);
+  // A small real non-closed path can round to the same final pixel.
+  // Require nonzero continuous displacement, different heading, and motion
+  // mid-arc; do not claim pixel equality means the motion was a turntable.
+  let end=path.path_at(1.);let mid=path.path_at(0.45);
+  assert!(end.offset_px.0.hypot(end.offset_px.1)>1e-6 && mid.offset_px.0.hypot(mid.offset_px.1)>1.);
+  assert!(((end.yaw-base[3]+PI).rem_euclid(TAU)-PI).abs()>0.1);
   let mut old:[Option<(u64,[f64;3])>;4]=[None;4];let mut caught=0;let mut holds:Option<[f64;3]>=None;let mut swings=[0usize;4];
   let mut prior=[false;4];let mut distinct=0;
   for j in 0..=120{
@@ -147,7 +152,7 @@ fn tail_real_world_native_preview(){
  let dir=std::env::var_os("CHASEPAW_FUN_WORLD_DIR").map(|v|std::path::PathBuf::from(v).join("tail-natural"));
  if let Some(d)=&dir{std::fs::create_dir_all(d).unwrap();}
  let caps=crate::m2::render::supported_capabilities();let mut rows=Vec::new();let mut hashes=std::collections::BTreeSet::new();
- let mut old:[Option<(u64,[f64;3])>;4]=[None;4];let mut max_drift=0f64;let mut max_reach=0f64;let mut max_error=0f64;let mut catches=0;let mut max_gap=0f64;let mut stopped_tip:Option<[f64;3]>=None;let mut held_drift=0f64;
+ let mut old:[Option<(u64,[f64;3])>;4]=[None;4];let mut max_drift=0f64;let mut max_reach=0f64;let mut max_error=0f64;let mut catches=0;let mut max_gap=0f64;let mut stopped_tip:Option<[f64;3]>=None;let mut held_drift=0f64;let mut min_chest=f64::INFINITY;let mut min_pelvis=f64::INFINITY;let mut tail_out_count=0;
  for i in 0..=n{
   let t=if i==n{start+duration+1e-8}else{start+i as f64/60.};let q=tick(&mut m,&mut f,p,t);
   verify_clearance(&q,p);
@@ -169,6 +174,7 @@ fn tail_real_world_native_preview(){
    }else{old[j]=None;}
   }
   assert!(support>=2);
+  if (0.25..=0.65).contains(&u){min_chest=min_chest.min(proof["chest"][1].as_f64().unwrap());min_pelvis=min_pelvis.min(proof["pelvis"][1].as_f64().unwrap());let tail=arr(&proof["tail_tip"]);let chest=arr(&proof["chest"]);let dy=(tail[2]-chest[2])*crate::rig_engine::SE-(tail[1]-chest[1])*crate::rig_engine::CE;if (tail[0]-chest[0]).hypot(dy)>20.{tail_out_count+=1;}}
   if u>=0.72{assert_eq!(sample.path.draw_anchor_px,path.path_at(1.).draw_anchor_px);}
   if proof["catch_contact"].as_bool()==Some(true){
    catches+=1;max_gap=max_gap.max(proof["catch_gap"].as_f64().unwrap());
@@ -178,6 +184,8 @@ fn tail_real_world_native_preview(){
   let name=format!("{i:04}.png");if let Some(d)=&dir{rgba_export(&q,origin,&d.join(&name),440,440);}
   rows.push(serde_json::json!({"sample":i,"seconds":i as f64/60.,"png":name,"anchor":[q.cat.x,q.cat.y],"world_origin":[origin.0,origin.1],"true_pointer":[p.0,p.1],"native_crop":[fr.x,fr.y,fr.width as i32,fr.height as i32],"native_bgra_sha256":hash,"proof":proof}));
  }
+ println!("TAIL_VISIBLE_GEOMETRY pursuit_chest_min={min_chest:.3} pelvis_min={min_pelvis:.3} true_tail_projection_out_count={tail_out_count}");
+ assert!(min_chest>=20.&&min_pelvis>=20.&&tail_out_count>=25,"chase silhouette geometry too collapsed");
  assert!(hashes.len()>90&&catches>=18&&max_reach<=1.015&&max_error<0.12&&max_drift<0.12&&max_gap<0.12&&held_drift<0.12);
  assert_ne!(planned.path_at(1.).draw_anchor_px,planned.path_at(0.).draw_anchor_px);
  let q=tick(&mut m,&mut f,p,start+duration+1./60.);assert!(m.fun.is_none(),"tail final pose was not acknowledged");verify_clearance(&q,p);
