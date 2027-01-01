@@ -71,7 +71,7 @@ fn pounce_geometry_samples(){
     if err.is_none(){err=Some(e)}count_errors+=1;
     // Only numeric QA: inspect the failed actual solver's geometry so a
     // subsequent failure doesn't hide later states. Never render it.
-    fun_pose::pounce_diagnostic_pose(&base,&path,u).unwrap()
+    match fun_pose::pounce_diagnostic_pose(&base,&path,u){Ok(v)=>v,Err(d)=>{println!("POUNCE numeric endpoint unreachable {name} u={u:.5}: {d}");continue}}
    }};
    let actual=crate::m2::eval::production_smoothed_from_index(id,&caps,&q).unwrap();
    let q=crate::pose::pose_to_array(&actual.raw_pose);
