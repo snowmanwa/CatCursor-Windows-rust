@@ -214,8 +214,8 @@ fn tail_pose(base:&[f64;70],coat:u8,t:f64)->[f64;70]{
  q[3]+=tail_turn(t);
  // As the last foot plants, turn slightly toward a quarter view, making the
  // real near-side curled tail and paw visible instead of merged silhouettes.
- let target_yaw=if fr{0.40}else{-0.40};
- let correction=((target_yaw-base[3]+std::f64::consts::PI).rem_euclid(TAU)-std::f64::consts::PI).clamp(-0.38,0.38);
+ let target_yaw=if fr{0.10}else{-0.10};
+ let correction=((target_yaw-base[3]+std::f64::consts::PI).rem_euclid(TAU)-std::f64::consts::PI).clamp(-0.60,0.60);
  q[3]+=correction*smooth((t-0.46)/0.16)*smooth((1.-t)/0.12);
  // Lead eyes/head toward the tail before turning. Chest/hip counter bend,
  // and inner versus outer diagonal stride amplitudes differ.
@@ -234,7 +234,7 @@ fn tail_pose(base:&[f64;70],coat:u8,t:f64)->[f64;70]{
  q[43]+=0.24*flick*mirror;q[46]+=0.12*flick;q[47]+=TAU*t*(1.-held);
  // The final press uses the existing tail ground constraint: on the held
  // pose the real terminal sphere settles at floor height.
- let pressed=[-0.4301,1.5282*mirror,-0.5603,1.4790*mirror];
+ let pressed=[-0.48854,1.92331*mirror,-0.20,1.09279*mirror];
  for (i,target) in pressed.into_iter().enumerate(){q[42+i]+=(target-q[42+i])*held;}
  // Walk the turn, with at least one diagonal pair planted at all times.
  let g=((t-0.16)/0.46).clamp(0.,1.);
