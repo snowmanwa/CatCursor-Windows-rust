@@ -15,22 +15,12 @@ jobs:
       - name: Export actual native frames
         shell: pwsh
         run: |
-          $rc = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter rc.exe | Where-Object {$_.DirectoryName -match '\\x64 Join-Path $PWD 'native-action-frames'
-          cargo test --release --locked --bin CatCursorRust fun_pose::tests:: -- --nocapture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Compose preview images
-        shell: pwsh
-        run: |
-          python -m pip install pillow
-          python qa/v14_action_preview.py
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: v14-native-black-cat-actions
-          path: native-action-frames/
-} | Sort-Object FullName -Descending | Select-Object -First 1
-          if (-not $rc) { throw 'Windows SDK x64 rc.exe not found' }
-          $env:PATH = $rc.DirectoryName + ';' + $env:PATH
+          $sdk = 'C:\Program Files (x86)\Windows Kits\10'
+          $rc = Get-ChildItem "$sdk\bin" -Recurse -Filter rc.exe | Where-Object {$_.DirectoryName.EndsWith('\x64')} | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $rc) { throw 'Windows SDK rc.exe not found' }
+          $version = $rc.Directory.Parent.Name
+          $env:CATCURSOR_RC = $rc.FullName
+          $env:INCLUDE = "$sdk\Include\$version\um;$sdk\Include\$version\shared;$sdk\Include\$version\ucrt;" + $env:INCLUDE
           $env:CHASEPAW_ACTION_PREVIEW_DIR = Join-Path $PWD 'native-action-frames'
           cargo test --release --locked --bin CatCursorRust fun_pose::tests:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -39,6 +29,18 @@ jobs:
         run: |
           python -m pip install pillow
           python qa/v14_action_preview.py
+      - name: Focused new settings and geometry tests
+        shell: pwsh
+        run: |
+          $sdk = 'C:\Program Files (x86)\Windows Kits\10'
+          $rc = Get-ChildItem "$sdk\bin" -Recurse -Filter rc.exe | Where-Object {$_.DirectoryName.EndsWith('\x64')} | Sort-Object FullName -Descending | Select-Object -First 1
+          $version = $rc.Directory.Parent.Name
+          $env:CATCURSOR_RC = $rc.FullName
+          $env:INCLUDE = "$sdk\Include\$version\um;$sdk\Include\$version\shared;$sdk\Include\$version\ucrt;" + $env:INCLUDE
+          foreach($filter in @('v14_preferences_tests','v14_apply_tests','fun_features::tests','fun_native::tests','settings_v13_sections::tests')) {
+            cargo test --release --locked --bin CatCursorRust $filter -- --nocapture
+            if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
