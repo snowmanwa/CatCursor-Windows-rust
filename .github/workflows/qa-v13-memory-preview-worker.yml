@@ -32,9 +32,10 @@ jobs:
           if($LASTEXITCODE){throw 'fetch frozen product failed'}
           git diff --exit-code $env:PRODUCT HEAD -- src/ Cargo.toml Cargo.lock build.rs resources/ assets/
           if($LASTEXITCODE){throw 'source differs from frozen product'}
-          rustup toolchain install "stable-$env:TARGET" --profile minimal
+          ./qa/v092/init-msvc.ps1 -TargetArch $env:ARCH
+          rustup toolchain install "1.101.0-$env:TARGET" --profile minimal
           if($LASTEXITCODE){throw 'native toolchain failed'}
-          $toolchain="+stable-$env:TARGET"
+          $toolchain="+1.101.0-$env:TARGET"
           $v=rustc $toolchain -vV
           $v
           if(($v|Where-Object {$_ -match '^host: '}) -ne "host: $env:TARGET"){throw 'wrong native compiler'}
@@ -56,7 +57,8 @@ jobs:
       - name: Protocol checks, real same-image worker parity and bounded lifecycle
         shell: pwsh
         run: |
-          $toolchain="+stable-$env:TARGET"
+          ./qa/v092/init-msvc.ps1 -TargetArch $env:ARCH
+          $toolchain="+1.101.0-$env:TARGET"
           $env:CHASEPAW_TEST_THUMBNAIL_WORKER_EXE=(Resolve-Path "candidate/ChasePaw-v1.3-preview-worker-$env:ARCH.exe").Path
           cargo $toolchain test --release --locked --target $env:TARGET --bin CatCursorRust settings_preview_worker::tests::fixed_protocol_rejects_truncation_corruption_empty_and_straight_alpha -- --nocapture --test-threads=1
           if($LASTEXITCODE){throw 'protocol tests failed'}
@@ -65,7 +67,8 @@ jobs:
       - name: Actual settings window opens using worker EXE (no global cursor change)
         shell: pwsh
         run: |
-          $toolchain="+stable-$env:TARGET"
+          ./qa/v092/init-msvc.ps1 -TargetArch $env:ARCH
+          $toolchain="+1.101.0-$env:TARGET"
           $env:CHASEPAW_TEST_THUMBNAIL_WORKER_EXE=(Resolve-Path "candidate/ChasePaw-v1.3-preview-worker-$env:ARCH.exe").Path
           cargo $toolchain test --release --locked --target $env:TARGET --bin CatCursorRust modern_settings::v13_native_page_tests::native_four_pages_keep_settings_protocol_and_scroll -- --nocapture --test-threads=1
           if($LASTEXITCODE){throw 'actual native settings test failed'}
