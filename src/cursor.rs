@@ -34,7 +34,7 @@ const RECOVERY:&str="Local\\CatCursorRust.Recovery.v1";
  #[cfg(test)] fn GetIconInfo(icon:H,info:*mut IconInfo)->i32;
  fn UpdateLayeredWindow(w:H,dc:H,p:*const Point,size:*const Size,src_dc:H,src:*const Point,key:u32,blend:*const Blend,flags:u32)->i32;
 }
-#[link(name="shcore")] extern "system"{fn GetDpiForMonitor(monitor:H,kind:u32,x:*mut u32,y:*mut u32)->i32;}
+#[link(name="shcore")] extern "system"{fn GetDpiForMonitor(monitor:H,kind:i32,x:*mut u32,y:*mut u32)->i32;}
 #[link(name="gdi32")] extern "system"{
  fn CreateCompatibleDC(dc:H)->H;fn DeleteDC(dc:H)->i32;fn SelectObject(dc:H,o:H)->H;fn DeleteObject(o:H)->i32;
  fn CreateBitmap(w:i32,h:i32,planes:u32,bpp:u32,bits:*const u8)->H;
@@ -95,7 +95,7 @@ fn create_cursor(shape:i32,n:i32)->Result<H,String>{unsafe{
   32645,32644,32642,32643,32646,32671,32672,
  ];
  fn optional_theme_role(role:usize)->bool{matches!(role,7|8|15|16)}
- const THEME_ANIMATION_ENABLED:bool=true; // Native proof required before release.
+ const THEME_ANIMATION_ENABLED:bool=true; // Owned single-size ANI is verified by native QA; unsupported hosts fall back.
  #[derive(Clone,Copy,Debug,PartialEq,Eq)]
  pub(crate) struct ThemeStatus{
   pub size:i32,pub installed_roles:u32,pub skipped_roles:u32,pub animated_roles:u32,
@@ -422,8 +422,8 @@ mod theme_native_tests{
   let start=Instant::now();c.apply_theme(true,false).unwrap();println!("first native theme activation incl guard ms {:.3}",start.elapsed().as_secs_f64()*1e3);
   assert!(c.theme_installed()&&c.alive());assert_eq!(unsafe{WaitForSingleObject(c.guard.as_ref().unwrap().active.0,0)},WAIT_OBJECT_0);
   verify_installed(&c,&mut probe,&original,n);println!("I-beam system object handle stable across replacement: {}",shared(32513)==original_beam);
-  let prep=c.theme_preparations;let theme_snap=snapshot(&mut probe);let start=Instant::now();c.apply_theme(true,false).unwrap();
-  assert_eq!(c.theme_preparations,prep);same_scheme(&theme_snap,&snapshot(&mut probe),"same size/theme no op");println!("same-key apply_theme no-op ms {:.4}",start.elapsed().as_secs_f64()*1e3);
+  let prep=c.theme_preparations;let theme_snap=snapshot(&mut probe);let start=Instant::now();c.apply_theme(true,false).unwrap();let no_op_elapsed=start.elapsed().as_secs_f64()*1e3;
+  assert_eq!(c.theme_preparations,prep);same_scheme(&theme_snap,&snapshot(&mut probe),"same size/theme no op");println!("same-key apply_theme no-op ms {:.4}",no_op_elapsed);
   c.apply_theme(true,true).unwrap();assert_eq!(c.theme_preparations,prep+1);same_scheme(&theme_snap,&snapshot(&mut probe),"forced theme rebuild");
   c.apply(true,true,false).unwrap();assert!(!c.theme_installed()&&c.installed);c.apply_theme(true,false).unwrap();assert!(c.theme_installed());
   same_scheme(&theme_snap,&snapshot(&mut probe),"theme to legacy laser to theme");
