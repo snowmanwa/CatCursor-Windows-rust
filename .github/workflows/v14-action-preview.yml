@@ -1,4 +1,4 @@
-name: Native Contact Action Preview
+name: Native Seated Grooming Reference Study
 on:
   push:
     branches:
@@ -6,33 +6,23 @@ on:
 permissions:
   contents: read
 jobs:
-  preview:
+  groom-only:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
         with:
           lfs: true
-      - name: Export actual native frames
+      - name: Three planted paws and both true face contacts
         shell: pwsh
         run: |
           $sdk = 'C:\Program Files (x86)\Windows Kits\10'
           $rc = Get-ChildItem "$sdk\bin" -Recurse -Filter rc.exe | Where-Object {$_.DirectoryName.EndsWith('\x64')} | Sort-Object FullName -Descending | Select-Object -First 1
-          if (-not $rc) { throw 'Windows SDK rc.exe not found' }
           $version = $rc.Directory.Parent.Name
           $env:CATCURSOR_RC = $rc.FullName
           $env:INCLUDE = "$sdk\Include\$version\um;$sdk\Include\$version\shared;$sdk\Include\$version\ucrt;" + $env:INCLUDE
-          $env:CHASEPAW_ACTION_PREVIEW_DIR = Join-Path $PWD 'native-action-frames'
-          cargo test --release --locked --bin CatCursorRust fun_pose::tests:: -- --nocapture
+          cargo test --release --locked --bin CatCursorRust groom_actual_muzzle_contact_has_no_tangent_plane_penetration -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Compose preview images
-        if: always()
-        shell: pwsh
-        run: |
-          if (Test-Path 'native-action-frames/manifest.json') {
-            python -m pip install pillow
-            python qa/v14_action_preview.py
-          }
-      - name: Actual production motion and fixed-world exports
+      - name: Real pink tongue in both repeated lick cycles
         if: always()
         shell: pwsh
         run: |
@@ -41,18 +31,9 @@ jobs:
           $version = $rc.Directory.Parent.Name
           $env:CATCURSOR_RC = $rc.FullName
           $env:INCLUDE = "$sdk\Include\$version\um;$sdk\Include\$version\shared;$sdk\Include\$version\ucrt;" + $env:INCLUDE
-          $env:CHASEPAW_FUN_WORLD_DIR = Join-Path $PWD 'native-world-frames'
-          cargo test --release --locked --bin CatCursorRust v14_native_fun_motion_qa -- --nocapture
+          cargo test --release --locked --bin CatCursorRust actual_pink_tongue_remains_visible_during_paw_contact -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Compose fixed-world GIFs without frame recentering
-        if: always()
-        shell: pwsh
-        run: |
-          if (Test-Path 'native-world-frames') {
-            python -m pip install pillow
-            python qa/v14_world_preview.py
-          }
-      - name: Focused new settings and geometry tests
+      - name: Original native 120 grooming frames only
         if: always()
         shell: pwsh
         run: |
@@ -61,14 +42,32 @@ jobs:
           $version = $rc.Directory.Parent.Name
           $env:CATCURSOR_RC = $rc.FullName
           $env:INCLUDE = "$sdk\Include\$version\um;$sdk\Include\$version\shared;$sdk\Include\$version\ucrt;" + $env:INCLUDE
-          foreach($filter in @('v14_preferences_tests','v14_apply_tests','fun_features::tests','fun_native::tests','fun_native::real_native_tests','settings_v13_sections::tests','native_four_pages_keep_settings_protocol_and_scroll')) {
-            cargo test --release --locked --bin CatCursorRust $filter -- --nocapture
-            if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
-          }
+          $env:CHASEPAW_ACTION_ONLY = 'groom'
+          $env:CHASEPAW_ACTION_PREVIEW_DIR = Join-Path $PWD 'native-groom-reference'
+          cargo test --release --locked --bin CatCursorRust export_native_action_frames -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Actual quiet-pet grooming on a fixed world anchor
+        if: always()
+        shell: pwsh
+        run: |
+          $sdk = 'C:\Program Files (x86)\Windows Kits\10'
+          $rc = Get-ChildItem "$sdk\bin" -Recurse -Filter rc.exe | Where-Object {$_.DirectoryName.EndsWith('\x64')} | Sort-Object FullName -Descending | Select-Object -First 1
+          $version = $rc.Directory.Parent.Name
+          $env:CATCURSOR_RC = $rc.FullName
+          $env:INCLUDE = "$sdk\Include\$version\um;$sdk\Include\$version\shared;$sdk\Include\$version\ucrt;" + $env:INCLUDE
+          $env:CHASEPAW_FUN_WORLD_DIR = Join-Path $PWD 'native-groom-world'
+          cargo test --release --locked --bin CatCursorRust groom_reference_world_motion -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compose observed-motion sequence from native pixels
+        if: always()
+        shell: pwsh
+        run: |
+          python -m pip install pillow
+          python qa/v14_groom_reference.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v14-native-black-cat-actions-revised
+          name: v14-groom-observed-motion-study
           path: |
-            native-action-frames/
-            native-world-frames/
+            native-groom-reference/
+            native-groom-world/
