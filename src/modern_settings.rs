@@ -91,7 +91,7 @@ fn compact_rows(w:i32)->bool{w<440}
 // single row; when four labels would be cramped, use two native button rows.
 // The same geometry drives painting, scrolling, keyboard focus and QA.
 fn display_start(w:i32)->i32{if compact_rows(w){10}else{(w*34/100).max(100)}}
-fn pointer_columns(w:i32)->i32{if w-display_start(w)-18>=4*92+3*5{4}else{2}}
+fn pointer_columns(w:i32)->i32{if !compact_rows(w)&&w-display_start(w)-18>=4*92+3*5{4}else{2}}
 fn pointer_extra(w:i32)->i32{if pointer_columns(w)==4{0}else{35}}
 fn display_offsets(w:i32)->[i32;6]{let e=pointer_extra(w);if compact_rows(w){[35,60,95+e,120+e,155+e,180+e]}else{[43,43,86+e,86+e,128+e,128+e]}}
 fn pointer_rects(w:i32,y:i32)->[Rect;4]{
@@ -845,6 +845,8 @@ impl SettingsWindow{
   live.record(&mut draft,4,1,101);assert_eq!(live.ack(&mut applied,&mut draft,101,4,&next,false),Some(false));assert_eq!(draft.pointer,PointerMode::Theme);
  }
  #[test]fn four_pointer_buttons_fit_scaled_display_section(){
+  let mut previous=2;
+  for w in 80..=1020{let columns=pointer_columns(w);assert!(columns>=previous,"pointer grid must not regress to fewer columns as the panel grows, width={w}");if compact_rows(w){assert_eq!(columns,2);}previous=columns;}
   for dpi in [96_i64,120,144,168,192]{
    for w in [80,240,260,279,300,319,390,439,440,450,580,600,607,608,630,700,760,840,1020]{
     let y=100;let q=pointer_rects(w,y);
