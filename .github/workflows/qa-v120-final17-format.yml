@@ -1,0 +1,71 @@
+name: QA v1.2 final17 cursor format and resources
+on:
+  push:
+    branches: ["qa/v12-final17-format-native"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: x64
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Verify exact source and native toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD:src/cursor_theme_art.rs).Trim() -ne 'e46c71c1377a3b42f3c746253077b23bdaacee92'){throw 'art freeze mismatch'}
+          if((git rev-parse HEAD:src/cursor_theme_format.rs).Trim() -ne 'b1e23eeb2ea37dd9b50c1c8e47cda22e8731b1bf'){throw 'format freeze mismatch'}
+          rustup toolchain install "stable-$env:TARGET" --profile minimal
+          if($LASTEXITCODE){throw 'native toolchain installation failed'}
+          $toolchain="+stable-$env:TARGET"
+          rustc $toolchain -vV
+          if($LASTEXITCODE){throw 'native compiler failed'}
+          $hostLine=rustc $toolchain -vV|Where-Object {$_ -match '^host: '}
+          if($hostLine -ne "host: $env:TARGET"){throw "compiler host mismatch: $hostLine"}
+          rustc $toolchain --edition=2021 --test -O qa/v120-final/format-unit.rs -o format-unit.exe
+          if($LASTEXITCODE){throw 'format test compile failed'}
+          & .\format-unit.exe --nocapture
+          if($LASTEXITCODE){throw 'format tests failed'}
+          rustc $toolchain --edition=2021 -O qa/v120-final/format-native.rs -o format-native.exe
+          if($LASTEXITCODE){throw 'native audit compile failed'}
+      - name: Exact native hotspot matrix and staged resource counters
+        shell: pwsh
+        run: |
+          & .\format-native.exe native-proof
+          if($LASTEXITCODE){throw 'native cursor proof failed'}
+          & qa/v120-final/hash-native.ps1 -Directory native-proof
+          Get-Content native-proof/dpi_mapping.csv
+          Get-Content native-proof/summary.json
+          Get-Content native-proof/resource-stages.csv|Select-Object -First 40
+      - name: Compile only physical click and CPU tools (no desktop measurement)
+        shell: powershell
+        run: |
+          & qa/v120-final/physical-probe.ps1 -CompileOnly
+          & qa/v120-final/measure-cursor-cpu.ps1 -CompileOnly
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v120-final17-native-${{ matrix.arch }}
+          path: native-proof/
+          if-no-files-found: error
+  linux-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: |
+          rustc -vV
+          rustc --edition=2021 --test -O qa/v120-final/format-unit.rs -o format-unit
+          ./format-unit --nocapture
