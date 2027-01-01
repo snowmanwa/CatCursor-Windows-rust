@@ -1,0 +1,33 @@
+name: v1.1 bounded placement independent QA only
+on:
+  push:
+    branches: ['qa/v1.1-placement-final']
+    paths: ['.github/workflows/qa-v11-placement.yml']
+permissions:
+  contents: read
+jobs:
+  placement:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compile and run actual placement test entry points
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $expected='31daef4a9502fbbffae526d6612ea73bd3710131'
+          $delta=@(git diff --name-only $expected HEAD)
+          if($LASTEXITCODE -ne 0 -or $delta.Count -ne 1 -or $delta[0] -ne '.github/workflows/qa-v11-placement.yml'){throw 'source drift'}
+          git diff --exit-code $expected HEAD -- src Cargo.toml Cargo.lock build.rs assets resources
+          if($LASTEXITCODE -ne 0){throw 'production source drift'}
+          if($IsWindows){./qa/v092/init-msvc.ps1 -TargetArch x64}
+          rustc -vV
+          cargo test --locked --release --bin CatCursorRust bounded_ -- --nocapture
+          if($LASTEXITCODE -ne 0){throw 'placement regression failed'}
