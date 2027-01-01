@@ -10,6 +10,16 @@
 #ifndef ThirdPartyLicenses
 #error Supply third-party notice path
 #endif
+#ifndef PublisherRepository
+#define PublisherRepository "snowmanwa/CatCursor-Windows-rust"
+#endif
+#if PublisherRepository == "snowmanwa/CatCursor-Windows-rust"
+#define PublisherBase "https://github.com/snowmanwa/CatCursor-Windows-rust"
+#elif PublisherRepository == "snowmanwa/ChasePaw"
+#define PublisherBase "https://github.com/snowmanwa/ChasePaw"
+#else
+#error Unsupported official publisher repository
+#endif
 #define AppVersion GetStringFileInfo(SourceExe, "ProductVersion")
 #define AppFixedVersion GetVersionNumbersString(SourceExe)
 #define AppPayloadSHA256 GetSHA256OfFile(SourceExe)
@@ -25,9 +35,9 @@ AppId=CatCursor.Rust
 AppName=ChasePaw
 AppVersion={#AppVersion}
 AppPublisher=ChasePaw contributors
-AppPublisherURL=https://github.com/snowmanwa/CatCursor-Windows-rust
-AppUpdatesURL=https://github.com/snowmanwa/CatCursor-Windows-rust/releases/latest
-AppSupportURL=https://github.com/snowmanwa/CatCursor-Windows-rust/issues
+AppPublisherURL={#PublisherBase}
+AppUpdatesURL={#PublisherBase}/releases/latest
+AppSupportURL={#PublisherBase}/issues
 DefaultDirName={localappdata}\Programs\CatCursor Rust
 DefaultGroupName=ChasePaw
 DisableProgramGroupPage=yes

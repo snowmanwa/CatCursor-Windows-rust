@@ -10,6 +10,7 @@ import shutil
 import struct
 import zipfile
 from version import resolve
+from repo_identity import OLD_REPOSITORY, NEW_REPOSITORY, OFFICIAL_REPOSITORIES, fixture_repository
 
 MACHINE = {'x64': 0x8664, 'arm64': 0xaa64}
 PACK_SHA = 'c8bf41104df309bdfb4b149171354d844dea98170bd482b33d5799cd1ffed51f'
@@ -165,7 +166,8 @@ def assemble(a, version):
     (out/'SHA256SUMS.txt').write_text(''.join(f'{digest(p.read_bytes())}  {p.name}\n' for p in sorted(out.iterdir())),encoding='ascii')
     verify(out,version,a.source)
 
-def prepare_fixture(package, fixture, manifest):
+def prepare_fixture(package, fixture, manifest, repository=OLD_REPOSITORY):
+    repository = fixture_repository(repository)
     # A representative API envelope from actual candidate bytes, not an actual GitHub response.
     fixture.mkdir()
     tag='v'+manifest['version']
@@ -174,7 +176,7 @@ def prepare_fixture(package, fixture, manifest):
         meta=file_meta(p)
         records.append({'name':meta['name'],'size':meta['bytes'],'digest':'sha256:'+meta['sha256'],
                         'state':'uploaded','browser_download_url':
-                        f'https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/{tag}/{p.name}'})
+                        f'https://github.com/{repository}/releases/download/{tag}/{p.name}'})
         if p.name.endswith('.exe') or p.name in ('build-manifest.json','SHA256SUMS.txt'):
             shutil.copyfile(p,fixture/p.name)
     (fixture/'api.json').write_text(json.dumps({'tag_name':tag,'draft':False,'prerelease':False,
@@ -190,6 +192,8 @@ def main():
     p.add_argument('--run',type=int)
     p.add_argument('--verify',action='store_true')
     p.add_argument('--fixture',type=P.Path)
+    p.add_argument('--fixture-repository',choices=OFFICIAL_REPOSITORIES,default=OLD_REPOSITORY,
+                   help='explicit synthetic browser_download_url repository (legacy defaults to old)')
     a=p.parse_args()
     require(bool(re.fullmatch(r'[0-9a-f]{40}',a.source)),'bad source commit')
     version,_=resolve(a.root)
@@ -198,6 +202,6 @@ def main():
     else:
         manifest=verify(a.out,version,a.source)
         if a.fixture:
-            prepare_fixture(a.out,a.fixture,manifest)
+            prepare_fixture(a.out,a.fixture,manifest,a.fixture_repository)
 if __name__=='__main__':
     main()

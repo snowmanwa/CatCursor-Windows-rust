@@ -1,12 +1,15 @@
 """In-memory contract checks. Actual native payload verification remains in CI."""
 import io
+import pathlib
+import tempfile
 import json
 import struct
 import types
 import unittest
 import zipfile
 from unittest.mock import patch
-from assemble import pe, zip_gate, verify, digest, MACHINE, SETUP_CHECKS
+from assemble import pe, zip_gate, verify, digest, MACHINE, SETUP_CHECKS, prepare_fixture
+from repo_identity import REPOSITORY_ID, OLD_REPOSITORY, NEW_REPOSITORY, official_ci_repository
 from version import stable, resolve
 
 VERSION='1.0.1'
@@ -118,6 +121,50 @@ class CandidateContract(unittest.TestCase):
         first=files['SHA256SUMS.txt'].splitlines()[0]
         files['SHA256SUMS.txt']=files['SHA256SUMS.txt'].replace(first,b'0'*64+first[64:],1)
         with self.assertRaisesRegex(ValueError,'SHA256SUMS mismatch'): verify(MemoryPath(files),VERSION,SOURCE)
+
+    def test_official_packaging_identity_is_stable_across_rename(self):
+        base={'GITHUB_SERVER_URL':'https://github.com','GITHUB_REPOSITORY_ID':REPOSITORY_ID}
+        for slug in [OLD_REPOSITORY,NEW_REPOSITORY]:
+            self.assertEqual(official_ci_repository({**base,'GITHUB_REPOSITORY':slug}),slug)
+        for wrong in ['1','0','1516715243','',None]:
+            for slug in [OLD_REPOSITORY,NEW_REPOSITORY]:
+                with self.assertRaisesRegex(ValueError,'ID mismatch'):
+                    official_ci_repository({**base,'GITHUB_REPOSITORY_ID':wrong,'GITHUB_REPOSITORY':slug})
+        for bad in ['other/ChasePaw','snowmanwa/ChasePaw/extra','snowmanwa/ChasePaw?x=1','snowmanwa/Other',None]:
+            with self.assertRaisesRegex(ValueError,'repository name'):
+                official_ci_repository({**base,'GITHUB_REPOSITORY':bad})
+        with self.assertRaisesRegex(ValueError,'GitHub.com'):
+            official_ci_repository({**base,'GITHUB_SERVER_URL':'https://github.com.attacker.invalid',
+                                    'GITHUB_REPOSITORY':NEW_REPOSITORY})
+
+    def test_both_synthetic_release_envelopes_keep_same_candidate_bytes(self):
+        files=candidate()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp);pkg=root/'package';pkg.mkdir()
+            for name,raw in files.items():
+                (pkg/name).write_bytes(raw)
+            manifest=verify(pkg,VERSION,SOURCE)
+            old=root/'old';new=root/'new'
+            # Legacy parsers explicitly receive the default OLD envelope.
+            prepare_fixture(pkg,old,manifest)
+            prepare_fixture(pkg,new,manifest,repository=NEW_REPOSITORY)
+            for directory,slug in [(old,OLD_REPOSITORY),(new,NEW_REPOSITORY)]:
+                api=json.loads((directory/'api.json').read_text(encoding='utf-8'))
+                self.assertEqual(api['tag_name'],'v'+VERSION)
+                self.assertEqual(len(api['assets']),len(files))
+                for x in api['assets']:
+                    self.assertEqual(x['browser_download_url'],f'https://github.com/{slug}/releases/download/v{VERSION}/{x["name"]}')
+                    self.assertEqual(x['digest'],'sha256:'+digest(files[x['name']]))
+                for arch in MACHINE:
+                    legacy=f'CatCursor-Rust-v{VERSION}-Windows-{arch}.exe'
+                    branded=f'ChasePaw-v{VERSION}-Windows-{arch}.exe'
+                    self.assertEqual((directory/legacy).read_bytes(),(directory/branded).read_bytes())
+                self.assertEqual((directory/'build-manifest.json').read_bytes(),files['build-manifest.json'])
+                self.assertEqual((directory/'SHA256SUMS.txt').read_bytes(),files['SHA256SUMS.txt'])
+            forbidden=root/'wrong'
+            with self.assertRaisesRegex(ValueError,'repository name'):
+                prepare_fixture(pkg,forbidden,manifest,repository='other/ChasePaw')
+            self.assertFalse(forbidden.exists())
 
 if __name__=='__main__':
     unittest.main()

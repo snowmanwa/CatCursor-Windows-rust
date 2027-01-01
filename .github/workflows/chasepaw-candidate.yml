@@ -24,6 +24,9 @@ jobs:
       - name: Match Cargo, lockfile, PE resources and candidate branch
         id: version
         run: |
+          # Allow only the same official GitHub.com repository before/after rename.
+          # A same-name different-ID repo is not an official candidate source.
+          python -B qa/release/repo_identity.py
           python -B -m unittest discover -s qa/release -p 'test_candidate.py' -v
           python qa/release/version.py --branch "$GITHUB_REF_NAME" --github-output "$GITHUB_OUTPUT"
   native:
@@ -276,7 +279,8 @@ jobs:
       - name: Verify artifact roundtrip and frozen v1.0.0 updater on actual candidate bytes
         run: |
           set -euo pipefail
-          python qa/release/assemble.py --verify --out release-assets --source "$GITHUB_SHA" --fixture updater-fixture
+          # Frozen v1.0.0 validates the pre-rename bridge, not a future redirect.
+          python qa/release/assemble.py --verify --out release-assets --source "$GITHUB_SHA" --fixture updater-fixture --fixture-repository snowmanwa/CatCursor-Windows-rust
           (cd release-assets && sha256sum -c SHA256SUMS.txt)
           OLD=bc4381e52856458faa0acb311c40d20ccd40170a
           test "$(git rev-parse 'v1.0.0^{commit}')" = "$OLD"
