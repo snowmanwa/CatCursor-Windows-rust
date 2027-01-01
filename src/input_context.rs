@@ -269,9 +269,11 @@ fn classify_shape(pixels:&[u32],w:usize,h:usize,hot:(u32,u32))->CursorRole{
 // Conservative classes from the reference's IME families, deliberately
 // avoiding a wildcard "Candidate" or every "IME" window. No window title,
 // edit controls or accessibility data are accessed.
+// Rime WeaselPanel class is verified in rime/weasel WeaselUI/WeaselPanel.cpp
+// (2fa60f0); other explicit names are conservative compatibility hints.
 fn ime_class(c:&str)->bool{
     matches!(c,"Microsoft.IME.CandidateWindow"|"IME_CandidateWindow"|"MSCTFIME CandidateWindow"
-        |"MSCTFIME UI"|"SoPY_Comp"|"SoPY_Cand"|"WeaselUI"|"WeTypeCandidateWindow"
+        |"MSCTFIME UI"|"SoPY_Comp"|"SoPY_Cand"|"WeaselPanel"|"WeaselUI"|"WeTypeCandidateWindow"
         |"iFlyIME_CandidateWindow"|"QQPinyin_Candidate"|"BaiduIME_CandidateWindow")
 }
 fn candidate_geometry(r:ScreenRect)->bool{
@@ -522,8 +524,9 @@ mod win {
             assert_eq!(inspect(cc.0),CursorRole::Spreadsheet);
             assert_eq!(inspect(colored.0),CursorRole::Other);
             let process=unsafe{GetCurrentProcess()};
-            let before=unsafe{GetGuiResources(process,0)};
+            let before=unsafe{GetGuiResources(process,0)};let started=std::time::Instant::now();
             for _ in 0..64{assert_eq!(inspect(beam.0),CursorRole::Text);assert_eq!(inspect(thick.0),CursorRole::Spreadsheet);assert_eq!(inspect(thin.0),CursorRole::Other);assert_eq!(inspect(cb.0),CursorRole::Text);assert_eq!(inspect(cc.0),CursorRole::Spreadsheet);assert_eq!(inspect(colored.0),CursorRole::Other);}
+            let inspection_us=started.elapsed().as_secs_f64()*1e6/384.;
             let after=unsafe{GetGuiResources(process,0)};
             assert_eq!(before,after,"cursor bitmap/DC objects must be released");
             // Actual read-only adapters; a hosted runner may have no usable
@@ -531,7 +534,7 @@ mod win {
             let current=p.current_cursor().and_then(|h|p.known_role(h));
             let d=p.drag_evidence((0,0),true);
             let ime=p.ime_candidate(ScreenRect{left:0,top:0,right:100,bottom:100},8);
-            println!("NATIVE_CONTEXT actual monochrome/alpha GetIconInfo + 384 inspections; GDI {} -> {}; live role {:?}, modal {:?}, IME geometry present {}",before,after,current,d,ime.is_some());
+            println!("NATIVE_CONTEXT actual monochrome/alpha GetIconInfo + 384 inspections; GDI {} -> {}; mean_inspection_us {:.3}; live role {:?}, modal {:?}, IME geometry present {}",before,after,inspection_us,current,d,ime.is_some());
         }
 
         struct TestWindow{h:H,instance:H,class:Vec<u16>}
@@ -551,9 +554,9 @@ mod win {
         #[test]
         fn native_candidate_probe_uses_real_visible_window_class_and_geometry(){
             // A locally owned class fixture, NOT a real IME application.
-            let w=candidate_fixture("WeaselUI");
+            let w=candidate_fixture("WeaselPanel");
             let actual=rect(w.h).unwrap();
-            assert_eq!(class(w.h).as_deref(),Some("WeaselUI"));
+            assert_eq!(class(w.h).as_deref(),Some("WeaselPanel"));
             assert_ne!(unsafe{IsWindowVisible(w.h)},0);
             let mut p=NativeProbe;
             assert_eq!(p.ime_candidate(actual,0),Some(actual));
@@ -640,7 +643,7 @@ mod tests{
         assert_eq!(c.poll_with(2.1,(0,0),true,ContextOptions{dpi:192,..o},None,&mut p).drag,DragContext::Ball);
     }
     #[test]fn ime_geometry_limited_and_candidates_not_generic(){
-        assert!(ime_class("WeaselUI")&&ime_class("Microsoft.IME.CandidateWindow"));
+        assert!(ime_class("WeaselPanel")&&ime_class("WeaselUI")&&ime_class("Microsoft.IME.CandidateWindow"));
         assert!(!ime_class("Candidate")&&!ime_class("MyCandidateApp")&&!ime_class("NotWeaselUI"));
         assert!(!candidate_geometry(r(0,0,6000,1000)));
         let mut c=ContextTracker::default();let mut p=Fake{handle:Some(1),role:Some(CursorRole::Text),rect:Some(r(80,80,100,40)),..Fake::default()};
