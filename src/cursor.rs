@@ -107,7 +107,7 @@ fn create_cursor(shape:i32,n:i32)->Result<H,String>{unsafe{
   fn take(mut self)->H{let h=self.0;self.0=null_mut();h}
  }
  impl Drop for OwnedThemeCursor{fn drop(&mut self){if !self.0.is_null(){unsafe{DestroyCursor(self.0);}}}}
- // Generate only built-in Rust art, in a fresh process-private temporary
+ // Generate only built-in Rust art, in a fresh random per-installation temporary
  // directory. No external paths/assets or registry edits are accepted. Only
  // files created by this instance are removed; there is no persistent cache.
  struct ThemeScratch{dir:std::path::PathBuf,files:Vec<std::path::PathBuf>}
@@ -130,11 +130,18 @@ fn create_cursor(shape:i32,n:i32)->Result<H,String>{unsafe{
    Err("cannot create unique cursor theme scratch".into())
   }
   fn load(&mut self,role:usize,animated:bool,n:i32,bytes:&[u8])->Result<OwnedThemeCursor,ThemeLoadError>{
-   use std::{io::Write,os::windows::ffi::OsStrExt};
+   use std::{io::{Read,Write},os::windows::{ffi::OsStrExt,fs::OpenOptionsExt}};
    let path=self.dir.join(format!("role-{role}.{}",if animated{"ani"}else{"cur"}));
-   let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e|ThemeLoadError::File(format!("create cursor theme file: {e}")))?;
+   let mut file=std::fs::OpenOptions::new().write(true).create_new(true).share_mode(1).open(&path).map_err(|e|ThemeLoadError::File(format!("create cursor theme file: {e}")))?;
    self.files.push(path.clone());
    file.write_all(bytes).map_err(|e|ThemeLoadError::File(format!("write cursor theme file: {e}")))?;drop(file);
+   // Verify the exact built-in bytes under a read-only no-write/no-delete
+   // share lock, then keep it held during the native path-based load. This
+   // narrows the same-user path replacement window without touching ACLs.
+   let mut lock=std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).map_err(|e|ThemeLoadError::File(format!("lock cursor theme file: {e}")))?;
+   let mut actual=Vec::with_capacity(bytes.len().saturating_add(1));
+   (&mut lock).take(bytes.len() as u64+1).read_to_end(&mut actual).map_err(|e|ThemeLoadError::File(format!("verify cursor theme file: {e}")))?;
+   if actual.as_slice()!=bytes{return Err(ThemeLoadError::File("cursor theme scratch bytes changed".into()))}drop(actual);
    let wide:Vec<u16>=path.as_os_str().encode_wide().chain(Some(0)).collect();
    // IMAGE_CURSOR, LR_LOADFROMFILE, explicitly no LR_SHARED. Unlike
    // LoadCursorFromFile, this supplies a handle owned by this process,
@@ -143,6 +150,7 @@ fn create_cursor(shape:i32,n:i32)->Result<H,String>{unsafe{
    let loaded=if raw.is_null(){Err(ThemeLoadError::Native(host::err("LoadImageW cursor theme")))}else{Ok(OwnedThemeCursor(raw))};
    // Never retain a loaded image's backing file. If Windows cannot release
    // that file, abandon preparation and destroy the handle instead.
+   drop(lock);
    std::fs::remove_file(&path).map_err(|e|ThemeLoadError::File(format!("remove cursor theme scratch: {e}")))?;
    self.files.pop();
    loaded
@@ -388,7 +396,7 @@ mod theme_native_tests{
   let beam=shared(32513);let arrow=shared(32512);assert!(!beam.is_null()&&!arrow.is_null()&&beam!=arrow);
   let mut info=NativeCursorInfo{size:size_of::<NativeCursorInfo>() as u32,flags:0,cursor:null_mut(),pos:Point::default()};
   let visible_ibeam=unsafe{GetCursorInfo(&mut info)}!=0&&info.flags&1!=0&&info.flags&2==0&&info.cursor==beam;
-  if visible_ibeam{assert_eq!(crate::text_fade::sample_cursor_role(),crate::text_fade::CursorTextRole::Text);println!("live native I-beam classification observed");}
+  if visible_ibeam{let role=crate::text_fade::sample_cursor_role();let stable=unsafe{GetCursorInfo(&mut info)}!=0&&info.cursor==beam&&info.flags&1!=0&&info.flags&2==0;if stable{assert_eq!(role,crate::text_fade::CursorTextRole::Text);println!("live native I-beam classification observed");}else{println!("I-beam changed during native observation: UNOBSERVED");}}
   else{println!("Live I-beam UNOBSERVED in test desktop; distinct role handles/actual native art proved, no claim of foreground cursor observation");}
   println!("theme verification: installed={:05x} skipped={:05x} animated={:05x}, exact {} frame draw/hotspot signatures",status.installed_roles,status.skipped_roles,status.animated_roles,checked);
  }
@@ -428,9 +436,11 @@ mod theme_native_tests{
    assert!(!c.installed&&!c.theme_installed()&&c.theme_status().is_none());assert_eq!(unsafe{WaitForSingleObject(c.guard.as_ref().unwrap().active.0,0)},WAIT_TIMEOUT);
    same_scheme(&original,&snapshot(&mut probe),"partial failure full rollback");
   }
-  // Preparation rollback when transitioning away from active Theme is
-  // exercised separately by the guarded application lifecycle; none of the
-  // source handles or scratch files survive a finished transaction.
+  // One preparation at each supported default DPI/accessibility size,
+  // no system mutation and no retained templates. Do not extrapolate timings
+  // from this isolated host to a physical desktop.
+  for size in [32,48,64,96,128,256]{let g=gui();let start=Instant::now();let p=prepare_theme(size).unwrap();let ms=start.elapsed().as_secs_f64()*1e3;drop(p);assert_eq!(scratch_paths(),scratch_before);let after=gui();assert!(after.0<=g.0&&after.1<=g.1,"preparation handles retained {size}: {g:?}->{after:?}");println!("prepare-only {size}x{size} ms {ms:.3}, native GDI/USER {g:?}->{after:?}");}
+  // None of the source handles or scratch files survive a finished transaction.
   let before=gui();let mut times=Vec::new();
   for i in 0..20{let t=Instant::now();c.apply_theme(true,false).unwrap();c.apply_theme(false,false).unwrap();times.push(t.elapsed().as_secs_f64()*1e3);same_scheme(&original,&snapshot(&mut probe),"repeated toggle restore");println!("toggle {} GDI/USER {:?}",i,gui());}
   let after=gui();println!("20 repeat toggle/restore native GUI handles before {before:?} after {after:?}, ms {times:?}");
