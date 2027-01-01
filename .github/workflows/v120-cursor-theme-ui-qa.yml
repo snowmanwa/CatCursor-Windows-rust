@@ -1,0 +1,49 @@
+name: Cursor theme UI independent compatibility QA
+on:
+  push:
+    branches: [dev/v1.2-cursor-batch1-ui]
+permissions:
+  contents: read
+jobs:
+  config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configuration compatibility and strict opt-in
+        run: |
+          rustc -Vv
+          cargo -V
+          cargo test --locked --bin CatCursorRust config:: -- --test-threads=1 --nocapture
+      - name: Old parser cross-check (exact v1.1 source)
+        shell: bash
+        run: |
+          git show b85b79dfb9852560ae0c005215dededdd64bb214:src/config.rs > /tmp/old-settings.rs || git fetch --depth=1 origin b85b79dfb9852560ae0c005215dededdd64bb214
+          git show b85b79dfb9852560ae0c005215dededdd64bb214:src/config.rs > /tmp/old-settings.rs
+          cat >> /tmp/old-settings.rs <<'EOF'
+          fn main() { for n in 0..=2 {
+            let x=Settings::parse(&format!("pointer={n}\nchasepaw_cursor_theme=1\n"));
+            assert_eq!(x.pointer as u8,n);
+            println!("v1.1 parser safely ignores new theme key; pointer={n} unchanged");
+          }}
+          EOF
+          rustc --edition=2021 /tmp/old-settings.rs -o /tmp/old-settings
+          /tmp/old-settings
+  windows-native-ui:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Native target toolchain and focused UI tests
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          rustc -Vv
+          cargo -V
+          cargo test --locked --bin CatCursorRust cursor_theme -- --test-threads=1 --nocapture
+          if errorlevel 1 exit /b 1
+          cargo test --locked --bin CatCursorRust live_settings_tests -- --test-threads=1
+          if errorlevel 1 exit /b 1
+          cargo test --locked --bin CatCursorRust v101_settings_tests -- --test-threads=1
+          if errorlevel 1 exit /b 1
+          cargo test --locked --bin CatCursorRust modern_settings::tests:: -- --test-threads=1
+          if errorlevel 1 exit /b 1
+          cargo test --locked --bin CatCursorRust settings_ui::tests:: -- --test-threads=1
