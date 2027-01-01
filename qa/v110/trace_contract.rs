@@ -46,7 +46,7 @@ fn scene(dpi:f64,seq:&[(Event,f64,(i32,i32),&str)])->S{
 }
 #[test]fn enhanced_tap_grip_and_lost_input(){
  use Event::*;
- for dpi in [1.,1.25,1.5,1.75,2.]{
+ for dpi in [1.0_f64,1.25,1.5,1.75,2.]{
   let p=(1000,300);let below=(p.0+(4.*dpi).floor() as i32,p.1);let over=(p.0+(5.*dpi).ceil() as i32,p.1);
   // release-latency single + double; duplicate/no-pending Up inert.
   let s=scene(dpi,&[(Down,1.,p,"[]"),(Down,1.01,p,"[]"),(Up,1.08,p,"[PawLeft]"),(Up,1.09,p,"[]"),(Down,1.25,p,"[]"),(Up,1.32,p,"[DoubleTap]"),(Down,1.40,p,"[]"),(Up,1.48,p,"[PawLeft]")]);
@@ -73,7 +73,7 @@ fn scene(dpi:f64,seq:&[(Event,f64,(i32,i32),&str)])->S{
  use crate::orbit::{OrbitDetector,OrbitSignal};
  use std::f64::consts::TAU;
  let mut tested=0;
- for hz in [30.,60.,120.]{for size in [55.,78.,116.]{for target in [3u8,4,5]{for sign in [-1.,1.]{
+ for hz in [30.0_f64,60.,120.]{for size in [55.0_f64,78.,116.]{for target in [3u8,4,5]{for sign in [-1.,1.]{
    let mut d=OrbitDetector::with_target(target);
    let period=0.48;let radius=size*0.58;let mut hit=None;
    for i in 0..=((f64::from(target)+0.35)*period*hz).ceil() as usize{
