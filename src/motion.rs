@@ -8,6 +8,10 @@ pub(crate) trait MotionFrames{
  fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>;
  fn gait_pose(&mut self,_id:u32,_scale:f64)->Result<[f64;70],String>{Err("pose transition backend unavailable".into())}
  fn smoothed_frame(&mut self,_id:u32,_pose:&[f64;70],_scale:f64)->Result<Rc<Frame>,String>{Err("pose transition backend unavailable".into())}
+ // The new trajectory-aware contact solver must be explicitly supplied.
+ // Do not fall back to the old independent yaw/tail pose: it slides feet
+ // and has no verified world plant relationship.
+ fn natural_fun_pose(&mut self,_base:&[f64;70],_coat:u8,_path:&FunTrajectory,_progress:f64)->Result<[f64;70],String>{Err("research path-aware pose solver unavailable".into())}
  fn end_transition(&mut self){}
 }
 const MAX_SETTLED_FRAME_AND_DIB_BYTES:usize=1024*1024;
@@ -29,11 +33,13 @@ impl<F:MotionFrames> MotionFrames for ReuseSettled<'_,F>{
 struct PlainFrames<F>(F);
 impl<F> MotionFrames for PlainFrames<F> where F:FnMut(u32,f64)->Result<Rc<Frame>,String>{fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{(self.0)(id,scale)}}
 #[path="motion_rest.rs"]mod rest;
+#[path="fun_trajectory.rs"]mod trajectory;
+pub(crate) use trajectory::{FunTrajectory,PathKind,PathPoint,PathSample,FootPhase};
 #[path="gait_envelope.rs"]mod gait_envelope;
 #[derive(Debug,Clone,Copy,PartialEq)] pub struct Screen{pub key:usize,pub left:i32,pub top:i32,pub right:i32,pub bottom:i32,pub dpi:f64}
 impl Screen{pub fn scale(&self,size:u16)->f64{self.dpi.clamp(0.5,8.)*f64::from(size)/200.}pub(crate) fn contains(&self,p:(i32,i32))->bool{p.0>=self.left&&p.0<self.right&&p.1>=self.top&&p.1<self.bottom}}
 #[derive(Debug,Clone,Copy)] struct Action{clip:Clip,start:f64,duration:f64}
-#[derive(Clone,Copy)]struct FunPlay{action:crate::fun_pose::Action,start:f64,pointer:(i32,i32),base_id:u32,origin:(f64,f64),wall_side:i8,wall_goal:Option<(f64,f64)>,scale:Option<u64>,tail_radius:Option<f64>}
+#[derive(Clone,Copy)]struct FunPlay{action:crate::fun_pose::Action,start:f64,pointer:(i32,i32),base_id:u32,origin:(f64,f64),wall_side:i8,wall_goal:Option<(f64,f64)>,scale:Option<u64>,trajectory:Option<FunTrajectory>,pending_path:Option<PathPoint>,confirmed_path:Option<PathPoint>,terminal_confirmed:bool}
 #[derive(Debug,Default,Clone,Copy,PartialEq,Eq)] pub struct SoundCue{pub stop_happy:bool,pub start_happy:bool}
 pub struct Draw{pub id:u32,pub scale:f64,pub frame:Rc<Frame>,pub x:f64,pub y:f64,pub alpha:u8,pub transient:bool}
 pub struct Step{pub cat:Draw,pub yarn:Option<Draw>,pub period:f64,pub clip:Clip,pub cues:SoundCue}
@@ -140,45 +146,25 @@ impl Motion{
    if self.crossing{seam_target(screen,self.target_screen_for(screen),(self.x,self.y),target,size)}else{target}
   }
   fn advance_follow(&mut self,target:(f64,f64),follow:f64,dt:f64,s:f64,limit:f64,screen:Screen,t:f64){
-   if let Some(fun)=self.fun{if fun.action!=crate::fun_pose::Action::Pounce{
-    let progress=((t-fun.start)/fun.action.duration()).clamp(0.,1.);
-    let smooth=|x:f64|{let x=x.clamp(0.,1.);x*x*(3.-2.*x)};
-    let(mut x,mut y)=fun.origin;
-    match fun.action{
-     crate::fun_pose::Action::TailChase=>{
-      let radius=fun.tail_radius.unwrap_or_else(||{
-       let margin=108.*s;
-       let rx=(x-screen.left as f64-margin).min(screen.right as f64-margin-x).max(0.);
-       let ry=(y-screen.top as f64-44.*self.dpi-margin).min(screen.bottom as f64-40.*s-y).max(0.);
-       (18.*s).clamp(10.*self.dpi,14.*self.dpi).min(rx/2.).min(ry/2.)
-      });
-      if radius<4.*s{self.cancel_fun_action();return;}
-      if let Some(f)=&mut self.fun{f.tail_radius=Some(radius);}
-      let (dx,dy)=(fun.origin.0-f64::from(fun.pointer.0),fun.origin.1-f64::from(fun.pointer.1));let len=dx.hypot(dy);
-      let away=if len>1e-6{(dx/len,dy/len)}else{(1.,0.)};
-      let theta=crate::fun_pose::tail_turn(progress);
-      // Both the native pose and physical small loop follow the same turn.
-      x+=radius*(away.0*(1.-theta.cos())-away.1*theta.sin());
-      y+=radius*(away.1*(1.-theta.cos())+away.0*theta.sin());
-     },
-     crate::fun_pose::Action::WallScratch=>{if let Some(goal)=fun.wall_goal{
-      let u=smooth(progress/0.30)*smooth((1.-progress)/0.22);
-      x+=(goal.0-x)*u;y+=(goal.1-y)*u;
-     }},
-     _=>{}
+   if let Some(fun)=self.fun{
+    let u=((t-fun.start)/fun.action.duration()).clamp(0.,1.);
+    if matches!(fun.action,crate::fun_pose::Action::Pounce|crate::fun_pose::Action::TailChase){
+     if let Some(path)=fun.trajectory{let q=path.path_at(u);self.x=q.anchor_px.0;self.y=q.anchor_px.1;self.angle=q.yaw;self.follow_velocity=q.velocity_px_s;}
+     else{self.x=fun.origin.0;self.y=fun.origin.1;self.follow_velocity=(0.,0.);}
+     return;
     }
+    let(mut x,mut y)=fun.origin;
+    if fun.action==crate::fun_pose::Action::WallScratch{if let Some(goal)=fun.wall_goal{
+     let smooth=|x:f64|{let x=x.clamp(0.,1.);x*x*(3.-2.*x)};
+     let weight=smooth(u/0.30)*smooth((1.-u)/0.22);
+     x+=(goal.0-x)*weight;y+=(goal.1-y)*weight;
+    }}
     self.follow_velocity=((x-self.x)/dt,(y-self.y)/dt);self.x=x;self.y=y;return;
-   }}
-   let pounce=self.fun.filter(|f|f.action==crate::fun_pose::Action::Pounce);
-   let(sx,sy)=if self.continuity||pounce.is_some(){
-    let launch=pounce.map_or(1.,|f|{let x=((t-f.start)/f.action.duration()-0.18)/0.22;let x=x.clamp(0.,1.);x*x*(3.-2.*x)});
-    continuous_step((self.x,self.y),target,follow*launch,dt,s,limit,&mut self.follow_velocity)
    }
+   let(sx,sy)=if self.continuity{continuous_step((self.x,self.y),target,follow,dt,s,limit,&mut self.follow_velocity)}
     else{let sx=(target.0-self.x)*follow;let sy=(target.1-self.y)*follow;self.follow_velocity=(sx/dt,sy/dt);(sx,sy)};
    self.x+=sx;self.y+=sy;
-   if self.continuity&&self.target_screen_for(screen)==screen&&(target.0-self.x).hypot(target.1-self.y)<=2.*s{
-    self.crossing=false;self.continuity=false;self.handoff_from=None;
-   }
+   if self.continuity&&self.target_screen_for(screen)==screen&&(target.0-self.x).hypot(target.1-self.y)<=2.*s{self.crossing=false;self.continuity=false;self.handoff_from=None;}
   }
   fn crossing_velocity_scale(&mut self,dpi:f64){if self.dpi!=dpi{self.reset_gesture();self.pointer_samples=0;self.rest_anchor=None;}}
   // Upgrade only an actual held primary gesture, never infer OS input.
@@ -189,7 +175,18 @@ impl Motion{
   #[cfg(test)] pub(crate) fn contextual_reach_for_test(&self)->bool{self.contextual_reach}
   pub(crate) fn world_anchor(&self)->Option<(f64,f64)>{self.screen.map(|_|self.last_display.unwrap_or((self.x,self.y)))}
   pub(crate) fn set_fun_actions(&mut self,enabled:bool){if enabled&&!self.fun_enabled{self.fun_faulted=false;}self.fun_enabled=enabled;if !enabled{self.cancel_fun_action();}}
-  pub(crate) fn cancel_fun_action(&mut self){if self.fun.take().is_some()&&self.screen.is_some(){if let Some((x,y))=self.last_display{self.x=x;self.y=y;}self.continuity=true;}}
+  pub(crate) fn cancel_fun_action(&mut self){
+   if let Some(fun)=self.fun.take(){if self.screen.is_some(){
+    if let Some((x,y))=self.last_display{self.x=x;self.y=y;}
+    // A generated/unpresented frame cannot move the real pet on cancel.
+    // Recover the last acknowledged trajectory yaw and physical velocity.
+    if let Some(path)=fun.trajectory{
+     if let Some(last)=fun.confirmed_path{self.angle=last.yaw;self.follow_velocity=last.velocity_px_s;}
+     else{self.angle=path.initial_yaw;self.follow_velocity=(0.,0.);}
+    }
+    self.continuity=true;
+   }}
+  }
   pub(crate) fn request_fun_action(&mut self,action:crate::fun_pose::Action,t:f64)->bool{self.request_fun_action_at(action,t,self.last)}
   pub(crate) fn request_fun_action_at(&mut self,action:crate::fun_pose::Action,t:f64,p:(i32,i32))->bool{
    if action==crate::fun_pose::Action::WallScratch{return false;}
@@ -208,7 +205,7 @@ impl Motion{
     active(self.action,t)||self.rest_observed()||self.state_rejoining()||self.orbit_recovery.active()||
     self.orbit_tracking||self.orbit_blocked||self.mix_mixing()||!self.fun_base_ready(action)||t-self.released<0.9{return false;}
    let Some(base_id)=self.last_fun_base() else{return false;};let origin=self.world_anchor().unwrap_or((self.x,self.y));
-   self.fun=Some(FunPlay{action,start:t,pointer:p,base_id,origin,wall_side,wall_goal:None,scale:None,tail_radius:None});self.mix=rest::GaitMix::default();true
+   self.fun=Some(FunPlay{action,start:t,pointer:p,base_id,origin,wall_side,wall_goal:None,scale:None,trajectory:None,pending_path:None,confirmed_path:None,terminal_confirmed:false});self.mix=rest::GaitMix::default();true
   }
   // Optional visual lure never changes the real mouse coordinate. Clamp its
   // influence in physical coordinates and never use it for pointer clearance,
@@ -229,18 +226,74 @@ impl Motion{
   fn update_fun_action(&mut self,p:(i32,i32),t:f64){
    if let Some(fun)=self.fun{
     let moved=(f64::from(p.0)-f64::from(fun.pointer.0)).hypot(f64::from(p.1)-f64::from(fun.pointer.1))>2.*self.dpi;
-    if moved||self.drag||self.crossing||self.continuity||active(self.action,t)||self.orbit_recovery.active()||self.orbit_blocked||t<fun.start||t-fun.start>=fun.action.duration(){self.cancel_fun_action();}
+    let interrupted=moved||self.drag||self.crossing||self.continuity||active(self.action,t)||self.orbit_recovery.active()||self.orbit_blocked||t<fun.start;
+    let expired=t-fun.start>=fun.action.duration();
+    // For a new trajectory do not leave until its exact final plant has
+    // really been displayed. Genuine input/cross-screen always wins.
+    if interrupted||expired&&(fun.trajectory.is_none()||fun.terminal_confirmed){self.cancel_fun_action();}
     else{self.last_move=t;}
    }
   }
   // Explicit original animation overlay, not another frame-ID bank. Use the
   // very same selected stable base pose, never cache the transformed result.
+  // Head ellipsoid front support to pelvis sphere rear support in the
+  // actual black-cat neutral rig, along its ground heading, excluding tail.
+  // This is a native rig body metric, not an arbitrarily fixed pixel length.
+  fn research_body_length(&self,base:&[f64;70])->Option<f64>{
+   use crate::rig_engine as re;
+   let native=crate::animals_gen::skin_at(self.coat as usize)?;let spec=&native.spec;
+   let mut pose=crate::pose::Pose::default();crate::pose::array_to_pose(base,&mut pose);
+   let sk=re::solveSkeleton(&pose,spec,None);
+   let (sn,cs)=base[3].sin_cos();let forward=re::v3(sn,0.,cs);
+   let center=re::dot(sk.head-sk.pelvis,forward).abs();
+   let head=(re::dot(sk.hx,forward)*spec.skull.x).hypot(re::dot(sk.hy,forward)*spec.skull.y).hypot(re::dot(sk.hz,forward)*spec.skull.z);
+   let cap=(spec.pelvisR[0]+(spec.pelvisR[1]-spec.pelvisR[0])*sk.up)*(28./sk.sl.max(8.)).powf(0.25).clamp(0.93,1.13);
+   let ground_extent=re::dot(sk.F.vec(re::v3(1.,0.,0.)),forward).hypot(re::dot(sk.F.vec(re::v3(0.,1.,0.)),forward)).hypot(re::dot(sk.F.vec(re::v3(0.,0.,1.)),forward));
+   let len=center+head+cap*ground_extent;
+   (len.is_finite()&&len>0.).then_some(len)
+  }
+  fn plan_natural_path(&mut self,fun:FunPlay,base:&[f64;70],scale:f64,screen:Screen,p:(f64,f64))->Option<FunTrajectory>{
+   if self.target_screen_for(screen)!=screen||!screen.contains(fun.pointer){return None;}
+   let(_,coat,_,k)=crate::rig_render::LiveRig::draw_params(fun.base_id,scale).ok()?;
+   if coat!=self.coat{return None;}let body=self.research_body_length(base)?;
+   let dirs=Clip::NkIdle.meta_for(coat)?.dirs;
+   let mut safe={
+    self.envelope.update(self.coat,scale);
+    let env=&self.envelope;let radius=12.*self.pointer_dpi(screen)+0.5;let fence=self.display_fence(screen);
+    move |point:PathPoint|env.place_bounded(p,point.anchor_px,radius,fence,screen,None).is_some_and(|q|{
+     q.fully_visible&&(q.anchor.0.round(),q.anchor.1.round())==point.draw_anchor_px
+    })
+   };
+   let path=if fun.action==crate::fun_pose::Action::Pounce{
+    FunTrajectory::choose_pounce(fun.origin,p,base[3],body,k,crate::rig_engine::SE,fun.action.duration(),dirs,&mut safe)
+   }else{FunTrajectory::choose_tail(fun.origin,p,base[3],body,k,crate::rig_engine::SE,fun.action.duration(),dirs,&mut safe)};
+   path
+  }
   fn fun_frame<F:MotionFrames>(&mut self,clip:Clip,id:u32,scale:f64,t:f64,screen:Screen,p:(f64,f64),frames:&mut F)->Option<Rc<Frame>>{
    let fun=self.fun?;if fun.scale.is_some_and(|v|v!=scale.to_bits()){self.cancel_fun_action();return None;}if let Some(f)=&mut self.fun{f.scale=Some(scale.to_bits());}
    if !crate::clip_index::is_stable_gait(clip as u32)||fun.action!=crate::fun_pose::Action::Pounce&&clip!=Clip::NkIdle{
     self.cancel_fun_action();return None;
    }
    let progress=((t-fun.start)/fun.action.duration()).clamp(0.,1.);
+   if matches!(fun.action,crate::fun_pose::Action::Pounce|crate::fun_pose::Action::TailChase){
+    let base=match frames.gait_pose(fun.base_id,scale){Ok(v)=>v,Err(_)=>{self.cancel_fun_action();return None;}};
+    let path=if let Some(path)=fun.trajectory{path}else{
+     let Some(path)=self.plan_natural_path(fun,&base,scale,screen,p) else{self.cancel_fun_action();return None;};
+     if let Some(active)=&mut self.fun{active.trajectory=Some(path);}path
+    };
+    let sample=path.path_at(progress);
+    // The initial render can be slightly after request time. Use exactly
+    // the same physical sample for the world anchor, yaw and pose.
+    self.x=sample.anchor_px.0;self.y=sample.anchor_px.1;self.angle=sample.yaw;self.follow_velocity=sample.velocity_px_s;
+    let pose=match frames.natural_fun_pose(&base,self.coat,&path,progress){
+     Ok(v)=>v,Err(e)=>{self.cancel_fun_action();frames.end_transition();eprintln!("research natural action declined: {e}");return None;}
+    };
+    let result=match frames.smoothed_frame(fun.base_id,&pose,scale){
+     Ok(f)=>f,Err(_)=>{self.cancel_fun_action();frames.end_transition();return None;}
+    };
+    if let Some(active)=&mut self.fun{active.pending_path=Some(sample);}
+    return Some(result);
+   }
    if fun.action==crate::fun_pose::Action::WallScratch{
     let base=match frames.gait_pose(fun.base_id,scale){Ok(v)=>v,Err(_)=>{self.cancel_fun_action();self.fun_faulted=true;return None;}};
     let side=fun.wall_side;
@@ -268,20 +321,7 @@ impl Motion{
     if result.is_none(){self.cancel_fun_action();self.fun_faulted=true;frames.end_transition();}
     return result;
    }
-   let result=(||->Result<Rc<Frame>,String>{
-    let mut base=if fun.action==crate::fun_pose::Action::Pounce{
-     // Start the pounce from the actual modern idle pose. By its landing
-     // phase ease back into the currently selected ordinary gait, rather
-     // than dropping from a running base into idle mid-crouch.
-     let idle=render::sprite_id(self.coat,Clip::NkIdle,self.angle,0.5);
-     let mut base=frames.gait_pose(idle,scale)?;
-     if progress>0.72{let other=frames.gait_pose(id,scale)?;let x=((progress-0.72)/0.28).clamp(0.,1.);
-      crate::clip_index::advance_gait_pose(&mut base,&other,x*x*(3.-2.*x));}
-     base
-    }else{frames.gait_pose(fun.base_id,scale)?};
-    if let Some(pose)=crate::fun_pose::pose(&base,self.coat,fun.action,progress){base=pose;}else{return Err("fun pose not supported".into());}
-    frames.smoothed_frame(id,&base,scale)
-   })().ok();
+   let result=frames.gait_pose(fun.base_id,scale).ok().and_then(|base|crate::fun_pose::pose(&base,self.coat,fun.action,progress)).and_then(|v|frames.smoothed_frame(fun.base_id,&v,scale).ok());
    if result.is_none(){self.cancel_fun_action();self.fun_faulted=true;eprintln!("optional fun animation unavailable; ordinary pose retained");frames.end_transition();}
    result
   }
