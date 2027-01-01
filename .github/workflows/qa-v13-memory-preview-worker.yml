@@ -1,0 +1,69 @@
+name: v1.3 thumbnail worker native candidate (never publish)
+on:
+  push:
+    branches: ["qa/v13-memory-preview-worker-native"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            arch: x64
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+      ARCH: ${{ matrix.arch }}
+      PRODUCT: 401917a28898fbf007ff9b504039bc0af1f7a0cb
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Build frozen native release-profile candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git diff --exit-code $env:PRODUCT HEAD -- src/ Cargo.toml Cargo.lock build.rs resources/ assets/
+          if($LASTEXITCODE){throw 'source differs from frozen product'}
+          rustup toolchain install "stable-$env:TARGET" --profile minimal
+          if($LASTEXITCODE){throw 'native toolchain failed'}
+          $toolchain="+stable-$env:TARGET"
+          $v=rustc $toolchain -vV
+          $v
+          if(($v|Where-Object {$_ -match '^host: '}) -ne "host: $env:TARGET"){throw 'wrong native compiler'}
+          cargo $toolchain build --release --locked --target $env:TARGET --bin CatCursorRust
+          if($LASTEXITCODE){throw 'release build failed'}
+          New-Item candidate -ItemType Directory|Out-Null
+          $src="target/$env:TARGET/release/CatCursorRust.exe"
+          $dst="candidate/ChasePaw-v1.3-preview-worker-$env:ARCH.exe"
+          Copy-Item -LiteralPath $src -Destination $dst
+          $hash=(Get-FileHash $dst -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size=(Get-Item $dst).Length
+          @("source_commit=$env:PRODUCT","architecture=$env:ARCH","target=$env:TARGET","filename=$(Split-Path -Leaf $dst)","sha256=$hash","bytes=$size","cargo build --release --locked --target $env:TARGET --bin CatCursorRust")+$v | Set-Content -Encoding ASCII candidate/build-proof.txt
+          Get-Content candidate/build-proof.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v13-preview-worker-exe-${{ matrix.arch }}
+          path: candidate/
+          if-no-files-found: error
+      - name: Protocol checks, real same-image worker parity and bounded lifecycle
+        shell: pwsh
+        run: |
+          $toolchain="+stable-$env:TARGET"
+          $env:CHASEPAW_TEST_THUMBNAIL_WORKER_EXE=(Resolve-Path "candidate/ChasePaw-v1.3-preview-worker-$env:ARCH.exe").Path
+          cargo $toolchain test --release --locked --target $env:TARGET --bin CatCursorRust settings_preview_worker::tests::fixed_protocol_rejects_truncation_corruption_empty_and_straight_alpha -- --nocapture --test-threads=1
+          if($LASTEXITCODE){throw 'protocol tests failed'}
+          cargo $toolchain test --release --locked --target $env:TARGET --bin CatCursorRust settings_preview_worker::tests::actual_worker_parity_reaping_and_atomic_job -- --ignored --nocapture --test-threads=1
+          if($LASTEXITCODE){throw 'actual worker parity/lifecycle failed'}
+      - name: Actual settings window opens using worker EXE (no global cursor change)
+        shell: pwsh
+        run: |
+          $toolchain="+stable-$env:TARGET"
+          $env:CHASEPAW_TEST_THUMBNAIL_WORKER_EXE=(Resolve-Path "candidate/ChasePaw-v1.3-preview-worker-$env:ARCH.exe").Path
+          cargo $toolchain test --release --locked --target $env:TARGET --bin CatCursorRust modern_settings::v13_native_page_tests::native_four_pages_keep_settings_protocol_and_scroll -- --nocapture --test-threads=1
+          if($LASTEXITCODE){throw 'actual native settings test failed'}
