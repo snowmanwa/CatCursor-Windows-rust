@@ -10,10 +10,13 @@ for i, key in enumerate(['pounce','groom','tail-chase','wall-stretch']):
   images=[Image.open(src/v['png']).convert('RGBA') for v in entries]
   if key=='wall-stretch':
     annotated=[]
+    raw_bounds=[im.getbbox() for im in images]
+    line_top=min(bb[1] for bb in raw_bounds if bb)-8
+    line_bottom=max(bb[3] for bb in raw_bounds if bb)+8
     for im,e in zip(images,entries):
       line=round(300+2*e['wall_contact']['wall_plane_x'])
       layer=Image.new('RGBA',im.size)
-      ImageDraw.Draw(layer).line((line,90,line,440), fill=(130,153,170,180), width=2)
+      ImageDraw.Draw(layer).line((line,line_top,line,line_bottom), fill=(130,153,170,180), width=2)
       annotated.append(Image.alpha_composite(layer,im))
     images=annotated
   bounds=[v.getbbox() for v in images]
