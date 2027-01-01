@@ -70,8 +70,8 @@ fn tail_geometry_world_contacts(){
   assert!(((end.yaw-base[3]+PI).rem_euclid(TAU)-PI).abs()>0.1);
   let mut old:[Option<(u64,[f64;3])>;4]=[None;4];let mut caught=0;let mut holds:Option<[f64;3]>=None;let mut swings=[0usize;4];
   let mut prior=[false;4];let mut distinct=0;
-  for j in 0..=120{
-   let u=j as f64/120.;
+  for j in 0..=240{
+   let u=j as f64/240.;
    let q=fun_pose::pose_with_trajectory(&base,0,&path,u).unwrap_or_else(|e|panic!("dir={dir} sign={sign} size={scale} radius={radius} u={u} {e}"));
    let actual=crate::m2::eval::production_smoothed_from_index(id,&caps,&q).unwrap();let q=crate::pose::pose_to_array(&actual.raw_pose);
    let proof=fun_pose::natural_tail_proof(&base,&q,&actual.spec,&path,u).unwrap();let sample=path.sample(u);
@@ -106,7 +106,7 @@ fn tail_geometry_world_contacts(){
   assert!(max_drift<0.12&&max_hold_drift<0.12);
   cases+=1;
  }}
- println!("TAIL_GEOMETRY actual_native_asset cases={cases} samples={} max_reach={max_reach:.5} max_foot_error={max_error:.5} max_planted_world_drift={max_drift:.5} max_tail_gap={max_contact:.5} max_stationary_caught_tip_drift={max_hold_drift:.5} max_airborne_correction={max_correction:.4}",cases*121);
+ println!("TAIL_GEOMETRY actual_native_asset cases={cases} samples={} max_reach={max_reach:.5} max_foot_error={max_error:.5} max_planted_world_drift={max_drift:.5} max_tail_gap={max_contact:.5} max_stationary_caught_tip_drift={max_hold_drift:.5} max_airborne_correction={max_correction:.4}",cases*241);
  assert_eq!(cases,32);
 }
 #[test]
@@ -152,7 +152,7 @@ fn tail_real_world_native_preview(){
  let dir=std::env::var_os("CHASEPAW_FUN_WORLD_DIR").map(|v|std::path::PathBuf::from(v).join("tail-natural"));
  if let Some(d)=&dir{std::fs::create_dir_all(d).unwrap();}
  let caps=crate::m2::render::supported_capabilities();let mut rows=Vec::new();let mut hashes=std::collections::BTreeSet::new();
- let mut old:[Option<(u64,[f64;3])>;4]=[None;4];let mut max_drift=0f64;let mut max_reach=0f64;let mut max_error=0f64;let mut catches=0;let mut max_gap=0f64;let mut stopped_tip:Option<[f64;3]>=None;let mut held_drift=0f64;let mut min_chest=f64::INFINITY;let mut min_pelvis=f64::INFINITY;let mut tail_out_count=0;
+ let mut old:[Option<(u64,[f64;3])>;4]=[None;4];let mut max_drift=0f64;let mut max_reach=0f64;let mut max_error=0f64;let mut catches=0;let mut max_gap=0f64;let mut stopped_tip:Option<[f64;3]>=None;let mut held_drift=0f64;let mut min_catch_lateral=f64::INFINITY;let mut min_chest=f64::INFINITY;let mut min_pelvis=f64::INFINITY;let mut tail_out_count=0;
  for i in 0..=n{
   let t=if i==n{start+duration+1e-8}else{start+i as f64/60.};let q=tick(&mut m,&mut f,p,t);
   verify_clearance(&q,p);
@@ -177,15 +177,15 @@ fn tail_real_world_native_preview(){
   if (0.25..=0.65).contains(&u){min_chest=min_chest.min(proof["chest"][1].as_f64().unwrap());min_pelvis=min_pelvis.min(proof["pelvis"][1].as_f64().unwrap());let tail=arr(&proof["tail_tip"]);let chest=arr(&proof["chest"]);let dy=(tail[2]-chest[2])*crate::rig_engine::SE-(tail[1]-chest[1])*crate::rig_engine::CE;if (tail[0]-chest[0]).hypot(dy)>20.{tail_out_count+=1;}}
   if u>=0.72{assert_eq!(sample.path.draw_anchor_px,path.path_at(1.).draw_anchor_px);}
   if proof["catch_contact"].as_bool()==Some(true){
-   catches+=1;max_gap=max_gap.max(proof["catch_gap"].as_f64().unwrap());
+   catches+=1;max_gap=max_gap.max(proof["catch_gap"].as_f64().unwrap());min_catch_lateral=min_catch_lateral.min(proof["catch_tip_lateral"].as_f64().unwrap());
    if (0.825..=0.895).contains(&u){let pos=arr(&proof["tail_tip"]);let begin=*stopped_tip.get_or_insert(pos);held_drift=held_drift.max(norm_delta(begin,pos));}
   }
   let fr=&q.cat.frame;let hash=format!("{:x}",Sha256::digest(fr.pixels.as_slice()));hashes.insert(hash.clone());
   let name=format!("{i:04}.png");if let Some(d)=&dir{rgba_export(&q,origin,&d.join(&name),440,440);}
   rows.push(serde_json::json!({"sample":i,"seconds":i as f64/60.,"png":name,"anchor":[q.cat.x,q.cat.y],"world_origin":[origin.0,origin.1],"true_pointer":[p.0,p.1],"native_crop":[fr.x,fr.y,fr.width as i32,fr.height as i32],"native_bgra_sha256":hash,"proof":proof}));
  }
- println!("TAIL_VISIBLE_GEOMETRY pursuit_chest_min={min_chest:.3} pelvis_min={min_pelvis:.3} true_tail_projection_out_count={tail_out_count}");
- assert!(min_chest>=20.&&min_pelvis>=20.&&tail_out_count>=25,"chase silhouette geometry too collapsed");
+ println!("TAIL_VISIBLE_GEOMETRY pursuit_chest_min={min_chest:.3} pelvis_min={min_pelvis:.3} true_tail_projection_out_count={tail_out_count} caught_tip_min_lateral={min_catch_lateral:.3}");
+ assert!(min_chest>=20.&&min_pelvis>=20.&&tail_out_count>=25&&min_catch_lateral>=22.,"chase silhouette geometry too collapsed");
  assert!(hashes.len()>90&&catches>=18&&max_reach<=1.015&&max_error<0.12&&max_drift<0.12&&max_gap<0.12&&held_drift<0.12);
  assert_ne!(planned.path_at(1.).draw_anchor_px,planned.path_at(0.).draw_anchor_px);
  let q=tick(&mut m,&mut f,p,start+duration+1./60.);assert!(m.fun.is_none(),"tail final pose was not acknowledged");verify_clearance(&q,p);
