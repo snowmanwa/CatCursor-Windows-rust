@@ -172,7 +172,7 @@ public static class V120ThemeControl {
       var info=new ModalProof{Hwnd=w.ToInt64(),Title=Text(w),HasOk=GetDlgItem(w,1)!=IntPtr.Zero,HasCancel=GetDlgItem(w,2)!=IntPtr.Zero,HasYes=GetDlgItem(w,6)!=IntPtr.Zero,HasNo=GetDlgItem(w,7)!=IntPtr.Zero};
       var b=new List<string>();EnumChildWindows(w,delegate(IntPtr c,IntPtr n){if(Class(c).Equals("static",StringComparison.OrdinalIgnoreCase)){string t=Text(c);if(!String.IsNullOrWhiteSpace(t))b.Add(t.Trim());}return true;},IntPtr.Zero);info.Body=String.Join("\n",b);
       UIntPtr val;if(SendMessageTimeoutW(w,0x400,UIntPtr.Zero,IntPtr.Zero,3,1000,out val)!=IntPtr.Zero){ulong code=val.ToUInt64();if((code>>16&0xffff)==0x534b)info.DefaultButton=(int)(code&0xffff);}
-      if(info.DefaultButton==0){foreach(int id in new[]{1,2,6,7}){var button=GetDlgItem(w,id);if(button!=IntPtr.Zero&&(GetWindowLongPtrW(button,-16).ToInt64()&15)==1)info.DefaultButton=id;}}
+      if(info.DefaultButton==0){foreach(int id in new[]{1,2,6,7}){var button=GetDlgItem(w,id);if(button!=IntPtr.Zero&&(GetWindowLongPtr(button,-16).ToInt64()&15)==1)info.DefaultButton=id;}}
       list.Add(info);return true;
     },IntPtr.Zero);return list.ToArray();
   }
