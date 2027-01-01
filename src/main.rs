@@ -71,6 +71,11 @@ mod audio_native;
 #[cfg(windows)] mod cursor;
 #[cfg(windows)] mod app;
 #[cfg(windows)] mod settings_ui;
+// Pure DIP page geometry is also tested on Linux. No product state here.
+mod settings_v13_layout;
+mod settings_v13_pointer;
+mod settings_v13_sections;
+#[cfg(any(windows,test))] mod settings_v13_previews;
 #[cfg(windows)] mod modern_settings;
 #[cfg(windows)] mod settings_preview;
 #[cfg(windows)] mod installation;
