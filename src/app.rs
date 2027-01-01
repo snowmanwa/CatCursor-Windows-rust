@@ -516,7 +516,7 @@ impl App{
    Some(1)=>self.open_dialog(),Some(2)=>self.pause(),
    Some(6)=>{if let Err(e)=crate::installation::set_startup(!startup_state(),HWND(self.host.control),self.settings.english){host::message(&e)}self.refresh_dialog()},
    Some(54)=>self.check_update_manual(),Some(8)=>self.quit=true,
-   Some(id @44..=45)=>{let mut s=self.settings;if id==44{s.auto_quiet=!s.auto_quiet}else{s.baked=!s.baked}self.apply_settings(s)},
+   Some(id @44..=45)=>{let mut s=self.settings;if id==44{s.auto_quiet=!s.auto_quiet}else{s.set_cache_mode(if s.baked{0}else{1})}self.apply_settings(s)},
    _=>{}
   }
  }
