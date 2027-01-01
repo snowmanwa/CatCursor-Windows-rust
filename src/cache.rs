@@ -777,3 +777,50 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
    a.sort_by(f64::total_cmp);b.sort_by(f64::total_cmp);println!("PNG decode + Frame build only; 45 representative fixtures, median ref_ms={:.6} cand_ms={:.6} normalized_wall_saved_ms_per_tick={:.9}",a[3],b[3],(a[3]-b[3])/(16.0*480.0));
  }
 }
+
+#[path="cache_codec.rs"] mod cache_codec;
+
+#[cfg(all(test,windows))]
+mod demand_codec_benchmark{
+ use super::*;
+ use cache_codec::Xpress;
+ use sha2::{Sha256,Digest};
+ fn fhash(f:&Frame)->String{let mut h=Sha256::new();for b in [f.width.to_le_bytes(),f.height.to_le_bytes(),f.x.to_le_bytes(),f.y.to_le_bytes()]{h.update(b)}h.update(&f.pixels);format!("{:x}",h.finalize())}
+ fn nanos(f:impl FnOnce()->Result<Frame,String>)->(Frame,u128){let t=Instant::now();let v=f().unwrap();(v,t.elapsed().as_nanos())}
+ #[test] #[ignore="native codec experiment; actual renderer frames, no full cache bake"]
+ fn v140_xpress_png_same_native_frames(){
+  let mut codec=Xpress::new().unwrap();let mut session=render::RenderSession::new().unwrap();
+  let mut rows=Vec::new();let mut skipped=0usize;
+  // Representative all 15 coats, actual three logical sizes at 100/200% DPI,
+  // several directional clips and nonlinear/prop frames; no new quantization.
+  for coat in 0..15u8 {for clip in [render::Clip::Idle,render::Clip::Walk,render::Clip::Purr360,render::Clip::Ball]{for scale in [0.275,0.39,0.58,0.55,0.78,1.16]{for (yaw,progress) in [(0.35,0.17),(1.7,0.62)]{
+   let id=render::sprite_id(coat,clip,yaw,progress);
+   let f=session.render(id,scale).unwrap();if f.pixels.len()>cache_codec::DEMAND_RAW_MAX||!valid_dims(f.width,f.height){skipped+=1;continue}
+   let pe=encode(&f).unwrap();let xe=codec.encode(&f.pixels).unwrap();
+   let r=Record{x:f.x,y:f.y,w:f.width,h:f.height,off:0,len:pe.len() as u32};
+   let original=fhash(&f);
+   let a=decode(&pe,r).unwrap();let b=Frame::from_pixels(f.width,f.height,f.x,f.y,codec.decode(&xe,f.pixels.len()).unwrap()).unwrap();
+   assert_eq!(fhash(&a),original,"PNG baseline changed {id} {scale}");assert_eq!(fhash(&b),original,"XPRESS changed {id} {scale}");
+   assert_eq!(f.placement_geometry(),a.placement_geometry());assert_eq!(f.placement_geometry(),b.placement_geometry());
+   let mut pencode=0u128;let mut xencode=0u128;let mut pdecode=0u128;let mut xdecode=0u128;
+   for round in 0..3{
+    if round%2==0 {
+     let t=Instant::now();std::hint::black_box(encode(&f).unwrap());pencode+=t.elapsed().as_nanos();
+     let t=Instant::now();std::hint::black_box(codec.encode(&f.pixels).unwrap());xencode+=t.elapsed().as_nanos();
+     let (a,ms)=nanos(||decode(&pe,r));std::hint::black_box(a);pdecode+=ms;
+     let (b,ms)=nanos(||Frame::from_pixels(f.width,f.height,f.x,f.y,codec.decode(&xe,f.pixels.len())?));std::hint::black_box(b);xdecode+=ms;
+    }else{
+     let t=Instant::now();std::hint::black_box(codec.encode(&f.pixels).unwrap());xencode+=t.elapsed().as_nanos();
+     let t=Instant::now();std::hint::black_box(encode(&f).unwrap());pencode+=t.elapsed().as_nanos();
+     let (b,ms)=nanos(||Frame::from_pixels(f.width,f.height,f.x,f.y,codec.decode(&xe,f.pixels.len())?));std::hint::black_box(b);xdecode+=ms;
+     let (a,ms)=nanos(||decode(&pe,r));std::hint::black_box(a);pdecode+=ms;
+    }
+   }
+   rows.push((f.pixels.len(),pe.len(),xe.len(),pencode,xencode,pdecode,xdecode));
+   println!("V140_CODEC_SAMPLE,{coat},{id},{:016x},{},{},{},{},{},{},{},{},{},{},{},{}",scale.to_bits(),f.width,f.height,f.x,f.y,f.pixels.len(),pe.len(),xe.len(),pencode,xencode,pdecode,xdecode,original);
+  }}}}
+  let sums=rows.iter().fold([0u128;7],|mut a,r|{for (i,x) in [r.0 as u128,r.1 as u128,r.2 as u128,r.3,r.4,r.5,r.6].into_iter().enumerate(){a[i]+=x;}a});
+  println!("V140_CODEC_TOTAL count={} skipped={} raw={} png={} xpress={} png_encode_ns={} xpress_encode_ns={} png_decode_ns={} xpress_decode_ns={}",rows.len(),skipped,sums[0],sums[1],sums[2],sums[3],sums[4],sums[5],sums[6]);
+  assert!(rows.len()>=600);
+ }
+}

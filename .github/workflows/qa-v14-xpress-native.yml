@@ -1,0 +1,50 @@
+name: v1.4 native BGRA XPRESS vs PNG experiment
+on:
+  push:
+    branches: ['qa/v14-xpress-native']
+    paths: ['.github/workflows/qa-v14-xpress-native.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, target: x86_64-pc-windows-msvc, os: X64, runner: windows-2025}
+          - {arch: arm64, target: aarch64-pc-windows-msvc, os: Arm64, runner: windows-11-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      EXPECTED_OS: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Run only native representative codec experiment; no full bake
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_REPOSITORY_ID -ne '1516715242' -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:EXPECTED_OS){throw 'incorrect repository or native runner'}
+          ./tools/init-msvc.ps1 -TargetArch $env:ARCH
+          $tc="1.101.0-$env:TARGET"
+          rustup toolchain install $tc --profile minimal
+          if($LASTEXITCODE -ne 0){throw 'toolchain'}
+          rustc "+$tc" -vV|Tee-Object toolchain.txt
+          cargo "+$tc" test --locked --release --target $env:TARGET --bin CatCursorRust -- cache::demand_codec_benchmark::v140_xpress_png_same_native_frames --exact --ignored --nocapture --test-threads=1 *>&1|Tee-Object codec.log
+          if($LASTEXITCODE -ne 0){throw 'native exact codec check failed'}
+          $total=@(Get-Content codec.log|Where-Object{$_ -match 'V140_CODEC_TOTAL count=\d+'})
+          if($total.Count -ne 1){throw 'missing actual aggregate'}
+          $total|Set-Content summary.txt
+          Get-Content codec.log|Where-Object{$_ -match 'V140_CODEC_SAMPLE,'}|ForEach-Object{$_ -replace '^.*V140_CODEC_SAMPLE,',''}|Set-Content samples.csv
+          $total
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v140-xpress-native-${{ matrix.arch }}
+          path: |
+            codec.log
+            toolchain.txt
+            summary.txt
+            samples.csv
