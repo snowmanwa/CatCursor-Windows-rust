@@ -337,6 +337,11 @@ fn erase(path:&Path,j:&Journal)->Result<(),String>{
 // scheme can still be reloaded, after validating the current registered paths,
 // to remove a possibly still-visible temporary theme. The journal stays.
 pub(crate) fn restore_current_unverified()->Result<(),String>{let current=capture()?;reload_exact(&current)}
+pub(crate) fn journal_matches_owner(owner:Owner)->Result<bool,String>{
+ let sid=current_sid()?;let _gate=JournalGate::enter(&sid)?;let path=journal_path(false)?;
+ Ok(load(&path,&sid)?.is_some_and(|j|j.owner==owner))
+}
+pub(crate) fn owned_by_current()->Result<bool,String>{journal_matches_owner(current_owner()?)}
 pub(crate) fn pending()->Result<bool,String>{
  let sid=current_sid()?;let _gate=JournalGate::enter(&sid)?;
  let p=journal_path(false)?;Ok(load(&p,&sid)?.is_some())
