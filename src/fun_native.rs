@@ -1,7 +1,7 @@
 //! Native opt-in Windows integrations only. No hooks, text/keyboard reading,
 //! simulated clicks, cursor replacement, or capture promises outside WDA.
 use crate::{config::Settings,host::{self,H}};
-use std::ptr::{null,null_mut};
+use std::ptr::null_mut;
 pub const PAUSE_HOTKEY_ID:usize=0x4350;
 const MODS:u32=0x4000|0x0001|0x0002;const VK_P:u32=0x50;
 const WDA_NONE:u32=0;const WDA_EXCLUDEFROMCAPTURE:u32=0x11;
@@ -20,7 +20,7 @@ fn supports_exclusion()->bool{unsafe{let mut v=OsVersion{size:std::mem::size_of:
 pub fn is_pause_hotkey(wp:usize,lp:isize)->bool{wp==PAUSE_HOTKEY_ID&&((lp as u32)>>16)==VK_P&&(lp as u32&0x3fff)==(MODS&0x3fff)}
 #[derive(Default)]pub struct NativeExtras{window:H,hotkey:bool,capture:bool,capture_unknown:bool,wand:crate::fun_features::Wand,prints:crate::fun_features::Footprints,wand_layer:Option<DecorLayer>,print_layer:Option<DecorLayer>,next_decor:f64}
 impl NativeExtras{
- pub fn new(window:H)->Self{Self{window,..Self::default()}}
+ pub fn new(window:H)->Self{let mut out=Self::default();out.window=window;out}
  pub fn pause_hotkey_registered(&self)->bool{self.hotkey}
  fn set_hotkey(&mut self,want:bool)->Result<(),String>{if self.hotkey==want{return Ok(())}
   if self.window.is_null(){return Err("Missing hotkey host window".into())}
@@ -66,6 +66,7 @@ impl NativeExtras{
   errors
  }
  pub fn clear_decorations(&mut self){self.wand.reset();self.prints.reset();self.wand_layer=None;self.print_layer=None;self.next_decor=0.;}
+ pub fn lure_target(&self,p:(i32,i32),dpi:f64)->Option<(f64,f64)>{let tip=self.wand.tip()?;if dpi.is_finite()&&dpi>0.&&(tip.0-f64::from(p.0)).hypot(tip.1-f64::from(p.1))<=64.*dpi{Some(tip)}else{None}}
  pub fn decorations_active(&self)->bool{self.wand_layer.is_some()||self.print_layer.is_some()}
  /// A separate small transparent click-through window, only while enabled.
  /// Returns the specific option/error; callers clear that setting and ACK.
