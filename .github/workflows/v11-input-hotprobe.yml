@@ -1,0 +1,26 @@
+name: v1.1 short input hot-path AB diagnostic
+on:
+  push:
+    branches: [qa/v11-input-hotprobe]
+permissions:
+  contents: read
+jobs:
+  microprobe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify frozen product and baseline module; run same-process A/B
+        shell: pwsh
+        run: |
+          rustc --version --verbose
+          cargo --version
+          $candidate = git rev-parse HEAD:src/input.rs
+          $baseline = git rev-parse HEAD:qa/v11/input_baseline.rs
+          Write-Host "candidate input blob=$candidate baseline input blob=$baseline"
+          if ($candidate -ne '771be4bb57f11f0242506bbe48c7c06fe7d36270') { throw 'candidate source mismatch' }
+          if ($baseline -ne '4e2076c2acba986550dd07d3e098d125173e9583') { throw 'baseline source mismatch' }
+          cargo run --release --locked --example v11_input_hot_probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
