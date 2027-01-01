@@ -14,7 +14,7 @@ const STRETCH_HOLD_END:f64=0.63;
 const UNWIND_END:f64=0.71;
 const DOWN_START:f64=0.735;
 const DOWN_END:f64=0.85;
-const RESET_START:f64=0.88;
+pub const RESET_START:f64=0.88;
 const WALL_GAP:f64=0.06;
 fn pose_from(q:&[f64;70])->Pose{let mut p=Pose::default();pose::array_to_pose(q,&mut p);p}
 fn node(sk:&Skeleton,j:usize)->re::LegNode{match j{0=>sk.legFL,1=>sk.legFR,2=>sk.legBL,_=>sk.legBR}}
@@ -78,8 +78,8 @@ fn fore_window(j:usize,side:i8)->(f64,f64,f64,f64){
  if near{(0.135,0.30,0.70,0.86)}else{(0.10,0.28,0.735,0.88)}
 }
 fn wall_point(base:&[f64;70],side:i8,j:usize)->Vec3{
- let s=f64::from(side);let local_x=if j==0{9.5}else{-9.5};let z=-s*local_x;
- v3(base[0]+s*WALL_PLANE_UNITS,base[1]+if z>0.{81.}else{80.},base[2]+z)
+ let s=f64::from(side);let local_x=if j==0{17.0}else{-17.0};let z=-s*local_x;
+ v3(base[0]+s*WALL_PLANE_UNITS,base[1]+81.,base[2]+z)
 }
 fn rear_point(base:&[f64;70],side:i8,j:usize)->Vec3{
  let s=f64::from(side);let local_x=if j==2{10.1}else{-10.1};
@@ -100,11 +100,14 @@ fn plan(base:&[f64;70],spec:&AnimalSpec,side:i8)->Plan{
  let p0=pose_from(&neutral);let sk0=re::solveSkeleton(&p0,spec,None);let g=v3(0.,1.,0.);let n=v3(-f64::from(side),0.,0.);
  let mut floor=[surface(&sk0,0,spec,g),surface(&sk0,1,spec,g)];for f in &mut floor{f.y=base[1];}
  let mut grip=neutral;
- body(&mut grip,26.,2.,64.,17.,44.5,9.,0.89);
+ body(&mut grip,26.,2.,65.,18.,44.,22.,0.79);
+ // Face stays visibly forward of the sloping rib cage, slightly toward the reader.
+ grip[19]=-f64::from(side)*0.33;
  let mut apex=neutral;
  // First reach and grasp; only afterwards move the rump away from the
  // fixed forefeet, pull the rib cage up, and lengthen the spine axis.
- body(&mut apex,26.,-12.,65.,15.,45.2,3.,0.93);
+ body(&mut apex,26.,-12.,66.,16.,45.,23.,0.86);
+ apex[19]=-f64::from(side)*0.33;
  let mut landing=neutral;landing[9]=26.;landing[10]=-10.;
  let mut pg=pose_from(&grip);let mut pl=pose_from(&landing);
  for j in 0..4{
@@ -133,6 +136,10 @@ pub fn pose_on_wall(base:&[f64;70],coat:u8,t:f64,side:i8)->Option<[f64;70]>{
  // Root translation/size unchanged. All upward progress comes from chest,
  // pelvis, neck, and articulated limbs, not geometric sprite scaling.
  q[7]=base[7];
+ // A vertical wall interrupts the cast floor shadow. Use the original
+ // rig's existing shadow-only scale, never alter body size or clip pixels.
+ let near_wall=smooth(t/APPROACH_END)*(1.-reset);
+ q[59]=base[59]*(1.-0.44*near_wall);
  // Tail shows a faint independent settling motion, not a body-scale effect.
  q[44]+=0.08*bell(t,0.31,0.48,0.63);q[42]+=0.07*bell(t,0.63,0.73,0.82);
  let mut p=pose_from(&q);
@@ -208,7 +215,8 @@ pub(crate) fn proof(base:&[f64;70],q:&[f64;70],spec:&AnimalSpec,t:f64,side:i8)->
  }).collect::<Vec<_>>();
  serde_json::json!({"u":t,"phase":phase(t),"torso":len3(sk.chest-sk.pelvis),"torso_ratio":len3(sk.chest-sk.pelvis)/len3(sk0.chest-sk0.pelvis),
   "chest":[sk.chest.x,sk.chest.y,sk.chest.z],"pelvis":[sk.pelvis.x,sk.pelvis.y,sk.pelvis.z],"head":[sk.head.x,sk.head.y,sk.head.z],
-  "projected_forepaws_above_ears":ear_top-arm_top,"feet":feet})
+  "projected_forepaws_above_ears":ear_top-arm_top,
+  "forepaw_contact_vertical_separation":(re::project(surface(&sk,0,spec,n)).y-re::project(surface(&sk,1,spec,n)).y).abs(),"feet":feet})
 }
 #[cfg(test)]
 #[test]
@@ -219,7 +227,7 @@ fn wall_stretch_native_geometry(){
   for yaw in [f64::from(side)*PI/2.,f64::from(side)*PI/4.,-f64::from(side)*PI/4.]{
    let id=crate::clip_index::sprite_id(0,crate::clip_index::Clip::NkIdle,yaw,0.5);
    let base=crate::rig_render::LiveRig::gait_pose(id).unwrap();let mut max_hold_error=0.0f64;let mut max_hold_reach=0.0f64;let mut max_swing_reach=0.0f64;
-   let mut grab=0.0f64;let mut apex=0.0f64;let mut min_above=f64::INFINITY;
+   let mut grab=0.0f64;let mut apex=0.0f64;let mut min_above=f64::INFINITY;let mut min_separation=f64::INFINITY;
    for i in 0..=168{let t=i as f64/168.;
     let q=pose_on_wall(&base,0,t,side).unwrap();
     assert!(q.iter().all(|v|v.is_finite()));assert_eq!(q[7].to_bits(),base[7].to_bits());assert_eq!(q[1].to_bits(),base[1].to_bits());
@@ -231,10 +239,10 @@ fn wall_stretch_native_geometry(){
      else{max_swing_reach=max_swing_reach.max(reach);}
     }
     if (0.300..=0.310).contains(&t){grab=grab.max(report["torso"].as_f64().unwrap());}
-    if (0.46..=0.63).contains(&t){apex=apex.max(report["torso"].as_f64().unwrap());min_above=min_above.min(report["projected_forepaws_above_ears"].as_f64().unwrap());}
+    if (0.46..=0.63).contains(&t){apex=apex.max(report["torso"].as_f64().unwrap());min_above=min_above.min(report["projected_forepaws_above_ears"].as_f64().unwrap());min_separation=min_separation.min(report["forepaw_contact_vertical_separation"].as_f64().unwrap());}
    }
-   println!("WALL_STRETCH_GEOMETRY side={side} yaw={yaw:.3} grab={grab:.4} apex={apex:.4} post_grip_extension={:.4} attached_error={max_hold_error:.5} attached_reach={max_hold_reach:.5} free_reach={max_swing_reach:.5} both_paw_tops_above_ears={min_above:.4}",apex/grab);
-   assert!(apex/grab>1.12&&min_above>1.0,"supported stretch/forelimb silhouette failed");
+   println!("WALL_STRETCH_GEOMETRY side={side} yaw={yaw:.3} grab={grab:.4} apex={apex:.4} post_grip_extension={:.4} attached_error={max_hold_error:.5} attached_reach={max_hold_reach:.5} free_reach={max_swing_reach:.5} both_paw_tops_above_ears={min_above:.4} paw_contact_vertical_separation={min_separation:.4}",apex/grab);
+   assert!(apex/grab>1.12&&min_above>1.0&&min_separation>10.0,"supported stretch/forelimb silhouette failed");
    assert!(max_hold_error<=0.30&&max_hold_reach<=1.015,"real support / anatomical reach failed");
    assert!(max_swing_reach<=1.10,"free transfer has elastic limbs; review failed phases");
   }

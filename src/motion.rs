@@ -40,7 +40,7 @@ pub(crate) use trajectory::{FunTrajectory,PathKind,PathPoint,PathSample,FootPhas
 #[derive(Debug,Clone,Copy,PartialEq)] pub struct Screen{pub key:usize,pub left:i32,pub top:i32,pub right:i32,pub bottom:i32,pub dpi:f64}
 impl Screen{pub fn scale(&self,size:u16)->f64{self.dpi.clamp(0.5,8.)*f64::from(size)/200.}pub(crate) fn contains(&self,p:(i32,i32))->bool{p.0>=self.left&&p.0<self.right&&p.1>=self.top&&p.1<self.bottom}}
 #[derive(Debug,Clone,Copy)] struct Action{clip:Clip,start:f64,duration:f64}
-#[derive(Clone,Copy)]struct FunPlay{action:crate::fun_pose::Action,start:f64,pointer:(i32,i32),base_id:u32,origin:(f64,f64),wall_side:i8,wall_goal:Option<(f64,f64)>,scale:Option<u64>,trajectory:Option<FunTrajectory>,pending_path:Option<PathPoint>,confirmed_path:Option<PathPoint>,terminal_confirmed:bool}
+#[derive(Clone,Copy)]struct FunPlay{action:crate::fun_pose::Action,start:f64,pointer:(i32,i32),base_id:u32,origin:(f64,f64),wall_side:i8,wall_goal:Option<(f64,f64)>,wall_retreat:f64,scale:Option<u64>,trajectory:Option<FunTrajectory>,pending_path:Option<PathPoint>,confirmed_path:Option<PathPoint>,terminal_confirmed:bool}
 #[derive(Debug,Default,Clone,Copy,PartialEq,Eq)] pub struct SoundCue{pub stop_happy:bool,pub start_happy:bool}
 pub struct Draw{pub id:u32,pub scale:f64,pub frame:Rc<Frame>,pub x:f64,pub y:f64,pub alpha:u8,pub transient:bool}
 pub struct Step{pub cat:Draw,pub yarn:Option<Draw>,pub period:f64,pub clip:Clip,pub cues:SoundCue}
@@ -161,6 +161,10 @@ impl Motion{
       // A normal follow path starts only after both forepaws return to ground.
       let weight=smooth(u/crate::fun_pose::wall_pose::APPROACH_END);
      x+=(goal.0-x)*weight;y+=(goal.1-y)*weight;
+      // Only once both forepaws have landed, step back from the support;
+      // this also lets the normal floor shadow recover without clipping.
+      let reset=crate::fun_pose::wall_pose::RESET_START;
+      x-=f64::from(fun.wall_side)*fun.wall_retreat*smooth((u-reset)/(1.-reset));
     }}
     self.follow_velocity=((x-self.x)/dt,(y-self.y)/dt);self.x=x;self.y=y;return;
    }
@@ -208,7 +212,7 @@ impl Motion{
     active(self.action,t)||self.rest_observed()||self.state_rejoining()||self.orbit_recovery.active()||
     self.orbit_tracking||self.orbit_blocked||self.mix_mixing()||!self.fun_base_ready(action)||t-self.released<0.9{return false;}
    let Some(base_id)=self.last_fun_base() else{return false;};let origin=self.world_anchor().unwrap_or((self.x,self.y));
-   self.fun=Some(FunPlay{action,start:t,pointer:p,base_id,origin,wall_side,wall_goal:None,scale:None,trajectory:None,pending_path:None,confirmed_path:None,terminal_confirmed:false});self.mix=rest::GaitMix::default();true
+   self.fun=Some(FunPlay{action,start:t,pointer:p,base_id,origin,wall_side,wall_goal:None,wall_retreat:0.,scale:None,trajectory:None,pending_path:None,confirmed_path:None,terminal_confirmed:false});self.mix=rest::GaitMix::default();true
   }
   // Optional visual lure never changes the real mouse coordinate. Clamp its
   // influence in physical coordinates and never use it for pointer clearance,
@@ -303,7 +307,7 @@ impl Motion{
     if fun.wall_goal.is_none(){
      // One temporary apex render verifies real native crop and support
      // before approaching a fixed wall plane. No canonical cache insertion.
-     let goal=(||->Option<(f64,f64)>{
+     let goal=(||->Option<((f64,f64),f64)>{
       let plane=(base[0]+crate::fun_pose::WALL_PLANE_UNITS*f64::from(side))*2.*scale;
       let contacts=crate::fun_pose::wall_contact_x(&base,0.5,side,scale)?;
       if contacts.iter().any(|&v|!v.is_finite()||(v-plane).abs()>0.75){return None;}
@@ -311,7 +315,7 @@ impl Motion{
       // One fixed wall plane accommodates the true paws and sticker stroke.
       let mut probes=Vec::new();
       let mut overhang=0.0f64;
-      for u in [0.24,0.30,0.46,0.63,0.72,0.80,0.88,0.98]{
+      for u in [0.24,0.30,0.46,0.63,0.72,0.80,0.88]{
        let pose=crate::fun_pose::pose_on_wall(&base,self.coat,u,side)?;
        let frame=frames.smoothed_frame(fun.base_id,&pose,scale).ok()?;
        let o=if side<0{plane-frame.x as f64}else{frame.x as f64+frame.width as f64-plane};
@@ -320,14 +324,33 @@ impl Motion{
       let inset=(overhang+1.).ceil().max(2.*self.dpi);
       let wall=if side<0{screen.left as f64+inset}else{screen.right as f64-inset};
       let x=wall-plane;
+      // The rest of the footprint belongs to the released four-foot
+      // posture, not the fixed wall plane. Preflight a short safe step away.
+      let mut departures=Vec::new();let mut retreat=0.0f64;
+      for u in [0.92,0.94,0.96,0.98,1.]{
+       let pose=crate::fun_pose::pose_on_wall(&base,self.coat,u,side)?;
+       let frame=frames.smoothed_frame(fun.base_id,&pose,scale).ok()?;
+       let o=if side<0{plane-frame.x as f64}else{frame.x as f64+frame.width as f64-plane};
+       let v=((u-crate::fun_pose::wall_pose::RESET_START)/(1.-crate::fun_pose::wall_pose::RESET_START)).clamp(0.,1.);
+       let w=v*v*(3.-2.*v);
+       retreat=retreat.max((o-inset+1.).max(0.)/w.max(0.05));departures.push((w,frame));
+      }
+      retreat=retreat.ceil();
+      if !retreat.is_finite()||retreat>40.*self.dpi{return None;}
       probes.iter().filter_map(|f|self.safe_wall_goal(f,x,fun.origin,p,screen))
        .filter(|&candidate|probes.iter().all(|f|self.safe_wall_goal(f,x,candidate,p,screen)
         .is_some_and(|q|q.0.round()==candidate.0.round()&&q.1.round()==candidate.1.round())))
+       .filter(|&candidate|departures.iter().all(|(w,f)|{
+        let xx=x-f64::from(side)*retreat*(*w);
+        self.safe_wall_goal(f,xx,(xx,candidate.1),p,screen)
+         .is_some_and(|q|q.0.round()==xx.round()&&q.1.round()==candidate.1.round())
+       }))
        .min_by(|a,b|(a.0-fun.origin.0).hypot(a.1-fun.origin.1)
                       .total_cmp(&(b.0-fun.origin.0).hypot(b.1-fun.origin.1)))
+       .map(|g|(g,retreat))
      })();
-     let Some(goal)=goal else{self.cancel_fun_action();frames.end_transition();return None;};
-     if let Some(f)=&mut self.fun{f.wall_goal=Some(goal);}
+     let Some((goal,retreat))=goal else{self.cancel_fun_action();frames.end_transition();return None;};
+     if let Some(f)=&mut self.fun{f.wall_goal=Some(goal);f.wall_retreat=retreat;}
     }
     let result=crate::fun_pose::pose_on_wall(&base,self.coat,progress,side).and_then(|v|frames.smoothed_frame(fun.base_id,&v,scale).ok());
     if result.is_none(){self.cancel_fun_action();self.fun_faulted=true;frames.end_transition();}
