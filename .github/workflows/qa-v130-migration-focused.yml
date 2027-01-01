@@ -1,0 +1,171 @@
+name: v1.3 repository bridge focused native and current network proof (no package or publish)
+on:
+  push:
+    branches: ['qa/v130-repo-migration-focused']
+    paths: ['.github/workflows/qa-v130-migration-focused.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: chasepaw-v130-bridge-focused
+  cancel-in-progress: false
+env:
+  PRODUCT: ea38952df70064c2bd104f2ce7ee35907bdc5702
+  QA_FIXTURES: dc8f1a15d6dcf565637fde652349902fa5e7283d
+  BASE_V130: b91b2ebe83d32056569468895e85e57ad5a52751
+  OLD: 03a6c1a18567dbccf0d5d7912cbab8e0213891b4
+  LEGACY: snowmanwa/CatCursor-Windows-rust
+  NEW: snowmanwa/ChasePaw
+  VERSION: '1.3.0'
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.PRODUCT }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify unchanged UI/engine, exact repository ID, and current stable version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "$LEGACY"
+          test "$GITHUB_REPOSITORY_ID" = '1516715242'
+          test "$(git rev-parse HEAD)" = "$PRODUCT"
+          test "$(git rev-parse 'v1.2.0^{commit}')" = "$OLD"
+          git merge-base --is-ancestor "$BASE_V130" "$PRODUCT"
+          git diff --name-only "$BASE_V130" HEAD > changed-paths.txt
+          python - <<'PY'
+          import pathlib as P
+          expected=[".github/workflows/chasepaw-candidate.yml","README.en.md","README.md","docs/RELEASE-v1.2.0.md","docs/REPOSITORY-MIGRATION-v1.3.md","installer/Build-Setup.ps1","installer/CatCursor.iss","installer/README.md","installer/Resolve-PublisherRepository.ps1","installer/Test-PublisherRepository.ps1","qa/release/assemble.py","qa/release/repo_identity.py","qa/release/test_candidate.py","src/update_download.rs","src/update_ui.rs","src/updates.rs"]
+          actual=set(P.Path('changed-paths.txt').read_text().splitlines())
+          assert actual==set(expected),(actual,expected)
+          PY
+          python -B qa/release/repo_identity.py
+          python -B -m unittest discover -s qa/release -p 'test_candidate.py' -v 2>&1 | tee repo-identity-tests.log
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e '.tag_name=="v1.2.0" and .draft==false and .prerelease==false'
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v1.3.0" | jq -e 'map(select(.ref=="refs/tags/v1.3.0"))|length==0'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v130-bridge-source-check
+          path: |
+            changed-paths.txt
+            repo-identity-tests.log
+  route-readonly:
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.PRODUCT }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Real current old-slug/ID/latest/manifest/checksum/CDN bytes (no rename)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git checkout "$QA_FIXTURES" -- qa/v130-migration
+          python -m py_compile qa/v130-migration/verify-routes.py
+          python qa/v130-migration/verify-routes.py --stage pre --tag v1.2.0 --out before-current.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v130-bridge-readonly-pre-rename
+          path: before-current.json
+          if-no-files-found: warn
+  native:
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, target: x86_64-pc-windows-msvc, os_arch: X64, runner: windows-2025}
+          - {arch: arm64, target: aarch64-pc-windows-msvc, os_arch: Arm64, runner: windows-11-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 28
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      OS_ARCH: ${{ matrix.os_arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {ref: '${{ env.PRODUCT }}', fetch-depth: 0, persist-credentials: false}
+      - name: Native compiler and focused updater/rename tests (no UI or baking repeat)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD).Trim() -ne $env:PRODUCT -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:OS_ARCH){throw 'wrong frozen source or native host'}
+          ./qa/v092/init-msvc.ps1 -TargetArch $env:ARCH
+          $tc="1.101.0-$env:TARGET"
+          rustup toolchain install $tc --profile minimal
+          if($LASTEXITCODE -ne 0){throw 'native toolchain unavailable'}
+          New-Item -ItemType Directory native-proof|Out-Null
+          rustc "+$tc" -vV|Tee-Object native-proof/toolchain.txt
+          ./installer/Test-PublisherRepository.ps1 *>&1|Tee-Object native-proof/publisher-repository-tests.log
+          if($LASTEXITCODE -ne 0 -or (Get-Content -Raw native-proof/publisher-repository-tests.log) -notmatch '18 checks passed'){throw 'installer publisher repo tests failed or missing explicit 18 checks'}
+          $passed=0
+          $filters=@('updates::','update_download::','update_ui::')
+          foreach($f in $filters){
+            $log="native-proof/"+($f -replace '[^a-zA-Z0-9_-]','_')+".log"
+            cargo "+$tc" test --locked --release --target $env:TARGET --bin CatCursorRust $f -- --test-threads=1 --nocapture 2>&1|Tee-Object $log
+            if($LASTEXITCODE -ne 0){throw "focused native test failed: $f"}
+            $row=@(Get-Content $log|Where-Object{$_ -match '^test result: ok\.\s+\d+ passed;\s+0 failed;\s+\d+ ignored;'})
+            if($row.Count -ne 1 -or $row[0] -notmatch '(\d+) passed; 0 failed'){throw "focused test outer summary missing: $f"}
+            if([int]$Matches[1] -le 0){throw "empty focused filter $f"}
+            $passed+=[int]$Matches[1]
+          }
+          if($passed -lt 25){throw "insufficient focused migration tests: $passed"}
+          $public=@('update_download::tests::native_repo_migration_current_official')
+          foreach($name in $public){
+            $log="native-proof/"+($name -replace '[^a-zA-Z0-9_-]','_')+".log"
+            cargo "+$tc" test --locked --release --target $env:TARGET --bin CatCursorRust -- $name --exact --ignored --nocapture --test-threads=1 2>&1|Tee-Object $log
+            if($LASTEXITCODE -ne 0){throw "actual current pre-rename Windows WinHTTP entry failed: $name"}
+            $row=@(Get-Content $log|Where-Object{$_ -match '^test result: ok\.\s+1 passed;\s+0 failed;\s+0 ignored;'})
+            if($row.Count -ne 1){throw "missing real network test result: $name"}
+            $passed++
+          }
+          cargo "+$tc" build --locked --release --target $env:TARGET --bin CatCursorRust 2>&1|Tee-Object native-proof/build.log
+          if($LASTEXITCODE -ne 0){throw 'exact native release-profile compile failed'}
+          $exe=(Resolve-Path "target/$env:TARGET/release/CatCursorRust.exe").Path
+          $meta=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+          if($meta.ProductName -ne 'CatCursor Rust' -or $meta.FileDescription -ne 'ChasePaw for Windows' -or $meta.ProductVersion -ne $env:VERSION -or $meta.FileVersion -ne $env:VERSION){throw 'PE version/identity mismatch'}
+          $r=[IO.BinaryReader]::new([IO.File]::OpenRead($exe))
+          try{
+            if($r.ReadUInt16() -ne 0x5a4d){throw 'Invalid DOS header'}
+            $r.BaseStream.Position=0x3c;$off=$r.ReadUInt32()
+            if($off -lt 64 -or $off+94 -gt $r.BaseStream.Length){throw 'Invalid PE offset'}
+            $r.BaseStream.Position=$off;if($r.ReadUInt32() -ne 0x4550){throw 'Invalid PE signature'}
+            $machine=$r.ReadUInt16();$want=if($env:ARCH -eq 'arm64'){0xaa64}else{0x8664}
+            if($machine -ne $want){throw 'Wrong native PE architecture'}
+            $r.BaseStream.Position=$off+22;$flags=$r.ReadUInt16()
+            if(($flags -band 2) -eq 0 -or ($flags -band 0x2000) -ne 0 -or $r.ReadUInt16() -ne 0x20b){throw 'Not native PE32+ EXE'}
+            $r.BaseStream.Position=$off+24+68;if($r.ReadUInt16() -ne 2){throw 'Not GUI EXE'}
+          }finally{$r.Dispose()}
+          $deps=& dumpbin /dependents $exe
+          if($LASTEXITCODE -ne 0 -or ($deps -join "\n") -match '(?i)(VCRUNTIME|MSVCP|MSVCR)[0-9]+[^\s]*\.dll'){throw 'dynamic MSVC runtime or import inspection failure'}
+          $deps|Set-Content native-proof/pe-dependents.txt
+          Copy-Item -LiteralPath $exe -Destination native-proof/CatCursorRust.exe
+          $hash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          [ordered]@{version=$env:VERSION;architecture=$env:ARCH;pe_machine=('0x{0:x4}' -f $machine);source_commit=$env:PRODUCT;native_tests_passed=$passed;native_tests_scope='focused updater migration and existing updater logic; actual native pre-rename current public network; simulated post-rename';startup_bench='pending same-byte Setup startup smoke';dynamic_msvc_runtime=$false;exe=[ordered]@{name='CatCursorRust.exe';sha256=$hash;bytes=(Get-Item $exe).Length};toolchain=(Get-Content -Raw native-proof/toolchain.txt);physical_windows_tested=$false;real_repository_rename_tested=$false}|ConvertTo-Json -Depth 10|Set-Content native-proof/build-proof.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v130-bridge-native-evidence-${{ matrix.arch }}
+          path: |
+            native-proof/*.log
+            native-proof/*.txt
+            native-proof/*.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v130-bridge-native-${{ matrix.arch }}
+          path: |
+            native-proof/CatCursorRust.exe
+            native-proof/build-proof.json
+            native-proof/pe-dependents.txt
+          if-no-files-found: error
