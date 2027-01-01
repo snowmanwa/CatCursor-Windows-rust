@@ -360,8 +360,8 @@ impl State{
   let bi=BitmapInfo{header:BitmapHeader{size:std::mem::size_of::<BitmapHeader>()as u32,width:160,height:-160,planes:1,bpp:32,compression:0,image_size:0,xppm:0,yppm:0,used:0,important:0},color:0};
   // All fifteen previews are produced on demand by the same CatPack-backed
   // native rig as the desktop and bake workers, not embedded BGRA images.
-  let current=crate::settings_preview::new_thumbnails()?;
-  for b in current.iter().map(|b|b.as_slice()){
+  let current=crate::settings_preview_worker::new_thumbnails_isolated()?;
+  for b in current.iter(){
    if b.len()!=102400{return Err(io::Error::new(io::ErrorKind::InvalidData,"invalid settings preview"))}
    let mut dst:H=null_mut();let bm=CreateDIBSection(null_mut(),&bi,0,&mut dst,null_mut(),0);if bm.is_null()||dst.is_null(){if !bm.is_null(){DeleteObject(bm);}return Err(io::Error::last_os_error())}std::ptr::copy_nonoverlapping(b.as_ptr(),dst.cast::<u8>(),b.len());self.images.push(bm);self.image_bits.push(dst.cast::<u32>());
   }
@@ -907,7 +907,7 @@ enum Inner{Modern(ModernWindow),Legacy(SettingsDialog)}
 /// Drop-in wrapper: a failure to create the modern window leaves the proven legacy settings available.
 pub struct SettingsWindow{inner:Inner}
 impl SettingsWindow{
- pub fn open(instance:HINSTANCE,owner:HWND,s:&Settings,paused:bool,startup:bool,hint:&str)->io::Result<Self>{let inner=match ModernWindow::open(instance,owner,s,paused,startup,hint){Ok(w)=>Inner::Modern(w),Err(_)=>{let d=SettingsDialog::open(instance,owner,s,paused,startup,hint)?;unsafe{let icon=LoadIconW(instance.0,APP_ICON as *const u16);if !icon.is_null(){SendMessageW(d.hwnd().0,WM_SETICON,0,icon as isize);SendMessageW(d.hwnd().0,WM_SETICON,1,icon as isize);}}Inner::Legacy(d)}};Ok(Self{inner})}
+ pub fn open(instance:HINSTANCE,owner:HWND,s:&Settings,paused:bool,startup:bool,hint:&str)->io::Result<Self>{let inner=match ModernWindow::open(instance,owner,s,paused,startup,hint){Ok(w)=>Inner::Modern(w),Err(e)=>{if crate::settings_preview_worker::is_isolation_error(&e){let text=if s.english{format!("The native thumbnail worker could not finish: {e}\n\nOpening compatibility settings instead. Your pet, system pointer recovery and saved settings remain available. Close and reopen settings to retry.")}else{format!("动物缩略图工作进程未能完成：{e}\n\n将打开兼容设置，桌宠、系统指针恢复和已保存设置仍可使用。关闭后可重试打开设置。")};crate::host::message(&text);}let d=SettingsDialog::open(instance,owner,s,paused,startup,hint)?;unsafe{let icon=LoadIconW(instance.0,APP_ICON as *const u16);if !icon.is_null(){SendMessageW(d.hwnd().0,WM_SETICON,0,icon as isize);SendMessageW(d.hwnd().0,WM_SETICON,1,icon as isize);}}Inner::Legacy(d)}};Ok(Self{inner})}
  pub fn is_modern(&self)->bool{matches!(&self.inner,Inner::Modern(_))}
  pub fn hwnd(&self)->HWND{match &self.inner{Inner::Modern(w)=>w.hwnd,Inner::Legacy(w)=>w.hwnd()}}
  pub fn is_open(&self)->bool{match &self.inner{Inner::Modern(w)=>w.is_open(),Inner::Legacy(w)=>w.is_open()}}
@@ -1129,7 +1129,13 @@ impl SettingsWindow{
    let _=crate::initialize_asset_runtime().unwrap();let inst=GetModuleHandleW(null());assert!(!inst.is_null());
    let owner=Owner(CreateWindowExW(0,wide("STATIC").as_ptr(),wide("v1.3 QA owner").as_ptr(),0x80000000,0,0,1,1,null_mut(),null_mut(),inst,null_mut()));assert!(!owner.0.is_null());
    let mut settings=Settings::default();settings.english=false;
-   let mut win=SettingsWindow::open(HINSTANCE(inst),HWND(owner.0),&settings,false,false,"").expect("native settings");
+   let isolated_before=crate::settings_preview_worker::successful_workers_for_test();
+    let mut win=SettingsWindow::open(HINSTANCE(inst),HWND(owner.0),&settings,false,false,"").expect("native settings");
+    if std::env::var_os("CHASEPAW_TEST_THUMBNAIL_WORKER_EXE").is_some(){
+     assert_eq!(crate::settings_preview_worker::successful_workers_for_test(),isolated_before+1,
+         "production Settings image_init must actually invoke one validated native worker");
+     println!("PRODUCTION_IMAGE_INIT_WORKER_CONFIRMED 1");
+    }
    assert!(win.is_modern());win.focus();verify_page(&win,Tab::Appearance);
    let same=win.control_for_test(CARD_FIRST).0;
    click(&win,CURSOR_THEME_ID);

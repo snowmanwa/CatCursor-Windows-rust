@@ -30,9 +30,17 @@ impl SaveDebounce{
  fn complete(&mut self,saved:bool){self.deadline=None;self.failed=!saved;}
  fn cap_wait(&self,now:f64,wait:Option<Duration>)->Option<Duration>{match self.deadline{Some(d)=>{let until=Duration::from_secs_f64((d-now).max(0.001));Some(wait.map_or(until,|w|w.min(until)))},None=>wait}}
 }
-// Theme is independent of the three established pointer modes.
-fn wants_cursor_theme(settings:&Settings,inactive:bool,dragging:bool)->bool{
- settings.cursor_theme&&settings.pointer==PointerMode::System&&!inactive&&!dragging
+// Theme is independent of the three established pointer modes. A normal
+// System-pointer drag changes only the pet/ball action, not the selected
+// system cursor scheme. Temporarily restoring and reinstalling all 17
+// cursors on the mouse edges stalls the real-time render thread.
+fn wants_cursor_theme(settings:&Settings,inactive:bool)->bool{
+ settings.cursor_theme&&settings.pointer==PointerMode::System&&!inactive
+}
+fn drag_needs_pointer_reapply(settings:&Settings,inactive:bool)->bool{
+ // The old Laser/SystemDot drag contract remains intact. Pause/quiet/exit
+ // and all explicit scheme/recovery/display events retain their own paths.
+ !wants_cursor_theme(settings,inactive)
 }
 fn theme_journal_pending(state:ThemeRecoveryState)->bool{!matches!(state,ThemeRecoveryState::Off)}
 fn appearance_action(a:SettingAction)->bool{matches!(a,SettingAction::Coat(_)|SettingAction::Size(_)|SettingAction::Opacity(_)|SettingAction::Pointer(_))}
@@ -162,7 +170,7 @@ impl App{
  }
  fn check_theme_desktop(&mut self){
   if self.mode.benchmark()||self.theme_session_locked{return;}
-  let interested=wants_cursor_theme(&self.settings,self.inactive(),self.input.dragging)||theme_journal_pending(self.cursor.theme_recovery_state());
+  let interested=wants_cursor_theme(&self.settings,self.inactive())||theme_journal_pending(self.cursor.theme_recovery_state());
   if !interested{return;}
   // Share the existing low-rate maintenance/repair; no new timer.
   if !cursor::interactive_default_desktop(){
@@ -199,7 +207,7 @@ impl App{
  }
  fn apply_pointer_inner(&mut self,force:bool)->bool{
   if self.mode.benchmark(){return true}
-  let wants_theme=wants_cursor_theme(&self.settings,self.inactive(),self.input.dragging);
+  let wants_theme=wants_cursor_theme(&self.settings,self.inactive());
   let theme_pending=theme_journal_pending(self.cursor.theme_recovery_state());
   if wants_theme||theme_pending{
    if self.theme_session_locked||!cursor::interactive_default_desktop(){
@@ -255,7 +263,7 @@ impl App{
   let old=self.settings;
   self.theme_blocked=false;self.theme_error=None;self.settings.cursor_theme=true;
   // Non-System modes and paused/quiet states save consent as suspended.
-  if wants_cursor_theme(&self.settings,self.inactive(),self.input.dragging)&&!self.apply_pointer(false){
+  if wants_cursor_theme(&self.settings,self.inactive())&&!self.apply_pointer(false){
    self.settings=old;self.report_theme_failure();return ThemeOutcome::Failed;
   }
   self.persist_settings(old.updates);ThemeOutcome::Succeeded
@@ -335,7 +343,7 @@ impl App{
  fn hz(&self)->u32{desktop_policy::effective_hz(self.settings.rate,self.display_hz,self.scheduler.high_resolution())}
  fn interval(&self)->f64{1./f64::from(self.hz())}
  fn refresh_rate(&mut self,force:bool){let key=self.pet.screen_key().filter(|&k|k!=0).unwrap_or_else(||host::cursor_pos().map(desktop_policy::monitor_at).unwrap_or(0));if !force&&key==self.rate_monitor{return;}
-  let theme_monitor_changed=!force&&key!=0&&self.rate_monitor!=0&&key!=self.rate_monitor&&wants_cursor_theme(&self.settings,self.inactive(),self.input.dragging);
+  let theme_monitor_changed=!force&&key!=0&&self.rate_monitor!=0&&key!=self.rate_monitor&&wants_cursor_theme(&self.settings,self.inactive());
   let old_hz=self.hz();self.rate_monitor=key;self.display_hz=desktop_policy::query_monitor_hz(key);let hz=self.hz();self.pet.set_cap_hz(hz);if hz!=old_hz&&!self.sleeping&&!self.inactive(){self.next=self.last+1./f64::from(hz);}
   if theme_monitor_changed{let _=self.apply_pointer(false);}
  }
@@ -421,7 +429,13 @@ impl App{
  // Enhanced input state owns no OS capture. The real physical button and DPI
  // are sampled only when needed, and any stale hold is cancelled across
  // monitor, system button-policy, pause or pet identity transitions.
- fn cancel_enhanced_input(&mut self,t:f64){self.input.reset();self.pet.drag(false,t);self.pet.cancel_orbit(t);self.pet.set_orbit_blocked(false,t);self.apply_pointer(false);self.dirty=true;}
+ fn apply_pointer_for_drag_change(&mut self){
+  // Do not touch the native theme, its durable journal or its guard for
+  // input-only changes. An unresolved/suspended theme is not retried by
+  // dragging; the existing explicit recovery/desktop paths own that state.
+  if drag_needs_pointer_reapply(&self.settings,self.inactive()){let _=self.apply_pointer(false);}
+ }
+ fn cancel_enhanced_input(&mut self,t:f64){self.input.reset();self.pet.drag(false,t);self.pet.cancel_orbit(t);self.pet.set_orbit_blocked(false,t);self.apply_pointer_for_drag_change();self.dirty=true;}
  fn refresh_button_policy(&mut self,t:f64){if !self.settings.enhanced_interaction{return}let swap=primary_swap();if swap!=self.input_swapped{self.input_swapped=swap;self.cancel_enhanced_input(t);}self.input_double_seconds=double_click_seconds();}
  fn input_dpi(&mut self,p:(i32,i32),t:f64)->f64{
   // Monitor geometry is cached until the cursor actually crosses a boundary
@@ -435,7 +449,7 @@ impl App{
  fn poll_input(&mut self,p:(i32,i32),t:f64,probe:bool){
   let f=if self.settings.enhanced_interaction{let dpi=self.input_dpi(p,t);let key=if self.input_swapped{2}else{1};self.input.sample_with_context_button_check(p,t,dpi,||(unsafe{host::GetAsyncKeyState(key)})<0)}else if probe{self.input.sample(p,None)}else{self.input.sample_with_button_check(p,||(unsafe{host::GetAsyncKeyState(1)})<0)};self.effects(f,t);
  }
- fn effects(&mut self,e:InputEffects,t:f64){self.dirty|=e.dirty;for a in e.actions{match a{InputAction::PawLeft=>self.pet.play(8,t),InputAction::PawRight=>self.pet.play(9,t),InputAction::PawBoth|InputAction::DoubleTap=>self.pet.play(10,t),InputAction::Roll=>self.pet.play(15,t),InputAction::DragStart=>{self.pet.drag(true,t);self.apply_pointer(false);},InputAction::Drop=>{self.pet.drag(false,t);self.apply_pointer(false);}}}if self.settings.enhanced_interaction{self.pet.set_orbit_blocked(self.input.held||self.input.dragging,t);}}
+ fn effects(&mut self,e:InputEffects,t:f64){self.dirty|=e.dirty;for a in e.actions{match a{InputAction::PawLeft=>self.pet.play(8,t),InputAction::PawRight=>self.pet.play(9,t),InputAction::PawBoth|InputAction::DoubleTap=>self.pet.play(10,t),InputAction::Roll=>self.pet.play(15,t),InputAction::DragStart=>{self.pet.drag(true,t);self.apply_pointer_for_drag_change();},InputAction::Drop=>{self.pet.drag(false,t);self.apply_pointer_for_drag_change();}}}if self.settings.enhanced_interaction{self.pet.set_orbit_blocked(self.input.held||self.input.dragging,t);}}
  fn repair_overlay(&mut self){
   if self.inactive(){return;}self.host.repair();if self.total==0{return}
   let cat_missing=!host::is_visible(self.host.cat);
@@ -579,7 +593,7 @@ impl App{
 }
 impl Drop for App{fn drop(&mut self){self.dialog.take();self.volume.take();let _=host::listen(false);self.pet.cancel_bake();self.pet.stop();self.pet.hide();self.dot.hide();let _=self.cursor.restore();self.update_checker.shutdown();self.flush_pending_settings();}}
 pub fn entry()->i32{
- let args:Vec<String>=std::env::args().skip(1).collect();if let Some(code)=crate::update_install::helper_entry(&args){return code;}let update_health=crate::update_install::health_arg(&args);if args.first().map(String::as_str)==Some("--guard"){return crate::cursor::guard_entry(&args[1..])}if args.len()==1{match args[0].as_str(){"--restore"=>return cursor::restore_for_external(false),"--restore-before-uninstall"=>return cursor::restore_for_external(true),_=>{}}}
+ let args:Vec<String>=std::env::args().skip(1).collect();if args.first().map(String::as_str)==Some(crate::settings_preview_worker::ARG){return crate::settings_preview_worker::worker_entry(&args[1..]);}if let Some(code)=crate::update_install::helper_entry(&args){return code;}let update_health=crate::update_install::health_arg(&args);if args.first().map(String::as_str)==Some("--guard"){return crate::cursor::guard_entry(&args[1..])}if args.len()==1{match args[0].as_str(){"--restore"=>return cursor::restore_for_external(false),"--restore-before-uninstall"=>return cursor::restore_for_external(true),_=>{}}}
  let mode=match args.first().map(String::as_str){Some("--benchmark")=>Mode::Bench,Some("--benchmark-baked"|"--benchmark-30")=>Mode::Baked,Some("--benchmark-idle")=>Mode::Idle,Some("--benchmark-sleep")=>Mode::Sleep,Some("--benchmark-fps30")=>Mode::Fps30,Some("--benchmark-auto")=>Mode::Auto,Some("--cc-update-health") if update_health.is_some()=>Mode::Normal,Some("--startup"|"--elevated")|None=>Mode::Normal,_=>{host::message("Unknown command. Use --benchmark, --benchmark-baked, --benchmark-idle, --benchmark-sleep, --benchmark-fps30, --benchmark-auto, or --restore.");return 2}};
  let run=||->Result<(),String>{
   let handoff=update_health.as_deref().map(crate::update_install::validate_health).transpose()?;
@@ -634,9 +648,81 @@ pub fn entry()->i32{
   }
   #[test]fn theme_independent_of_the_old_modes(){
   let mut s=Settings::default();assert!(!s.cursor_theme);
-  for enabled in [false,true]{s.cursor_theme=enabled;for pointer in [PointerMode::System,PointerMode::Laser,PointerMode::SystemDot]{s.pointer=pointer;for inactive in [false,true]{for dragging in [false,true]{assert_eq!(wants_cursor_theme(&s,inactive,dragging),enabled&&pointer==PointerMode::System&&!inactive&&!dragging);}}}}
+  for enabled in [false,true]{s.cursor_theme=enabled;for pointer in [PointerMode::System,PointerMode::Laser,PointerMode::SystemDot]{s.pointer=pointer;for inactive in [false,true]{let wants=enabled&&pointer==PointerMode::System&&!inactive;assert_eq!(wants_cursor_theme(&s,inactive),wants);assert_eq!(drag_needs_pointer_reapply(&s,inactive),!wants);}}}
   assert!(!theme_journal_pending(ThemeRecoveryState::Off));
   for state in [ThemeRecoveryState::Active{animated_roles:12},ThemeRecoveryState::Conflict,ThemeRecoveryState::Failed]{assert!(theme_journal_pending(state));}
+ }
+ #[test]
+ #[ignore="real shared Windows cursors; isolated native QA with exact production guard only"]
+ fn native_theme_drag_keeps_exact_cursors_and_releases_without_transaction(){
+   let exe=std::env::var_os("CHASEPAW_NATIVE_CURSOR_THEME_QA_GUARD").map(std::path::PathBuf::from).expect("explicit native production guard");
+   assert!(exe.is_absolute()&&exe.is_file(),"missing exact production guard");
+   assert!(cursor::interactive_default_desktop(),"UNTESTED_ENVIRONMENT: default input desktop unavailable; did not change cursors");
+   assert!(!crate::cursor_recovery::pending().expect("prior recovery"),"QA started with pending cursor journal");
+   let original=cursor::qa_signature_snapshot(false).unwrap();
+   // Construct the real App/Pet/Host with no production user preferences,
+   // network, or audio. The QA fixture explicitly supplies the already
+   // verified installer capability; production Setup gating is unchanged.
+   // Cache preference is ON. No bake/render is performed in this targeted
+   // input/transaction timing test: the user's ON/OFF A/B isolated the cause.
+   let mut app=App::new(Mode::Baked,StartupRecovery{state:ThemeRecoveryState::Off,recovered_interrupted:false,detail:None}).unwrap();
+   assert!(app.settings.baked&&!app.settings.updates&&!app.settings.sounds);
+   app.mode=Mode::Normal;app.settings.cursor_theme=true;app.settings.pointer=PointerMode::System;app.theme_setup_ok=Some(true);
+   app.pet.config(&app.settings).unwrap();
+   assert!(app.apply_pointer(false));assert_eq!(app.cursor.theme_recovery_state(),ThemeRecoveryState::Active{animated_roles:12});
+   let signatures=cursor::qa_signature_snapshot(true).unwrap();
+   assert_eq!(signatures.len(),31);
+   // Measured native old transaction operations: the former drag-start path
+   // restored the scheme, and the former release path called this same full
+   // apply_pointer transaction. We time them separately from mouse effects.
+   let start=std::time::Instant::now();app.cursor.restore().unwrap();let former_drag_ms=start.elapsed().as_secs_f64()*1000.;
+   assert_eq!(cursor::qa_signature_snapshot(false).unwrap(),original);
+   let start=std::time::Instant::now();assert!(app.apply_pointer(false));let former_drop_ms=start.elapsed().as_secs_f64()*1000.;
+   assert_eq!(cursor::qa_signature_snapshot(true).unwrap(),signatures);
+   let preparations=app.cursor.qa_theme_preparations();
+   let guard=app.cursor.guard_handle().unwrap().0 as usize;
+   let mut drag_ms=Vec::new();let mut drop_ms=Vec::new();
+   for enhanced in [false,true]{
+    app.settings.enhanced_interaction=enhanced;app.pet.config(&app.settings).unwrap();app.input.set_enhanced(enhanced);
+    for cycle in 0..6{
+     let t=2.+cycle as f64;
+     let down=app.input.apply_with_context_buttons(InputEvent::LeftDown,t,(400,400),1.,0.5,false);
+     app.effects(down,t);
+     let move_t=t+0.20;
+     let e=app.input.sample_with_context((410,404),move_t,1.,Some(true));
+     assert!(e.actions.contains(&InputAction::DragStart));
+     let start=std::time::Instant::now();app.effects(e,move_t);drag_ms.push(start.elapsed().as_secs_f64()*1000.);
+     assert!(app.input.dragging&&app.pet.state().drag==1);
+     assert_eq!(app.cursor.theme_recovery_state(),ThemeRecoveryState::Active{animated_roles:12});
+     assert_eq!(app.cursor.qa_theme_preparations(),preparations);
+     assert_eq!(cursor::qa_signature_snapshot(true).unwrap(),signatures);
+     // Synthetic monitor-key change with the same real effective cursor
+     // size exercises the unchanged native same-size check during a drag.
+     // No physical multi-monitor/DPI change is represented by this fixture.
+     if cycle==0{app.rate_monitor=usize::MAX;app.refresh_rate(false);assert_eq!(app.cursor.qa_theme_preparations(),preparations);}
+     let e=app.input.apply_with_context_buttons(InputEvent::LeftUp,t+0.40,(410,404),1.,0.5,false);
+     assert!(e.actions.contains(&InputAction::Drop));
+     let start=std::time::Instant::now();app.effects(e,t+0.40);drop_ms.push(start.elapsed().as_secs_f64()*1000.);
+     assert!(!app.input.dragging&&app.pet.state().drag==0);
+     assert_eq!(app.cursor.theme_recovery_state(),ThemeRecoveryState::Active{animated_roles:12});
+     assert_eq!(app.cursor.qa_theme_preparations(),preparations);
+     assert_eq!(cursor::qa_signature_snapshot(true).unwrap(),signatures);
+     assert_eq!(app.cursor.guard_handle().unwrap().0 as usize,guard);assert!(app.cursor.alive());
+     assert!(crate::cursor_recovery::pending().unwrap());crate::cursor_recovery::verify_unchanged().unwrap();
+    }
+    // The enhanced-input cancellation path uses the same policy.
+    app.cancel_enhanced_input(20.);
+    assert_eq!(app.cursor.qa_theme_preparations(),preparations);
+    assert_eq!(cursor::qa_signature_snapshot(true).unwrap(),signatures);
+   }
+   // Suspension still performs the original verified restoration, including
+   // all original role pixels/hotspots, and normal Drop leaves no record.
+   app.paused=true;app.suspend(21.);
+   assert_eq!(app.cursor.theme_recovery_state(),ThemeRecoveryState::Off);
+   assert_eq!(cursor::qa_signature_snapshot(false).unwrap(),original);
+   assert!(!crate::cursor_recovery::pending().unwrap());
+   let peak=drop_ms.iter().copied().fold(0f64,f64::max);
+   println!("THEME_DRAG_NATIVE: cached preference ON; actual App input effects 12 start/drop pairs (classic/enhanced); zero theme preparations or restores across edges; 31 exact native signatures, same guard/journal; former native restore_ms={former_drag_ms:.3} reinstall_ms={former_drop_ms:.3}, new start_ms={drag_ms:?} drop_ms={drop_ms:?} max_drop_ms={peak:.3}; pause restored; no bake or physical input injection");
  }
  #[test]fn only_four_appearance_actions(){
   assert!(appearance_action(SettingAction::Coat(0)));assert!(appearance_action(SettingAction::Size(55)));

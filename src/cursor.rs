@@ -311,6 +311,27 @@ pub(crate) fn restore_for_external(pending_only:bool)->i32{
   Ok(Err(_))=>4,Err(_)=>3,
  }
 }
+// Native QA-only proof for app-level drag policy. This is never called by
+// the release build and does not change any cursor or registry record.
+#[cfg(test)]
+pub(crate) fn qa_signature_snapshot(theme:bool)->Result<Vec<[u8;32]>,String>{
+ let n=effective_theme_size()?;let mut probe=CursorProbe::new(n)?;let mut out=Vec::new();
+ for (role,&id) in THEME_ROLE_IDS.iter().enumerate(){
+  let h=unsafe{LoadCursorW(null_mut(),id as usize as*const u16)};
+  if h.is_null(){return Err(format!("native QA role {id} unavailable"))}
+  if theme{out.extend(cursor_signatures(h,role,n,&mut probe)?);}
+  else{
+   let mut info:IconInfo=unsafe{zeroed()};
+   if unsafe{GetIconInfo(h,&mut info)}==0{return Err(host::err("native original cursor hotspot"))}
+   if !info.mask.is_null(){unsafe{DeleteObject(info.mask);}}
+   if !info.color.is_null(){unsafe{DeleteObject(info.color);}}
+   let mut digest=Sha256::new();digest.update(info.hot_x.to_le_bytes());digest.update(info.hot_y.to_le_bytes());
+   for &p in probe.draw(h,0)?{digest.update(p.to_le_bytes());}
+   out.push(digest.finalize().into());
+  }
+ }
+ Ok(out)
+}
 pub struct Cursor{guard:Option<Recovery>,installed:bool,adaptive:bool,shapes:Vec<H>,theme_size:Option<i32>,theme_status:Option<ThemeStatus>,theme_owned:bool,state:ThemeRecoveryState,ack_needed:bool,#[cfg(test)] fail_theme_before:Option<usize>,#[cfg(test)] theme_preparations:u32}
 impl Cursor{
  pub fn new()->Self{Self::with_recovery(ThemeRecoveryState::Off)}
@@ -322,6 +343,7 @@ impl Cursor{
  pub(crate) fn ack_recovery(&mut self)->Result<(),String>{ack_startup_recovery()?;self.ack_needed=false;Ok(())}
  pub fn theme_installed(&self)->bool{self.installed&&self.theme_size.is_some()}
  pub(crate) fn theme_status(&self)->Option<ThemeStatus>{self.theme_status}
+ #[cfg(test)]pub(crate) fn qa_theme_preparations(&self)->u32{self.theme_preparations}
  pub(crate) fn check_theme_scheme(&mut self)->Result<(),String>{if !self.theme_installed(){return Ok(())}match cursor_recovery::verify_unchanged(){Ok(())=>Ok(()),Err(e)=>self.theme_failure(e)}}
  fn clear_runtime_theme(&mut self)->Result<(),String>{
   self.installed=false;self.theme_owned=false;self.theme_size=None;self.theme_status=None;
