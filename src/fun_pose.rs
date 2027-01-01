@@ -102,8 +102,8 @@ fn groom_pose(base:&[f64;70],coat:u8,t:f64)->[f64;70]{
  // through the shortest equivalent yaw. No global cursor or camera changes.
  let delta=(0.20-base[3]+std::f64::consts::PI).rem_euclid(TAU)-std::f64::consts::PI;
  q[3]+=delta*body;
- q[13]-=3.5*s*body;q[17]-=20.*s*body;q[16]-=3.*s*body;q[18]-=6.*s*body;
- q[19]-=0.18*body;q[20]+=0.60*body;q[21]+=0.12*body;
+ q[13]-=3.5*s*body;q[17]-=22.*s*body;q[16]-=3.*s*body;q[18]-=6.*s*body;
+ q[19]-=0.18*body;q[20]+=0.41*body;q[21]+=0.12*body;
  q[49]*=1.-0.82*body;q[55]=(base[55]*(1.-body)+tongue*lick_window).clamp(0.,1.);
  q[43]+=0.12*body;q[47]+=TAU*t*0.3*body;
  let mut p=crate::pose::Pose::default();crate::pose::array_to_pose(&q,&mut p);
@@ -316,13 +316,33 @@ fn groom_contact(q:&[f64;70],spec:&AnimalSpec,t:f64)->serde_json::Value{
  #[test] fn wall_reaches_real_plane_and_lengthens_body(){
   crate::initialize_asset_runtime().unwrap();let spec=crate::animals_gen::skin_at(0).unwrap().spec;
   for side in [-1,1]{let id=crate::clip_index::sprite_id(0,crate::clip_index::Clip::NkIdle,f64::from(side)*std::f64::consts::FRAC_PI_2,0.5);let base=crate::rig_render::LiveRig::gait_pose(id).unwrap();
-   for i in 23..=29{let t=i as f64/47.;let q=pose_on_wall(&base,0,t,side).unwrap();let proof=wall_proof(&base,&q,&spec,side);for g in proof["gaps"].as_array().unwrap(){assert!(g.as_f64().unwrap()<0.8,"side {side} frame {i}: {proof}");}assert!(proof["torso_ratio"].as_f64().unwrap()>=1.25,"{proof}");}
+   for i in 23..=29{let t=i as f64/47.;let q=pose_on_wall(&base,0,t,side).unwrap();let proof=wall_proof(&base,&q,&spec,side);for g in proof["gaps"].as_array().unwrap(){assert!(g.as_f64().unwrap()<0.8,"side {side} frame {i}: {proof}");}assert!(proof["torso_ratio"].as_f64().unwrap()>=1.25,"{proof}");for j in 0..2{assert!((proof["hind_paw_heights"][j].as_f64().unwrap()-proof["hind_baseline_heights"][j].as_f64().unwrap()).abs()<1.0,"hind feet must remain supported: {proof}");}}
   }
  }
  #[test] fn tail_terminal_contact_is_real_before_release(){
   crate::initialize_asset_runtime().unwrap();let spec=crate::animals_gen::skin_at(0).unwrap().spec;
   let id=crate::clip_index::sprite_id(0,crate::clip_index::Clip::NkIdle,0.85,0.5);let base=crate::rig_render::LiveRig::gait_pose(id).unwrap();
   for i in 35..=39{let t=i as f64/47.;let q=pose(&base,0,Action::TailChase,t).unwrap();let proof=tail_contact(&q,&spec);assert!(proof["gap"].as_f64().unwrap()<0.8&&proof["tangent_plane_clearance"].as_f64().unwrap()>=-0.1&&proof["leg_reach_ratio"].as_f64().unwrap()<1.35,"frame {i}: {proof}");}
+ }
+ #[cfg(windows)]
+ fn tongue_pixels(frame:&crate::render::Frame,proof:&serde_json::Value,scale:f64)->usize{
+  let a=&proof["tongue_or_cheek"];let p=v3(a[0].as_f64().unwrap(),a[1].as_f64().unwrap(),a[2].as_f64().unwrap());
+  let pos=re::project(p);let x=(pos.x*2.*scale).round()as i32-frame.x;let y=(pos.y*2.*scale).round()as i32-frame.y;
+  let mut count=0;for yy in (y-12).max(0)..=(y+12).min(frame.height as i32-1){for xx in (x-12).max(0)..=(x+12).min(frame.width as i32-1){
+   let i=((yy*frame.width as i32+xx)*4)as usize;let a=frame.pixels[i+3]as f64;if a<64.{continue}
+   let b=f64::from(frame.pixels[i])*255./a;let g=f64::from(frame.pixels[i+1])*255./a;let r=f64::from(frame.pixels[i+2])*255./a;
+   if g>=60.&&r>=100.&&r>1.45*g&&r<2.25*g&&b>0.87*g&&b<1.25*g{count+=1;}
+  }}count
+ }
+ #[cfg(windows)]
+ #[test]fn actual_pink_tongue_remains_visible_during_paw_contact(){
+  crate::initialize_asset_runtime().unwrap();
+  let id=crate::clip_index::sprite_id(0,crate::clip_index::Clip::NkIdle,0.85,0.5);
+  let base=crate::rig_render::LiveRig::gait_pose(id).unwrap();
+  let caps=crate::m2::render::supported_capabilities();
+  let mut session=crate::rig_render::RenderSession::new().unwrap();let mut visible=0;let mut counts=vec![];
+  for i in 13..=25{let t=i as f64/47.;let q=pose(&base,0,Action::Groom,t).unwrap();let sample=crate::m2::eval::production_smoothed_from_index(id,&caps,&q).unwrap();let proof=groom_contact(&crate::pose::pose_to_array(&sample.raw_pose),&sample.spec,t);let frame=session.render_smoothed_gait(id,&q,1.).unwrap();let n=tongue_pixels(&frame,&proof,1.);counts.push(n);if n>1{visible+=1;}}
+  println!("Actual contact-window native pink tongue pixels: {counts:?}");assert!(visible>=8,"tongue occluded during contact: {counts:?}");
  }
  #[cfg(windows)]
  #[test] fn export_native_action_frames(){
@@ -362,7 +382,7 @@ fn groom_contact(q:&[f64;70],spec:&AnimalSpec,t:f64)->serde_json::Value{
     let sha=format!("{:x}",Sha256::digest(&actual.pixels));
     let mut item=serde_json::json!({"action":action.key(),"frame":frame,"progress":progress,"duration_seconds":action.duration(),"id":id,"crop":[actual.x,actual.y,actual.width as i32,actual.height as i32],"bgra_sha256":sha,"png":name});
     let caps=crate::m2::render::supported_capabilities();let sample=crate::m2::eval::production_smoothed_from_index(id,&caps,&channels).unwrap();let q=crate::pose::pose_to_array(&sample.raw_pose);
-    match action{Action::Groom=>item["groom_contact"]=groom_contact(&q,&sample.spec,progress),Action::WallScratch=>item["wall_contact"]=wall_proof(&base,&q,&sample.spec,if base[3].sin()<0.{-1}else{1}),Action::TailChase=>item["tail_contact"]=tail_contact(&q,&sample.spec),Action::Pounce=>{}};
+    match action{Action::Groom=>{let proof=groom_contact(&q,&sample.spec,progress);item["tongue_visible_pixels"]=serde_json::json!(tongue_pixels(&actual,&proof,1.));item["groom_contact"]=proof;},Action::WallScratch=>item["wall_contact"]=wall_proof(&base,&q,&sample.spec,if base[3].sin()<0.{-1}else{1}),Action::TailChase=>item["tail_contact"]=tail_contact(&q,&sample.spec),Action::Pounce=>{}};
     index.push(item);
    }
   }
