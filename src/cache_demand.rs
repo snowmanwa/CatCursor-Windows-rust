@@ -417,3 +417,55 @@ impl DemandCache{
   let _=a.tx.try_send(Command::Offer(o));
  }
 }
+
+
+#[cfg(test)]
+mod v140_cache_record_tests{
+ use super::*;
+ fn fixture(label:&str)->PathBuf{let p=std::env::temp_dir().join(format!("chasepaw-demand-{label}-{}-{}",std::process::id(),STAGING_SEQ.fetch_add(1,Ordering::Relaxed)));fs::create_dir(&p).unwrap();p}
+ #[test] fn v140_cache_record_strict_identity_crc_and_limits(){
+  let root=fixture("record");let _remove=super::super::StagingGuard(None);
+  let k=Key::new(0,0.39f64.to_bits()).unwrap();let shape=Shape{x:-4,y:9,w:8,h:8};
+  let mut raw=Vec::new();for i in 0..64u8{raw.extend_from_slice(&[i/2,i/3,i,i]);}
+  let mut codec=Xpress::new().ok();
+  let (kind,payload)=encoded_frame(shape,&raw,&mut codec).unwrap();
+  if cfg!(windows){assert_eq!(kind,XPRESS);}
+  let h=head(k,shape,&raw,&payload,kind).unwrap();let mut complete=h.to_vec();complete.extend_from_slice(&payload);
+  let p=root.join(k.name());fs::write(&p,&complete).unwrap();
+  let actual=load_file(&p,k,&mut codec).unwrap();assert_eq!(Shape::from_frame(&actual),shape);assert_eq!(actual.pixels,raw);
+  let control=Control::new();let g=control.select(Some(Target::new(0,0.39).unwrap()));let mut index=Index::new();index.add(k,complete.len()as u64,SystemTime::now());
+  let (tx,rx)=mpsc::sync_channel(1);let mut old=None;let mut prefetched=HashSet::new();
+  warm_read(&root,&control,&mut index,g,k,&mut codec,&mut old,&tx,&mut prefetched);
+  let r=rx.try_recv().unwrap();assert!(r.frame.allocated_bytes()>r.frame.pixels.len());
+  assert_eq!(control.ready_bytes.load(Ordering::Acquire),r.frame.allocated_bytes());drop(r);assert_eq!(control.ready_bytes.load(Ordering::Acquire),0);
+  assert!(Key::parse(&k.name()).is_some());assert!(Key::parse("f-00000000-0000000000000000.ccod").is_none());assert!(Key::parse("f-FFFFFFFF-3fd8f5c28f5c28f6.ccod").is_none());
+  assert_ne!(Key::new(0,0.39f64.to_bits()),Key::new(0,0.39f64.to_bits()+1));
+  let mut bad_cases=Vec::new();
+  // Even a recomputed header CRC cannot change architecture, asset, key,
+  // bounds, layout or length without being rejected by explicit contracts.
+  for (at,v) in [(8,ARCH^1),(12,0),(76,1),(88,5000),(96,0),(100,1025),(104,RAW_MAX as u32+1),(108,ENCODED_MAX as u32+1),(112,99),(116,crc(&raw)^1),(120,crc(&payload)^1)]{
+   let mut b=complete.clone();put32(&mut b,at,v);let c=crc(&b[..124]);put32(&mut b,124,c);bad_cases.push(b);
+  }
+  let mut b=complete.clone();put64(&mut b,80,k.scale+1);let c=crc(&b[..124]);put32(&mut b,124,c);bad_cases.push(b);
+  let mut b=complete.clone();b[124]^=1;bad_cases.push(b);
+  let mut b=complete.clone();b[HEADER]^=1;bad_cases.push(b);
+  let mut b=complete.clone();b.pop();bad_cases.push(b);
+  let mut b=complete.clone();b.push(0);bad_cases.push(b);
+  for (i,b) in bad_cases.iter().enumerate(){fs::write(&p,b).unwrap();assert!(load_file(&p,k,&mut codec).is_err(),"accepted damaged case {i}");}
+  assert!(Shape{x:0,y:0,w:1024,h:1024}.raw().is_none());
+  if let Some(c)=codec.as_mut(){assert!(c.decode(&payload,RAW_MAX+1).is_err());assert!(c.decode(&[],64).is_err());assert!(c.decode(&payload,raw.len()+4).is_err());}
+  let a=Arc::new(AtomicUsize::new(0));let p1=Permit::reserve(&a,QUEUE_BYTES,QUEUE_BYTES).unwrap();assert!(Permit::reserve(&a,4,QUEUE_BYTES).is_none());drop(p1);assert_eq!(a.load(Ordering::Acquire),0);
+  fs::remove_dir_all(root).unwrap();println!("V140_RECORD_REJECTED {} damaged records; exact valid native codec {}; strict size+asset+architecture+key",bad_cases.len(),kind);
+ }
+ #[test] fn v140_cache_index_quota_and_unknown_files_preserved(){
+  let parent=fixture("index");let root=parent.join(namespace());fs::create_dir(&root).unwrap();
+  let c=Control::new();let g=c.select(Some(Target::new(0,0.39).unwrap()));
+  let mut ix=Index::new();let mut keys=Vec::new();
+  for id in 0..8{let k=Key::new(id,0.39f64.to_bits()).unwrap();fs::write(root.join(k.name()),[0u8;32]).unwrap();ix.add(k,MAX_DISK/4,SystemTime::now());keys.push(k);}
+  fs::write(root.join("user-owned.txt"),"keep").unwrap();
+  assert!(ix.fit(&root,&c,g,0,0));assert!(ix.bytes<=MAX_DISK);assert_eq!(ix.map.len(),4);assert!(root.join("user-owned.txt").is_file());
+  // New generation cannot prune the previous selection after cancellation.
+  let _next=c.select(Some(Target::new(1,0.39).unwrap()));assert!(!ix.fit(&root,&c,g,MAX_DISK,1));assert_eq!(ix.map.len(),4);
+  fs::remove_dir_all(parent).unwrap();
+ }
+}

@@ -731,3 +731,20 @@ pub fn entry()->i32{
   assert!(!appearance_action(SettingAction::Baked(true)));assert!(!appearance_action(SettingAction::Tight(0,true)));
  }
 }
+
+
+#[cfg(all(test,windows))]
+mod v140_cache_app_native{
+ use super::*;
+ #[test] #[ignore="actual hosted App 10s controlled trajectory, selected case via isolated QA env"]
+ fn v140_cache_native_app_perf(){
+  let case=std::env::var("V140_CASE").unwrap();assert!(matches!(case.as_str(),"off"|"cold"|"warm"));
+  let mut app=App::new(Mode::Bench,StartupRecovery{state:ThemeRecoveryState::Off,recovered_interrupted:false,detail:None}).unwrap();
+  app.settings.cache_on_demand=case!="off";app.pet.config(&app.settings).unwrap();
+  assert_eq!(app.pet.disk_cache_stats().mode,if case=="off"{0}else{2});
+  app.run(None).unwrap();
+  let d=app.pet.disk_cache_stats();
+  assert!(app.total>0);println!("V140_APP_PERF case={} frames={} disk_mode={} indexed={} disk_bytes={} pending={}",case,app.total,d.mode,d.frames,d.bytes,d.pending);
+  if case=="off"{assert_eq!(d.frames,0);assert_eq!(d.bytes,0)}else{assert!(d.index_ready&&d.frames>0&&d.bytes>0);}
+ }
+}

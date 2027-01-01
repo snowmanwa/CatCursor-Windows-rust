@@ -808,3 +808,83 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
    a.sort_by(f64::total_cmp);b.sort_by(f64::total_cmp);println!("PNG decode + Frame build only; 45 representative fixtures, median ref_ms={:.6} cand_ms={:.6} normalized_wall_saved_ms_per_tick={:.9}",a[3],b[3],(a[3]-b[3])/(16.0*480.0));
  }
 }
+
+
+#[cfg(all(test,windows))]
+mod v140_cache_entry_tests{
+ use super::*;
+ use sha2::{Digest,Sha256};
+ fn hash(f:&Frame)->String{let mut h=Sha256::new();for x in [f.width.to_le_bytes(),f.height.to_le_bytes(),f.x.to_le_bytes(),f.y.to_le_bytes()]{h.update(x);}h.update(&f.pixels);format!("{:x}",h.finalize())}
+ fn wait(c:&mut FrameCache,what:impl Fn(&FrameCache)->bool){
+  let start=Instant::now();while !what(c){c.poll();assert!(start.elapsed()<Duration::from_secs(30),"demand wait timeout {:?}",c.disk_cache_stats());thread::sleep(Duration::from_millis(10));}
+ }
+ fn proof_root()->PathBuf{let p=PathBuf::from(std::env::var_os("V140_PROOF_ROOT").expect("proof path"));fs::create_dir_all(&p).unwrap();p}
+ fn names(p:&Path)->Vec<PathBuf>{fs::read_dir(p).unwrap().flatten().map(|e|e.path()).filter(|x|x.extension().and_then(|s|s.to_str())==Some("ccod")).collect()}
+ #[test] fn v140_cache_native_exact_cold_restart_and_cancel(){
+  let root=proof_root().join("instant-fresh");let dir=root.join(cache_demand::namespace());let mut c=FrameCache::new();c.set_on_demand(true);
+  assert_eq!(c.disk_cache_stats().mode,2);assert_eq!(c.mem.limit(),MAX_BAKED_MEM);
+  let mut expected=HashMap::new();
+  for (coat,scale) in [(0,0.39),(11,0.58),(14,0.275),(0,f64::from_bits(0.39f64.to_bits()+1))]{
+   let t=Target::new(coat,scale).unwrap();c.set_demand_target_at(t,Some(dir.clone()));
+   wait(&mut c,|c|c.disk_cache_stats().index_ready);
+   let ids=frame_ids(coat);for &id in ids.iter().take(8){
+    let v=render::render(id,scale).unwrap();let f=c.frame(id,scale).unwrap();assert_eq!(hash(&f),hash(&v));assert_eq!(f.placement_geometry(),v.placement_geometry());
+    expected.insert((id,scale.to_bits()),hash(&v));
+    // At most four tasks and exact accounting with no extra scale rounding.
+    assert!(c.disk_cache_stats().pending<=4);assert!(c.diagnostic_cache().0<=MAX_BAKED_MEM);
+    let stored=dir.join(format!("f-{id:08x}-{:016x}.ccod",scale.to_bits()));let deadline=Instant::now();
+    while !stored.is_file()||c.disk_cache_stats().pending!=0{c.frame(id,scale).unwrap();c.poll();assert!(deadline.elapsed()<Duration::from_secs(20),"async offer was not eventually committed");thread::sleep(Duration::from_millis(10));}
+   }
+   let before=c.disk_cache_stats().frames;let id=ids[0];for _ in 0..20{c.frame(id,scale).unwrap();}wait(&mut c,|c|c.disk_cache_stats().pending==0);assert_eq!(c.disk_cache_stats().frames,before,"repeated frame multiplied files");
+  }
+  let n=names(&dir);assert_eq!(n.len(),expected.len());assert!(n.iter().all(|p|fs::metadata(p).unwrap().len()>128));
+  let sizes=n.iter().map(|p|fs::metadata(p).unwrap().len()).sum::<u64>();
+  assert_eq!(c.disk_cache_stats().bytes,sizes);assert_eq!(c.disk_cache_stats().frames,n.len()as u32);drop(c);
+  // Same disk location on a new runtime. Background read-ahead yields exact
+  // frames before any foreground native session is constructed.
+  let mut c=FrameCache::new();c.set_on_demand(true);let t=Target::new(0,0.39).unwrap();c.set_demand_target_at(t,Some(dir.clone()));
+  wait(&mut c,|c|c.mem.entries.len()>0);
+  let keys=c.mem.entries.keys().copied().collect::<Vec<_>>();assert!(!c.diagnostic_resources().0);
+  for (id,bits) in keys{assert_eq!(bits,t.scale);let f=c.frame(id,t.value()).unwrap();assert_eq!(hash(&f),expected[&(id,bits)]);}
+  assert!(!c.diagnostic_resources().0,"warm demand hit should avoid live renderer");
+  c.cancel();assert_eq!(c.target,None);wait(&mut c,|c|!c.disk_cache_stats().index_ready);c.clear();c.set_on_demand(false);assert_eq!(c.disk_cache_stats().mode,0);drop(c);
+  // Deliberately damaged own demand record. Restart cannot show corrupted
+  // pixels; bad entry is removed/repaired in the async worker only.
+  let id=frame_ids(0)[0];let path=dir.join(format!("f-{id:08x}-{:016x}.ccod",t.scale));let mut bad=fs::read(&path).unwrap();bad[128]^=0x80;fs::write(&path,&bad).unwrap();
+  let mut c=FrameCache::new();c.set_on_demand(true);c.set_demand_target_at(t,Some(dir.clone()));wait(&mut c,|c|c.disk_cache_stats().index_ready);
+  let f=c.frame(id,t.value()).unwrap();assert_eq!(hash(&f),expected[&(id,t.scale)]);
+  wait(&mut c,|c|c.disk_cache_stats().pending==0);let start=Instant::now();
+  loop{if fs::read(&path).ok().is_some_and(|b|b!=bad){break}c.frame(id,t.value()).unwrap();c.poll();assert!(start.elapsed()<Duration::from_secs(15));thread::sleep(Duration::from_millis(15));}
+  // Generation change mid queued activity never consumes wrong-coat results.
+  for id in frame_ids(0).into_iter().skip(40).take(30){c.frame(id,t.value()).unwrap();}
+  c.cancel();c.clear();let next=Target::new(14,0.275).unwrap();c.set_demand_target_at(next,Some(dir.clone()));wait(&mut c,|c|c.disk_cache_stats().pending==0);
+  c.poll();assert!(c.mem.entries.keys().all(|(id,bits)|*bits==next.scale&&((*id>>12)&15)==14));
+  drop(c);assert!(fs::read_dir(&dir).unwrap().flatten().all(|e|e.path().extension().and_then(|s|s.to_str())!=Some("tmp")));
+  println!("V140_DEMAND_LIFECYCLE exact_keys={} first_disk_bytes={} warm_restart_zero_live_session=true bad_payload_recovered=true cancellation_isolated=true",expected.len(),sizes);
+ }
+ #[test] fn v140_cache_native_legacy_full_pack_readonly_reuse(){
+  let root=proof_root().join("legacy-root");let dir=root.join(cache_namespace());let t=Target::new(0,0.39).unwrap();
+  let path=dir.join(t.file());let idx=index_path(&path);
+  let expected_sha=if cfg!(target_arch="aarch64"){"9bd365ede67c56fdff5c18e73f9684a49379c9fc4225990778e8b37c92ca3827"}else{"833a27e6be5e7fa0a3264a90d0f23c7e907a9cddc7d9e7b6480e0458aa95c810"};
+  assert_eq!(format!("{:x}",Sha256::digest(fs::read(&path).unwrap())),expected_sha,"prior v9 exact artifact");
+  let expected_index=if cfg!(target_arch="aarch64"){"1284ddc69aba1e5e53954bf6531f2b07a8f140a7069764d2492d44fcaae3caef"}else{"0eaaef1349a2a0a7c385bde2c08746a62a99b532324c818a05a3b9e06761b28a"};
+  assert_eq!(format!("{:x}",Sha256::digest(fs::read(&idx).unwrap())),expected_index,"prior v9 exact sidecar");
+  let mut baked=FrameCache::new();baked.set_baked(true);let start=Instant::now();baked.set_target_at(t,Some(dir.clone()));
+  let st=baked.poll();assert_eq!(st.state,2,"expected actual old artifact warm ready");let bake_ms=start.elapsed().as_millis();
+  assert_eq!(baked.diagnostic_bake_pool(),(0,0,0),"must not rebuild previous complete pack");assert_eq!(st.total,5192);assert_eq!(st.done,st.total);assert_eq!(baked.disk_cache_stats().mode,1);assert!(!baked.diagnostic_resources().0);
+  let full=fs::read(&path).unwrap();let m=fs::read(&idx).unwrap();assert_eq!(&full[..8],MAGIC);
+  let psha=format!("{:x}",Sha256::digest(&full));let isha=format!("{:x}",Sha256::digest(&m));
+  let ids=frame_ids(0);let expected:HashMap<_,_>=ids.iter().take(12).map(|id|(*id,hash(&baked.frame(*id,t.value()).unwrap()))).collect();drop(baked);
+  let demand=root.join(cache_demand::namespace());let mut c=FrameCache::new();c.set_on_demand(true);c.set_demand_target_at(t,Some(demand.clone()));wait(&mut c,|c|c.mem.entries.len()>0);
+  let keys=c.mem.entries.keys().copied().collect::<Vec<_>>();assert!(!c.diagnostic_resources().0);
+  for (id,bits) in keys{assert_eq!(bits,t.scale);assert_eq!(hash(&c.frame(id,t.value()).unwrap()),expected[&id]);}
+  assert!(!c.diagnostic_resources().0);
+  // First use of a non-prefetched exact ID renders once, then sees the old
+  // backing pack and avoids duplicate persistence for that frame.
+  let late=ids[50];let f=c.frame(late,t.value()).unwrap();assert_eq!(hash(&f),hash(&render::render(late,t.value()).unwrap()));
+  wait(&mut c,|c|c.disk_cache_stats().pending==0);
+  assert!(names(&demand).is_empty(),"duplicate demand record despite intact old full pack");
+  drop(c);assert_eq!(fs::read(&path).unwrap(),full);assert_eq!(fs::read(&idx).unwrap(),m);
+  println!("V140_LEGACY_READONLY 5192 entries path={} bytes={} sha256={} index_path={} index_sha256={} warm_read_ms={} zero_duplicate_records=true",path.display(),full.len(),psha,idx.display(),isha,bake_ms);
+ }
+}
