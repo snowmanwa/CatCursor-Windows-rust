@@ -1,0 +1,79 @@
+name: v1.3 isolated native four-page settings candidate (never publish)
+on:
+  push:
+    branches: ['qa/v1.3-settings-integrate']
+    paths: ['.github/workflows/qa-v130-settings-integrate.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, target: x86_64-pc-windows-msvc, os_arch: X64, runner: windows-2025}
+          - {arch: arm64, target: aarch64-pc-windows-msvc, os_arch: Arm64, runner: windows-11-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      NATIVE_OS_ARCH: ${{ matrix.os_arch }}
+      FROZEN_SOURCE: b5a3439f61e6a9c1718e6c0e4decc44043d9ce94
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.FROZEN_SOURCE }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify immutable candidate source and native toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD).Trim() -ne $env:FROZEN_SOURCE){throw 'Not frozen source'}
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:NATIVE_OS_ARCH){throw 'Wrong native architecture'}
+          $changed=@(git diff --name-only 03a6c1a18567dbccf0d5d7912cbab8e0213891b4 HEAD | Sort-Object)
+          $allowed=@('Cargo.lock','Cargo.toml','resources/app.rc','src/main.rs','src/modern_settings.rs','src/settings_v13_layout.rs','src/settings_v13_pointer.rs','src/settings_v13_previews.rs','src/settings_v13_sections.rs' | Sort-Object)
+          if(Compare-Object $changed $allowed){throw "Unexpected product files: $changed"}
+          ./qa/v092/init-msvc.ps1 -TargetArch $env:ARCH
+          $toolchain="1.101.0-$env:TARGET"
+          rustup toolchain install $toolchain --profile minimal
+          if($LASTEXITCODE -ne 0){throw 'Toolchain unavailable'}
+          New-Item -ItemType Directory proof | Out-Null
+          rustc "+$toolchain" -vV | Tee-Object proof/toolchain.txt
+          git diff --name-status 03a6c1a18567dbccf0d5d7912cbab8e0213891b4 HEAD | Tee-Object proof/changed-paths.txt
+          git rev-parse HEAD | Set-Content proof/source.txt
+      - name: Compile and run native settings HWND and protocol tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          ./qa/v092/init-msvc.ps1 -TargetArch $env:ARCH
+          $toolchain="1.101.0-$env:TARGET"
+          $env:CHASEPAW_V13_QA_OUT=(Join-Path (Get-Location) 'proof/captures')
+          cargo "+$toolchain" test --locked --release --target $env:TARGET modern_settings -- --test-threads=1 --nocapture 2>&1 | Tee-Object proof/settings-native-tests.log
+          if($LASTEXITCODE -ne 0){throw 'Native settings suite failed'}
+          cargo "+$toolchain" test --locked --release --target $env:TARGET settings_v13_ -- --test-threads=1 --nocapture 2>&1 | Tee-Object proof/layout-preview-tests.log
+          if($LASTEXITCODE -ne 0){throw 'Native layout/preview suite failed'}
+          $log=Get-Content proof/settings-native-tests.log -Raw
+          if($log -notmatch 'native_four_pages_keep_settings_protocol_and_scroll .*ok'){throw 'Missing real native page test'}
+          Get-ChildItem proof/captures -ErrorAction SilentlyContinue | Get-FileHash -Algorithm SHA256 | Format-Table | Out-String | Set-Content proof/capture-sha.txt
+      - name: Native candidate EXE (do not release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          ./qa/v092/init-msvc.ps1 -TargetArch $env:ARCH
+          $toolchain="1.101.0-$env:TARGET"
+          cargo "+$toolchain" build --locked --release --target $env:TARGET
+          if($LASTEXITCODE -ne 0){throw 'Native release-profile compile failed'}
+          $from="target/$env:TARGET/release/CatCursorRust.exe"
+          $to="proof/ChasePaw-v1.3.0-candidate-$env:ARCH.exe"
+          Copy-Item $from $to
+          $sha=(Get-FileHash $to -Algorithm SHA256).Hash.ToLowerInvariant()
+          $n=(Get-Item $to).Length
+          [ordered]@{source=$env:FROZEN_SOURCE;arch=$env:ARCH;target=$env:TARGET;sha256=$sha;bytes=$n;scope='candidate only, no release or system updates'}|ConvertTo-Json|Set-Content proof/build.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v130-native-settings-${{ matrix.arch }}
+          path: proof/
+          retention-days: 7
