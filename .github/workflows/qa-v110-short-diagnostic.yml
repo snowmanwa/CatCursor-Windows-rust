@@ -1,0 +1,63 @@
+name: v1.1 short CPU scheduling diagnostic (A/A + A/B)
+on:
+  push:
+    branches: ['qa/v1.1-short-diagnostic']
+    paths: ['.github/workflows/qa-v110-short-diagnostic.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  short-diagnostic:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      SOURCE: 11056dbcf44afa170282252aeef05b3f3ab19111
+      RUN: '53141998729'
+      ART_ID: '18401474708'
+      DIGEST: sha256:60bf4ee4c81d271841976fd06ec25ee86e5d36a1cd256d37668c2bbb8abfe637
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Verify QA-only tree and original native artifact
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $paths=@(git diff --name-only $env:SOURCE HEAD)
+          $allowed=@('qa/v110/run-short-diagnostic.ps1','qa/v110/short-native-motion-driver.cs','qa/v110/analyze-short-diagnostic.py','.github/workflows/qa-v110-short-diagnostic.yml')
+          if($paths.Count -ne $allowed.Count -or @(Compare-Object ($paths|Sort-Object) ($allowed|Sort-Object)).Count -ne 0){throw 'diagnostic contains unexpected product changes'}
+          $r=gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN/artifacts?per_page=100"
+          if($LASTEXITCODE -ne 0){throw 'original artifact metadata unavailable'}
+          $a=@(($r|ConvertFrom-Json).artifacts|Where-Object {$_.id -eq [long]$env:ART_ID -and $_.name -eq 'chasepaw-native-x64' -and $_.digest -eq $env:DIGEST -and !$_.expired})
+          if($a.Count -ne 1){throw 'exact original native artifact invalid'}
+          $retry=(git rev-parse HEAD).Trim()
+          git checkout --detach $env:SOURCE
+          if($LASTEXITCODE -ne 0){throw 'frozen source unavailable'}
+          git checkout $retry -- qa/v110/run-short-diagnostic.ps1 qa/v110/short-native-motion-driver.cs qa/v110/analyze-short-diagnostic.py
+          if($LASTEXITCODE -ne 0 -or (git rev-parse HEAD).Trim() -ne $env:SOURCE){throw 'QA script overlay failed'}
+          [ordered]@{source=$env:SOURCE;retry=$retry;original_run=[long]$env:RUN;artifact=[long]$env:ART_ID;digest=$env:DIGEST;previous_failure='Original run53142825372 actual performance gate failed; preserved';diagnostic_only=$true;product_recompiled=$false}|ConvertTo-Json|Set-Content retry-proof.json
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: chasepaw-native-x64
+          path: verified-exe
+          run-id: '53141998729'
+          github-token: ${{ github.token }}
+      - name: Short normal/active/idle AB/BA + identical EXE negative control
+        shell: pwsh
+        run: |
+          ./qa/v110/run-short-diagnostic.ps1 -CandidateExe verified-exe/CatCursorRust.exe -BuildProof verified-exe/build-proof.json -OutDir perf
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v110-short-scheduling-diagnostic
+          path: |
+            retry-proof.json
+            verified-exe/build-proof.json
+            perf/**/*.json
+            perf/**/*.csv
+            perf/**/benchmark.txt
+            perf/**/*ps1
+          if-no-files-found: warn
