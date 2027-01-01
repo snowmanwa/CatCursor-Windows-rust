@@ -376,6 +376,15 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn native_probe_smoke_without_cursor_writes() {
+        // The runner may have no interactive desktop. Exercise the actual
+        // public Win32 read entry point and report, rather than claiming that
+        // a fabricated text cursor is visible. No cursor is installed.
+        println!("native cursor observation: {:?}", sample_cursor_role());
+    }
+
     #[test]
     fn visible_standard_only_and_non_text_or_inaccessible_never_guessed() {
         assert_eq!(classify_cursor(true, 1, true, true), Text);
