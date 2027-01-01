@@ -61,7 +61,7 @@ fn wall_stretch_real_world_native(){
   let duration=FunAction::WallScratch.duration();let count=(duration*60.).round()as u32;let mut rows=Vec::new();
   let mut first_anchor=None;let mut rear_start:[Option<(f64,f64)>;2]=[None,None];
   let mut max_rear_drift=0.0f64;let mut max_wall_gap=0.0f64;let mut max_reach=0.0f64;let mut max_floor_error=0.0f64;
-  let mut wall_x=None;let mut fail=None;let mut hashes=std::collections::BTreeSet::new();
+  let mut wall_x:Option<f64>=None;let mut fail=None;let mut hashes=std::collections::BTreeSet::new();
   for i in 0..count{let t=start+i as f64/60.;let u=(t-start)/duration;let q=tick(&mut m,&mut f,p,t);
    let (visible,clear,top)=actual_metrics(&q,p);
    let Some(tr)=f.trace.as_ref().filter(|tr|Rc::ptr_eq(&tr.frame,&q.cat.frame))else{fail=Some(format!("canceled/no real wall frame sample={i} u={u:.4}; active={} visible={visible} clear={clear:.2} top={top:.2} goal={:?}",m.fun.is_some(),m.fun.and_then(|v|v.wall_goal)));break;};
