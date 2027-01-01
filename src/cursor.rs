@@ -52,13 +52,17 @@ impl Single{pub fn get(_benchmark:bool,elevated:bool)->Result<Self,String>{let n
  pub(crate) fn join_verified_update()->Result<Self,String>{let name=host::wide("Local\\CatCursor.Windows");unsafe{let h=Handle::take(CreateMutexW(null(),0,name.as_ptr()))?;if GetLastError()!=183{return Err("Update instance gate disappeared before health handoff".into())}Ok(Self{_handle:h})}}
 }
 pub fn restore_scheme()->bool{unsafe{SystemParametersInfoW(SPI_SETCURSORS,0,null_mut(),0)!=0}}
+pub(super) fn create_recovery_mutex(name:&str)->Result<H,String>{let m=unsafe{CreateMutexW(null(),0,host::wide(name).as_ptr())};if m.is_null(){Err(host::err("cursor recovery journal lock"))}else{Ok(m)}}
 fn acquire(m:H,timeout:u32)->bool{matches!(unsafe{WaitForSingleObject(m,timeout)},WAIT_OBJECT_0|WAIT_ABANDONED)}
 pub fn guard_entry(args:&[String])->i32{
  if args.len()!=3{return 2}let parse=|s:&str|usize::from_str_radix(s,16).ok().filter(|x|*x!=0).map(|x|x as H);
  let (Some(parent),Some(active),Some(ready))=(parse(&args[0]),parse(&args[1]),parse(&args[2]))else{return 2};
- unsafe{let lock=match Handle::take(CreateMutexW(null(),0,host::wide(RECOVERY).as_ptr())){Ok(h)=>h,Err(_)=>return 3};if !acquire(lock.0,10000){return 3}if SetEvent(ready)==0{ReleaseMutex(lock.0);return 3}
-  // Query the real inherited parent identity while it is still alive.
+ unsafe{let lock=match Handle::take(CreateMutexW(null(),0,host::wide(RECOVERY).as_ptr())){Ok(h)=>h,Err(_)=>return 3};if !acquire(lock.0,10000){return 3}
+  // Verify the real inherited parent identity before acknowledging guard
+  // readiness, so an immediate kill after readiness remains recoverable.
   let owner=cursor_recovery::guard_parent_owner(parent);
+  if owner.is_err(){ReleaseMutex(lock.0);return 3}
+  if SetEvent(ready)==0{ReleaseMutex(lock.0);return 3}
   let dead=WaitForSingleObject(parent,INFINITE)==WAIT_OBJECT_0;let active=dead&&WaitForSingleObject(active,0)==WAIT_OBJECT_0;
   let code=if !dead{4}else{match cursor_recovery::pending(){
    Ok(true)=>match owner{
@@ -69,6 +73,7 @@ pub fn guard_entry(args:&[String])->i32{
     },
     Ok(owner)=>match cursor_recovery::recover(Actor::Guard(owner),Purpose::Interrupted,None){
      Ok(Outcome::Conflict)=>2,
+     Ok(Outcome::ConflictUnrestored(_))=>4,
      Ok(_)=>0,
      Err(_)=>4,
     },
@@ -289,6 +294,7 @@ pub(crate) fn recover_theme_on_startup()->Result<StartupRecovery,String>{
   Ok(Outcome::Cleared)=>Ok(StartupRecovery{state:ThemeRecoveryState::Off,recovered_interrupted:true,detail:None}),
   Ok(Outcome::RecoveredNeedsConfirm)=>Ok(StartupRecovery{state:ThemeRecoveryState::Off,recovered_interrupted:true,detail:None}),
   Ok(Outcome::Conflict)=>Ok(StartupRecovery{state:ThemeRecoveryState::Conflict,recovered_interrupted:false,detail:Some("Windows cursor recovery needs a choice; original backup retained, no new system scheme overwritten".into())}),
+  Ok(Outcome::ConflictUnrestored(e))=>Ok(StartupRecovery{state:ThemeRecoveryState::Conflict,recovered_interrupted:false,detail:Some(format!("Current Windows cursor scheme could not be reloaded; original backup retained: {e}"))}),
   Err(e)=>Ok(StartupRecovery{state:ThemeRecoveryState::Failed,recovered_interrupted:false,detail:Some(e)}),
  }
 }
@@ -301,6 +307,7 @@ pub(crate) fn restore_for_external(pending_only:bool)->i32{
  match local_gate(||cursor_recovery::recover(Actor::External,purpose,None)){
   Ok(Ok(Outcome::NoRecord|Outcome::Cleared|Outcome::RecoveredNeedsConfirm))=>0,
   Ok(Ok(Outcome::Conflict))=>2,
+  Ok(Ok(Outcome::ConflictUnrestored(_)))=>4,
   Ok(Err(_))=>4,Err(_)=>3,
  }
 }
@@ -315,13 +322,14 @@ impl Cursor{
  pub(crate) fn ack_recovery(&mut self)->Result<(),String>{ack_startup_recovery()?;self.ack_needed=false;Ok(())}
  pub fn theme_installed(&self)->bool{self.installed&&self.theme_size.is_some()}
  pub(crate) fn theme_status(&self)->Option<ThemeStatus>{self.theme_status}
+ pub(crate) fn check_theme_scheme(&mut self)->Result<(),String>{if !self.theme_installed(){return Ok(())}match cursor_recovery::verify_unchanged(){Ok(())=>Ok(()),Err(e)=>self.theme_failure(e)}}
  fn clear_runtime_theme(&mut self)->Result<(),String>{
   self.installed=false;self.theme_owned=false;self.theme_size=None;self.theme_status=None;
   if let Some(g)=self.guard.as_ref(){if unsafe{ResetEvent(g.active.0)}==0{return Err(host::err("disarm cursor recovery"));}}
   Ok(())
  }
  fn settle_theme(&mut self,result:Result<Outcome,String>)->Result<(),String>{
-  let outcome=match result{Ok(v)=>v,Err(e)=>{self.state=ThemeRecoveryState::Failed;return Err(e)}};
+  let outcome=match result{Ok(Outcome::ConflictUnrestored(e))=>{self.state=ThemeRecoveryState::Conflict;return Err(format!("Current Windows scheme not restored; original backup retained: {e}"))},Ok(v)=>v,Err(e)=>{self.state=ThemeRecoveryState::Failed;return Err(e)}};
   if outcome==Outcome::NoRecord&&(self.theme_owned||matches!(self.state,ThemeRecoveryState::Conflict|ThemeRecoveryState::Failed)){
    // Missing journal cannot prove the original scheme. Safely reload the
    // present scheme only if its registered paths/desktop can be checked.
@@ -469,6 +477,13 @@ mod theme_native_tests{
   for(i,(a,b))in before.iter().zip(after).enumerate(){assert_eq!(a,b,"{label}: native role {}",THEME_ROLE_IDS[i]);}
  }
  fn gui()->(u32,u32){unsafe{let p=GetCurrentProcess();(GetGuiResources(p,0),GetGuiResources(p,1))}}
+ #[test]fn theme_unrestored_conflict_stays_guarded(){
+  let mut c=Cursor::new();c.installed=true;c.theme_size=Some(32);c.theme_owned=true;c.state=ThemeRecoveryState::Active{animated_roles:12};
+  assert!(c.settle_theme(Ok(Outcome::ConflictUnrestored("fixture".into()))).is_err());
+  assert!(c.theme_installed()&&c.theme_owned);assert_eq!(c.theme_recovery_state(),ThemeRecoveryState::Conflict);assert!(!c.ack_needed);
+  // Pure state test: do not perform a real recovery on Drop.
+  c.installed=false;c.theme_owned=false;c.theme_size=None;c.state=ThemeRecoveryState::Off;
+ }
  #[test]fn theme_size_contract_and_role_ids(){
   assert_eq!(THEME_ROLE_IDS.len(),cursor_theme_format::ROLE_COUNT);let mut ids=THEME_ROLE_IDS.to_vec();ids.sort_unstable();ids.dedup();assert_eq!(ids.len(),17);
   assert_eq!(THEME_ROLE_IDS[6],32513);assert_eq!(THEME_ROLE_IDS[2],32514);assert_eq!(THEME_ROLE_IDS[3],32650);
