@@ -1,8 +1,8 @@
-# ChasePaw · Windows v1.3.0
+# ChasePaw · Windows v1.4.0 test candidate
 
 [中文](#中文) | [English](#english) | [English README](README.en.md)
 
-[![Release v1.3.0](https://img.shields.io/badge/Release-v1.3.0-2176ae)](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v1.3.0)
+[![Release v1.3.0](https://img.shields.io/badge/Release-v1.3.0-2176ae)](https://github.com/snowmanwa/ChasePaw/releases/tag/v1.3.0)
 ![Rust + Win32 + Direct2D](https://img.shields.io/badge/Rust-Win32%20%2B%20Direct2D-e7825d)
 [![MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
@@ -10,17 +10,23 @@
 
 ChasePaw（原 CatCursor Rust）是基于 Rust + Win32 + Direct2D 的轻量原生 Windows 桌宠。15 款动物实时生成姿态及绘制命令，不使用 Electron、WebView2 或预制动画帧。
 
-> **仓库地址过渡：** v1.3.0 支持原地址 `snowmanwa/CatCursor-Windows-rust` 和计划更名后的 `snowmanwa/ChasePaw`，验证同一 GitHub repository ID。请先升级 v1.3.0；改名前的旧客户端若无法跨地址自动更新，可从官方发行页手动下载。[迁移与兼容说明](docs/REPOSITORY-MIGRATION-v1.3.md)
+> **仓库地址过渡：** v1.3.0 支持原地址 `snowmanwa/CatCursor-Windows-rust` 和已更名后的 `snowmanwa/ChasePaw`，验证同一 GitHub repository ID。当前正式版为 v1.3.0；改名前的旧客户端若无法跨地址自动更新，可从官方发行页手动下载。[迁移与兼容说明](docs/REPOSITORY-MIGRATION-v1.3.md)
 
-### 下载 v1.3.0
+## v1.4.0 内部测试候选（尚未发布）
+
+- 保留现有原生动物、四页设置、旧完整烘焙和指针安全恢复。增加按需精确帧缓存（默认关闭；与原完整烘焙/实时渲染互斥）、同一画面只移动的 DIB 优化、自适应刷新与性能页指标。
+- 原生资产加载及多显示器移动逻辑优化。可选增强文字/候选框避让、情境拖拽、Ctrl+Alt+P 暂停快捷键、捕获排除、弹性逗猫棒和黑猫步态落脚爪印。新增选项默认关闭；捕获排除只支持 Windows 提供的相关 API，失败会明确报告并回退。
+- 四项新生活动作仍在独立研究，不在此候选中。下方仍为正式 v1.3.0 下载；候选实际测试、实机边界和性能取决于独立验收。
+
+### 下载正式 v1.3.0
 
 | 下载 | Windows x64 | Windows ARM64 (原生) |
 |---|---|---|
-| 独立 EXE | [EXE](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-x64.exe) | [EXE](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-arm64.exe) |
-| 便携 ZIP | [ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-x64.zip) | [ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-arm64.zip) |
-| 安装包 | [Setup.exe](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-x64-Setup.exe) | [Setup.exe](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-arm64-Setup.exe) |
+| 独立 EXE | [EXE](https://github.com/snowmanwa/ChasePaw/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-x64.exe) | [EXE](https://github.com/snowmanwa/ChasePaw/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-arm64.exe) |
+| 便携 ZIP | [ZIP](https://github.com/snowmanwa/ChasePaw/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-x64.zip) | [ZIP](https://github.com/snowmanwa/ChasePaw/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-arm64.zip) |
+| 安装包 | [Setup.exe](https://github.com/snowmanwa/ChasePaw/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-x64-Setup.exe) | [Setup.exe](https://github.com/snowmanwa/ChasePaw/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-arm64-Setup.exe) |
 
-[发行页面](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v1.3.0) · [更新与验收说明](docs/RELEASE-v1.3.0.md) · [SHA-256 校验](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/SHA256SUMS.txt) · [构建清单](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/build-manifest.json)
+[发行页面](https://github.com/snowmanwa/ChasePaw/releases/tag/v1.3.0) · [更新与验收说明](docs/RELEASE-v1.3.0.md) · [SHA-256 校验](https://github.com/snowmanwa/ChasePaw/releases/download/v1.3.0/SHA256SUMS.txt) · [构建清单](https://github.com/snowmanwa/ChasePaw/releases/download/v1.3.0/build-manifest.json)
 
 ### 此次更新
 
@@ -65,4 +71,6 @@ Windows + Visual Studio MSVC Build Tools + Windows SDK + Rust:
 
 The original cat character and animation engine were created by [@bitan_builds](https://x.com/bitan_builds). Please support the original creator at the [official CatCursor website](https://www.catcursor.space/). This repository is an independent community Rust port, not an official release.
 
-[MIT](LICENSE). 感谢 [libook/CatCursor-Windows](https://github.com/libook/CatCursor-Windows)、[ICLiuLi/CatCursor4Win](https://github.com/ICLiuLi/CatCursor4Win)（MIT）、[SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor) 与社区贡献者。第三方许可：[NOTICE.md](NOTICE.md)。
+[MIT](LICENSE). 感谢 [libook/CatCursor-Windows](https://github.com/libook/CatCursor-Windows)、[ICLiuLi/Meowse](https://github.com/ICLiuLi/Meowse) (formerly CatCursor4Win)（MIT）、[SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor) 与社区贡献者。第三方许可：[NOTICE.md](NOTICE.md)。
+
+感谢 [ICLiuLi/Meowse](https://github.com/ICLiuLi/Meowse) 和 [Nemo-TuTu/CatCursor-Native](https://github.com/Nemo-TuTu/CatCursor-Native)（MIT）为 v1.4 缓存、呈现、更新调度、多屏和原生交互优化提供设计参考。详见 [NOTICE.md](NOTICE.md)。

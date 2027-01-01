@@ -1,20 +1,26 @@
-# ChasePaw · Windows v1.3.0
+# ChasePaw · Windows v1.4.0 test candidate
 
 [中文 / Chinese README](README.md)
 
 ChasePaw (formerly CatCursor Rust) is an independent lightweight native Windows desktop pet, written in Rust + Win32 + Direct2D. It supports 15 live-generated animals, with no Electron, WebView2 or prerecorded animation-frame dependency.
 
-> **Repository transition:** v1.3.0 supports both the original `snowmanwa/CatCursor-Windows-rust` and the planned `snowmanwa/ChasePaw` address, verified against one immutable GitHub repository ID. Upgrade to v1.3.0 before the rename; earlier clients may need a manual official download afterwards. [Migration and compatibility notes](docs/REPOSITORY-MIGRATION-v1.3.md#english)
+> **Repository transition:** v1.3.0 supports both the original `snowmanwa/CatCursor-Windows-rust` and the current `snowmanwa/ChasePaw` address, verified against one immutable GitHub repository ID. v1.3.0 is the current stable release; earlier clients may need a manual official download. [Migration and compatibility notes](docs/REPOSITORY-MIGRATION-v1.3.md#english)
 
-## Downloads
+## v1.4.0 internal test candidate (not released)
+
+- Retains the original native animals, four-page settings, full-bake mode and cursor recovery. Adds opt-in exact on-demand disk caching, move-only DIB presentation optimization, adaptive pacing and performance-page metrics.
+- Native asset initialization and multi-monitor movement optimizations; opt-in advanced text/candidate avoidance, contextual dragging, Ctrl+Alt+P pause hotkey, capture exclusion, elastic cat wand and black-cat gait-contact pawprints. New options are off by default. Capture exclusion depends on supported Windows APIs and reports failure instead of claiming universal protection.
+- Four new life actions remain independent research and are absent from this candidate. Downloads below are the stable v1.3.0 release. Candidate validation and physical-hardware limits are separate.
+
+## Stable downloads (v1.3.0)
 
 | Download | Windows x64 | Windows ARM64 (native) |
 |---|---|---|
-| Standalone EXE | [EXE](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-x64.exe) | [EXE](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-arm64.exe) |
-| Portable ZIP | [ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-x64.zip) | [ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-arm64.zip) |
-| Per-user Setup | [Setup.exe](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-x64-Setup.exe) | [Setup.exe](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-arm64-Setup.exe) |
+| Standalone EXE | [EXE](https://github.com/snowmanwa/ChasePaw/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-x64.exe) | [EXE](https://github.com/snowmanwa/ChasePaw/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-arm64.exe) |
+| Portable ZIP | [ZIP](https://github.com/snowmanwa/ChasePaw/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-x64.zip) | [ZIP](https://github.com/snowmanwa/ChasePaw/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-arm64.zip) |
+| Per-user Setup | [Setup.exe](https://github.com/snowmanwa/ChasePaw/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-x64-Setup.exe) | [Setup.exe](https://github.com/snowmanwa/ChasePaw/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-arm64-Setup.exe) |
 
-[Release](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v1.3.0) · [Release and validation notes](docs/RELEASE-v1.3.0.md#english) · [SHA-256 checksums](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/SHA256SUMS.txt) · [Build manifest](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/build-manifest.json)
+[Release](https://github.com/snowmanwa/ChasePaw/releases/tag/v1.3.0) · [Release and validation notes](docs/RELEASE-v1.3.0.md#english) · [SHA-256 checksums](https://github.com/snowmanwa/ChasePaw/releases/download/v1.3.0/SHA256SUMS.txt) · [Build manifest](https://github.com/snowmanwa/ChasePaw/releases/download/v1.3.0/build-manifest.json)
 
 ## What's new
 
@@ -53,4 +59,6 @@ Windows + Visual Studio MSVC Build Tools + Windows SDK + Rust:
 
 Original cat character and animation engine by [@bitan_builds](https://x.com/bitan_builds). Support the original [official CatCursor site](https://www.catcursor.space/). ChasePaw is an independent community Rust port, not an official CatCursor release.
 
-[MIT](LICENSE). Thanks to [libook/CatCursor-Windows](https://github.com/libook/CatCursor-Windows), [ICLiuLi/CatCursor4Win](https://github.com/ICLiuLi/CatCursor4Win), [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor) and community contributors. See [NOTICE](NOTICE.md).
+[MIT](LICENSE). Thanks to [libook/CatCursor-Windows](https://github.com/libook/CatCursor-Windows), [ICLiuLi/Meowse](https://github.com/ICLiuLi/Meowse) (formerly CatCursor4Win), [SpaceX-Vision/CatCursor](https://github.com/SpaceX-Vision/CatCursor) and community contributors. See [NOTICE](NOTICE.md).
+
+v1.4 design references: [ICLiuLi/Meowse](https://github.com/ICLiuLi/Meowse) and [Nemo-TuTu/CatCursor-Native](https://github.com/Nemo-TuTu/CatCursor-Native), both MIT. See [NOTICE](NOTICE.md).

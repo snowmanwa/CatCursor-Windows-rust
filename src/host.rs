@@ -33,7 +33,7 @@ pub fn err(label:&str)->String{format!("{label}: {}",std::io::Error::last_os_err
 #[link(name="shell32")] extern "system" {fn Shell_NotifyIconW(op:u32,data:*mut IconData)->i32;pub fn ShellExecuteW(w:H,verb:*const u16,file:*const u16,args:*const u16,dir:*const u16,show:i32)->H;}
 #[link(name="wtsapi32")] extern "system" {fn WTSRegisterSessionNotification(w:H,flags:u32)->i32;fn WTSUnRegisterSessionNotification(w:H)->i32;}
 #[link(name="comctl32")] extern "system" {fn InitCommonControlsEx(c:*const CommonControls)->i32;}
-#[derive(Debug,Clone,Copy)] pub enum Event{Input(InputEvent,(i32,i32),f64),Menu,Pause,Quit,Repair,Resume,Display,Volume(bool,usize),Device,Mute(usize),Bake,Settings(usize,isize),Update,TrayRestart,ThemeSession{locked:bool,resume_follows:bool},ThemeSchemeChanged}
+#[derive(Debug,Clone,Copy)] pub enum Event{HotkeyPause,Input(InputEvent,(i32,i32),f64),Menu,Pause,Quit,Repair,Resume,Display,Volume(bool,usize),Device,Mute(usize),Bake,Settings(usize,isize),Update,TrayRestart,ThemeSession{locked:bool,resume_follows:bool},ThemeSchemeChanged}
 struct State{raw:Option<RawInput>,events:VecDeque<Event>}
 thread_local!{static STATE:RefCell<State>=RefCell::new(State{raw:None,events:VecDeque::new()});}
 fn push_event(q:&mut VecDeque<Event>,event:Event){
@@ -55,6 +55,7 @@ unsafe extern "system" fn wnd_proc(w:H,msg:u32,wp:usize,lp:isize)->isize{
    match msg{
     WM_INPUT=>{let pos=cursor_pos();let t=now();STATE.with(|cell|{if let Ok(mut s)=cell.try_borrow_mut(){if let (Some(raw),Some(p))=(s.raw.as_mut(),pos){let input=raw.dispatch(HRAWINPUT(lp as H),t);for e in input{push_event(&mut s.events,Event::Input(e,p,t));}}}});None},
     WM_INPUT_DEVICE_CHANGE=>{STATE.with(|cell|{if let Ok(mut s)=cell.try_borrow_mut(){if let Some(raw)=s.raw.as_mut(){raw.device_change(HANDLE(lp as H));}}});Some(0)},
+    0x0312 if crate::fun_native::is_pause_hotkey(wp,lp)=>{enqueue(Event::HotkeyPause);Some(0)},
     WM_CLOSE=>{enqueue(Event::Quit);Some(0)},WM_ENDSESSION=>{if wp!=0{enqueue(Event::Quit)}Some(0)},
     WM_DISPLAYCHANGE|WM_DPICHANGED=>{enqueue(Event::Display);None},
     // A direct cursor-scheme notification only. Never dereference the
@@ -101,6 +102,7 @@ impl Host{
   }
   Ok(host)
  }}
+ pub fn create_decoration(&self)->Result<H,String>{let w=unsafe{CreateWindowExW(WS_EX_TOOLWINDOW|OVERLAY,wide(CLASS).as_ptr(),wide("ChasePaw decoration").as_ptr(),WS_POPUP,0,0,1,1,null_mut(),null_mut(),self.instance,null_mut())};if w.is_null(){Err(err("decoration window"))}else{Ok(w)}}
  pub fn tooltip(&mut self,text:&str){if let Some(t)=self.tray.as_mut(){set_wide(&mut t.tip,text);unsafe{Shell_NotifyIconW(1,t);}}}
  pub fn restore_tray(&mut self){if let Some(t)=self.tray.as_mut(){unsafe{Shell_NotifyIconW(0,t);}}}
  pub fn repair(&self){unsafe{for w in [self.yarn,self.cat,self.dot]{if !w.is_null()&&IsWindowVisible(w)!=0{SetWindowPos(w,-1isize as H,0,0,0,0,SWP_NOCHANGE);}}}}
@@ -154,4 +156,5 @@ impl Drop for Host{fn drop(&mut self){let _=listen(false);STATE.with(|s|{let mut
  if !self.hook.is_null(){UnhookWinEvent(self.hook);}if self.wts{WTSUnRegisterSessionNotification(self.control);}if let Some(mut t)=self.tray.take(){Shell_NotifyIconW(2,&mut t);}CONTROL.store(0,Ordering::Relaxed);
  for w in [self.dot,self.cat,self.yarn,self.control]{if !w.is_null(){DestroyWindow(w);}}if self.registered{UnregisterClassW(wide(CLASS).as_ptr(),self.instance);}
 }}}
+pub fn destroy_decoration(w:H){if !w.is_null(){unsafe{DestroyWindow(w);}}}
 pub fn message(text:&str){unsafe{MessageBoxW(null_mut(),wide(text).as_ptr(),wide("ChasePaw").as_ptr(),0x10);}}

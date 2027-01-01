@@ -79,7 +79,7 @@ fn refresh_draft(draft:&mut Settings,old:&Settings,new:&Settings,live:&LiveDraft
  // replace staged preference edits. While Apply is in flight, even an edit
  // back to the old applied value counts as a new draft until its ACK arrives.
  if !pref_pending{macro_rules! adopt{($($f:ident),+)=>{$(if draft.$f==old.$f{draft.$f=new.$f;})+}}
-  adopt!(shapes,sounds,baked,updates,english,rate,auto_quiet,tight_follow,tight_sit,tight_prone,tight_wake,tight_rest,tight_dizzy,tight_board,enhanced_interaction);
+  adopt!(shapes,sounds,baked,updates,english,rate,auto_quiet,tight_follow,tight_sit,tight_prone,tight_wake,tight_rest,tight_dizzy,tight_board,enhanced_interaction,pause_hotkey,hide_capture,cat_wand,pawprints,advanced_text_avoidance,contextual_drag,cache_on_demand);
  }
  for w in 1..=4{if !live.waiting(w){set_appearance(draft,w,appearance_value(new,w).unwrap());}}
 }
@@ -92,13 +92,14 @@ pub fn encode_apply(s:&Settings)->isize{
  for(i,on)in s.tight_options().iter().enumerate(){v|=u64::from(*on)<<(23+i);}
  // Bit 32 is the opt-in interaction flag. All existing payloads decode as disabled;
  // keep bit 31 reserved and reject every other unrecognized bit. Windows builds are x64/ARM64.
- (v|((s.rate as u64)<<20)|(1<<30)|(u64::from(s.enhanced_interaction)<<32))as isize
+ let mut extra=0u64;for (i,on) in s.fun_options().into_iter().enumerate(){extra|=u64::from(on)<<(33+i);}
+ (v|((s.rate as u64)<<20)|(1<<30)|(u64::from(s.enhanced_interaction)<<32)|extra|if extra!=0{1u64<<41}else{0})as isize
 }
 pub fn decode_apply(raw:isize)->Option<Settings>{
- let v=u64::try_from(raw).ok()?;if v&!0x17fffffff!=0 || (v&(1<<30)==0 && v&!0x7fffff!=0){return None}
+ let v=u64::try_from(raw).ok()?;if v&(1u64<<37)!=0 || v&!(0x17fffffff|((0x1ffu64)<<33))!=0 || (v&(1<<30)==0 && v&!0x7fffff!=0) || ((v>>33)&0xff!=0 && v&(1u64<<41)==0){return None}
  let coat=(v&15)as u8;let size=match(v>>4)&3{0=>55,1=>78,2=>116,_=>return None};let opacity=((v>>6)&127)as u8;let ptr=((v>>13)&3)as i32;let rate=((v>>20)&3)as i32;if usize::from(coat)>=COAT_COUNT||!(10..=100).contains(&opacity)||ptr>2||rate>2{return None}
  let mut s=Settings::default();s.coat=coat;s.size=size;s.opacity=opacity;s.pointer=PointerMode::from_index(ptr);s.rate=RateMode::from_index(rate);let bit=|n:u32| (v&(1u64<<n))!=0u64;
- s.shapes=bit(15);s.sounds=bit(16);s.baked=bit(17);s.updates=bit(18);s.english=bit(19);s.auto_quiet=bit(22);if bit(30){for i in 0..7{s.set_tight_option(i,bit(23+i as u32));}s.enhanced_interaction=bit(32);}Some(s)
+ s.shapes=bit(15);s.sounds=bit(16);s.baked=bit(17);s.updates=bit(18);s.english=bit(19);s.auto_quiet=bit(22);if bit(30){for i in 0..7{s.set_tight_option(i,bit(23+i as u32));}s.enhanced_interaction=bit(32);if bit(41){for i in 0..8{s.set_fun_option(i,bit(33+i as u32));}}}Some(s)
 }
 const MAIN:&str="CatCursorRust.ModernSettings.v4";const PANEL:&str="CatCursorRust.ModernSettings.Panel.v4";
 pub const TAB_FIRST:i32=2190;pub const TAB_LAST:i32=2193;
@@ -112,7 +113,10 @@ pub const TIGHT_FIRST:i32=2180;pub const TIGHT_LAST:i32=TIGHT_FIRST+6;
 pub const ENHANCED_ID:i32=2166;
 pub const CURSOR_THEME_ID:i32=2167;pub const RESTORE_CURSOR_ID:i32=2168;pub const CURSOR_THEME_STATUS_ID:i32=2169;
 const THEME_CONTROLS:[i32;3]=[CURSOR_THEME_ID,CURSOR_THEME_STATUS_ID,RESTORE_CURSOR_ID];
-const TOGGLES:[i32;7]=[SHAPES_ID,SOUNDS_ID,BAKED_ID,QUIET_ID,STARTUP_ID,UPDATES_ID,ENHANCED_ID];
+pub const CACHE_LIVE_ID:i32=2230;pub const CACHE_INSTANT_ID:i32=2231;
+pub const EXTRA_FIRST:i32=2232;pub const EXTRA_LAST:i32=2238;const EXTRA_IDS:[i32;6]=[2232,2233,2234,2235,2237,2238];
+const CACHE_CHOICES:[i32;3]=[CACHE_LIVE_ID,BAKED_ID,CACHE_INSTANT_ID];
+const TOGGLES:[i32;6]=[SHAPES_ID,SOUNDS_ID,QUIET_ID,STARTUP_ID,UPDATES_ID,ENHANCED_ID];
 const WS_CHILD:u32=0x40000000;const WS_VISIBLE:u32=0x10000000;const WS_TABSTOP:u32=0x10000;const WS_CLIPCHILDREN:u32=0x02000000;const WS_VSCROLL:u32=0x00200000;const GWLP_USERDATA:i32=-21;
 // Move all controls without synchronous drawing or copying stale client bits.
 const LAYOUT_MOVE_FLAGS:u32=0x4|0x10|0x8|0x100; // NOZORDER | NOACTIVATE | NOREDRAW | NOCOPYBITS
@@ -323,12 +327,12 @@ unsafe fn write(dc:H,s:&str,mut r:Rect,font:H,c:u32,flags:u32){if r.w()<=0||r.h(
 const CENTER:u32=1|4|0x20|0x8000;const LEFT:u32=4|0x20|0x8000;const WRAP:u32=0x10;
 unsafe fn gradient(dc:H,r:Rect,a:u32,b:u32){let strips=32;for i in 0..strips{let c=|sh:u32|{let x=((a>>sh)&255)as i32;let y=((b>>sh)&255)as i32;(x+(y-x)*i/(strips-1))as u32};let t=r.t+r.h()*i/strips;let bot=r.t+r.h()*(i+1)/strips;solid(dc,Rect{l:r.l,t,r:r.r,b:bot},c(0)|(c(8)<<8)|(c(16)<<16));}}
 struct State{
- main:H,panel:H,owner:H,instance:H,controls:Vec<(i32,H)>,applied:Settings,draft:Settings,live:LiveDraft,theme_draft:ThemeDraft,cursor_theme_status:ThemeStatus,theme_failed:bool,reset_after_recovery:bool,pref_pending:Option<Settings>,startup_pending:Option<bool>,action_failed:bool,save_failed:bool,retry_pending:bool,startup:bool,startup_draft:bool,paused:bool,quiet:bool,hint:String,fps:Option<f64>,elapsed:f64,
+ main:H,panel:H,owner:H,instance:H,controls:Vec<(i32,H)>,applied:Settings,draft:Settings,live:LiveDraft,theme_draft:ThemeDraft,cursor_theme_status:ThemeStatus,theme_failed:bool,reset_after_recovery:bool,pref_pending:Option<Settings>,startup_pending:Option<bool>,action_failed:bool,save_failed:bool,retry_pending:bool,startup:bool,startup_draft:bool,paused:bool,quiet:bool,hint:String,fps:Option<f64>,elapsed:f64,frame_timing:Option<(f64,f64)>,disk_stats:Option<(u8,bool,u32,u64,u32)>,
  dpi:u32,icon_dpi:u32,title_icons:[H;2],dark:bool,high_contrast:bool,theme_override:Option<bool>,glass:bool,glass_wanted:bool,glass_fault:bool,glass_controls:bool,glass_override:Option<bool>,pal:Palette,font:H,small:H,bold:H,large:H,panel_brush:H,images:Vec<H>,image_bits:Vec<*const u32>,image_dc:H,mask_pet:Option<Scratch>,
  tab:Tab,scrolls:[i32;4],shell:v13::Shell,page:PageLayout,page_tab:Tab,pointer_preview:PointerPreview,cursor_previews:CursorPreviews,process_memory:Option<(usize,usize)>,memory_sampled:Option<std::time::Instant>,anim_timer:bool,scroll:i32,scroll_max:i32,total:i32,panel_w:i32,view_h:i32
 }
 impl State{
- fn new(owner:H,instance:H,s:&Settings,paused:bool,startup:bool,hint:&str)->Self{let dark=!light_system();Self{main:null_mut(),panel:null_mut(),owner,instance,controls:vec![],applied:*s,draft:*s,live:LiveDraft::default(),theme_draft:ThemeDraft::default(),cursor_theme_status:ThemeStatus::initial(s),theme_failed:false,reset_after_recovery:false,pref_pending:None,startup_pending:None,action_failed:false,save_failed:false,retry_pending:false,startup,startup_draft:startup,paused,quiet:false,hint:hint.into(),fps:None,elapsed:0.,dpi:96,icon_dpi:0,title_icons:[null_mut();2],dark,high_contrast:false,theme_override:None,glass:false,glass_wanted:false,glass_fault:false,glass_controls:true,glass_override:None,pal:Palette::get(dark),font:null_mut(),small:null_mut(),bold:null_mut(),large:null_mut(),panel_brush:null_mut(),images:vec![],image_bits:vec![],image_dc:null_mut(),mask_pet:None,tab:Tab::Appearance,scrolls:[0;4],shell:v13::shell_layout(1020,740),page:v13::appearance_layout(772),page_tab:Tab::Appearance,pointer_preview:PointerPreview::default(),cursor_previews:CursorPreviews::default(),process_memory:None,memory_sampled:None,anim_timer:false,scroll:0,scroll_max:0,total:0,panel_w:0,view_h:600}}
+ fn new(owner:H,instance:H,s:&Settings,paused:bool,startup:bool,hint:&str)->Self{let dark=!light_system();Self{main:null_mut(),panel:null_mut(),owner,instance,controls:vec![],applied:*s,draft:*s,live:LiveDraft::default(),theme_draft:ThemeDraft::default(),cursor_theme_status:ThemeStatus::initial(s),theme_failed:false,reset_after_recovery:false,pref_pending:None,startup_pending:None,action_failed:false,save_failed:false,retry_pending:false,startup,startup_draft:startup,paused,quiet:false,hint:hint.into(),fps:None,elapsed:0.,frame_timing:None,disk_stats:None,dpi:96,icon_dpi:0,title_icons:[null_mut();2],dark,high_contrast:false,theme_override:None,glass:false,glass_wanted:false,glass_fault:false,glass_controls:true,glass_override:None,pal:Palette::get(dark),font:null_mut(),small:null_mut(),bold:null_mut(),large:null_mut(),panel_brush:null_mut(),images:vec![],image_bits:vec![],image_dc:null_mut(),mask_pet:None,tab:Tab::Appearance,scrolls:[0;4],shell:v13::shell_layout(1020,740),page:v13::appearance_layout(772),page_tab:Tab::Appearance,pointer_preview:PointerPreview::default(),cursor_previews:CursorPreviews::default(),process_memory:None,memory_sampled:None,anim_timer:false,scroll:0,scroll_max:0,total:0,panel_w:0,view_h:600}}
  // Load exact small/large raster sizes from the existing multi-resolution ICO.
  // These LoadImageW handles are owned, not LR_SHARED; replace only after the
  // HWND accepts the new icon, and release them when the settings window closes.
@@ -408,9 +412,10 @@ impl State{
   for i in 0..3{self.make(self.panel,POINTER_FIRST+i,"BUTTON","",WS_TABSTOP|0xb)?;}
   self.make(self.panel,SHAPES_ID,"BUTTON","",WS_TABSTOP|0xb)?;
   for id in pointer_page::SIZE_FIRST..=pointer_page::SIZE_LAST{self.make(self.panel,id,"BUTTON","",WS_TABSTOP|0xb)?;}
+  for id in EXTRA_IDS{self.make(self.panel,id,"BUTTON","",WS_TABSTOP|0xb)?;}
   for id in TIGHT_FIRST..=TIGHT_LAST{self.make(self.panel,id,"BUTTON","",WS_TABSTOP|0xb)?;}
   for i in 0..3{self.make(self.panel,RATE_FIRST+i,"BUTTON","",WS_TABSTOP|0xb)?;}
-  for id in [BAKED_ID,STARTUP_ID,UPDATES_ID]{self.make(self.panel,id,"BUTTON","",WS_TABSTOP|0xb)?;}
+  for id in [CACHE_LIVE_ID,BAKED_ID,CACHE_INSTANT_ID,STARTUP_ID,UPDATES_ID]{self.make(self.panel,id,"BUTTON","",WS_TABSTOP|0xb)?;}
   for id in FOOTER_TOGGLES{self.make(self.main,id,"BUTTON","",WS_TABSTOP|0xb)?;}
   // Keep actual native combo and string list for accessibility and input.
   self.make(self.main,LANGUAGE_ID,"COMBOBOX","",WS_TABSTOP|3|0x10|0x200|WS_VSCROLL)?;
@@ -431,7 +436,8 @@ impl State{
   POINTER_FIRST..=2122=>[self.tr("激光光标","Laser cursor"),self.tr("系统指针","System pointer"),self.tr("系统+红点","Pointer + dot")][(id-POINTER_FIRST)as usize].into(),
   SIZE_FIRST..=2132=>["55","78","116"][(id-SIZE_FIRST)as usize].into(),
   RATE_FIRST..=2142=>[self.tr("自动高刷","Auto refresh"),"60 FPS","30 FPS"][(id-RATE_FIRST)as usize].into(),
-  SHAPES_ID=>self.tr("自适应指针形状","Adaptive pointer shapes").into(),SOUNDS_ID=>self.tr("宠物音效","Animal sounds").into(),BAKED_ID=>self.tr("帧烘焙缓存（低 CPU）","Local baked frames (Low CPU)").into(),QUIET_ID=>self.tr("全屏 / 游戏自动静默","Auto-Quiet in Fullscreen/Games").into(),STARTUP_ID=>self.tr("开机静默自启","Launch silently at login").into(),
+  SHAPES_ID=>self.tr("自适应指针形状","Adaptive pointer shapes").into(),SOUNDS_ID=>self.tr("宠物音效","Animal sounds").into(),CACHE_LIVE_ID=>self.tr("实时渲染（不落盘）","Live render (no disk cache)").into(),BAKED_ID=>self.tr("完整帧烘焙（低 CPU）","Full frame bake (low CPU)").into(),CACHE_INSTANT_ID=>self.tr("即时按需缓存","On-demand disk cache").into(),EXTRA_FIRST..=EXTRA_LAST if EXTRA_IDS.contains(&id)=>[
+   self.tr("暂停快捷键 Ctrl+Alt+P","Pause hotkey Ctrl+Alt+P"),self.tr("录屏时隐藏宠物","Exclude pet from supported capture"),self.tr("弹性逗猫棒","Elastic cat wand"),self.tr("真实落脚爪印","Gait contact pawprints"),"",self.tr("增强文字与候选框避让","Advanced text/context avoidance"),self.tr("情境拖拽识别","Context-sensitive dragging")][(id-EXTRA_FIRST)as usize].into(),QUIET_ID=>self.tr("全屏 / 游戏自动静默","Auto-Quiet in Fullscreen/Games").into(),STARTUP_ID=>self.tr("开机静默自启","Launch silently at login").into(),
   TIGHT_FIRST..=TIGHT_LAST=>[
    self.tr("紧密跟随","Tight Follow"),
    self.tr("坐姿后直接跟随","Follow Directly After Sitting"),
@@ -445,13 +451,13 @@ impl State{
    ENHANCED_ID=>self.tr("互动增强（实验）","Enhanced interactions (experimental)").into(),UPDATES_ID=>self.tr("更新提醒","Update notifications").into(),RESET_ID=>self.tr("恢复默认","Reset defaults").into(),APPLY_ID=>if self.save_failed&&preferences_equal(&self.draft,&self.applied){self.tr("重试保存","Retry save").into()}else{self.tr("应用","Apply").into()},PREVIEW_ID=>self.tr("试听音效","Test sound").into(),PAUSE_ID=>if self.paused{self.tr("恢复","Resume").into()}else{self.tr("暂停","Pause").into()},_=>String::new()}}
  fn on(&self,id:i32)->bool{match id{
   TAB_FIRST..=TAB_LAST=>id==TAB_FIRST+self.tab.index()as i32,
-  pointer_page::ROLE_FIRST..=pointer_page::ROLE_LAST|pointer_page::SIZE_FIRST..=pointer_page::SIZE_LAST=>self.pointer_preview.is_selected(id),CARD_FIRST..=CARD_LAST=>self.draft.coat as i32==id-CARD_FIRST,POINTER_FIRST..=2122=>self.draft.pointer as i32==id-POINTER_FIRST,SIZE_FIRST..=2132=>id==SIZE_FIRST+match self.draft.size{55=>0,116=>2,_=>1},RATE_FIRST..=2142=>self.draft.rate as i32==id-RATE_FIRST,SHAPES_ID=>self.draft.shapes,SOUNDS_ID=>self.draft.sounds,BAKED_ID=>self.draft.baked,QUIET_ID=>self.draft.auto_quiet,STARTUP_ID=>self.startup_draft,UPDATES_ID=>self.draft.updates,ENHANCED_ID=>self.draft.enhanced_interaction,CURSOR_THEME_ID=>self.draft.cursor_theme,TIGHT_FIRST..=TIGHT_LAST=>self.draft.tight_options()[(id-TIGHT_FIRST)as usize],_=>false}}
+  pointer_page::ROLE_FIRST..=pointer_page::ROLE_LAST|pointer_page::SIZE_FIRST..=pointer_page::SIZE_LAST=>self.pointer_preview.is_selected(id),CARD_FIRST..=CARD_LAST=>self.draft.coat as i32==id-CARD_FIRST,POINTER_FIRST..=2122=>self.draft.pointer as i32==id-POINTER_FIRST,SIZE_FIRST..=2132=>id==SIZE_FIRST+match self.draft.size{55=>0,116=>2,_=>1},RATE_FIRST..=2142=>self.draft.rate as i32==id-RATE_FIRST,SHAPES_ID=>self.draft.shapes,SOUNDS_ID=>self.draft.sounds,CACHE_LIVE_ID=>self.draft.cache_mode()==0,BAKED_ID=>self.draft.cache_mode()==1,CACHE_INSTANT_ID=>self.draft.cache_mode()==2,EXTRA_FIRST..=EXTRA_LAST if EXTRA_IDS.contains(&id)=>self.draft.fun_options()[(id-EXTRA_FIRST)as usize],QUIET_ID=>self.draft.auto_quiet,STARTUP_ID=>self.startup_draft,UPDATES_ID=>self.draft.updates,ENHANCED_ID=>self.draft.enhanced_interaction,CURSOR_THEME_ID=>self.draft.cursor_theme,TIGHT_FIRST..=TIGHT_LAST=>self.draft.tight_options()[(id-TIGHT_FIRST)as usize],_=>false}}
  fn access_name(&self,id:i32)->String{
   let label=if id==OPACITY_ID{self.tr("透明度","Opacity").into()}else{self.label(id)};
   // The owner's painted text remains unchanged. Supply the native control name
   // with its current state instead of leaving an owner-drawn switch ambiguous.
-  if id==CURSOR_THEME_ID||TOGGLES.contains(&id)||(TIGHT_FIRST..=TIGHT_LAST).contains(&id){format!("{}: {}",label,if self.on(id){self.tr("开启","On")}else{self.tr("关闭","Off")})}
-  else if (CARD_FIRST..=CARD_LAST).contains(&id)||(POINTER_FIRST..=POINTER_FIRST+2).contains(&id)||(SIZE_FIRST..=SIZE_FIRST+2).contains(&id)||(RATE_FIRST..=RATE_FIRST+2).contains(&id)||(TAB_FIRST..=TAB_LAST).contains(&id)||(pointer_page::ROLE_FIRST..=pointer_page::ROLE_LAST).contains(&id)||(pointer_page::SIZE_FIRST..=pointer_page::SIZE_LAST).contains(&id){if self.on(id){format!("{}: {}",label,self.tr("已选","Selected"))}else{label}}
+  if id==CURSOR_THEME_ID||TOGGLES.contains(&id)||(TIGHT_FIRST..=TIGHT_LAST).contains(&id)||EXTRA_IDS.contains(&id){format!("{}: {}",label,if self.on(id){self.tr("开启","On")}else{self.tr("关闭","Off")})}
+  else if CACHE_CHOICES.contains(&id)||(CARD_FIRST..=CARD_LAST).contains(&id)||(POINTER_FIRST..=POINTER_FIRST+2).contains(&id)||(SIZE_FIRST..=SIZE_FIRST+2).contains(&id)||(RATE_FIRST..=RATE_FIRST+2).contains(&id)||(TAB_FIRST..=TAB_LAST).contains(&id)||(pointer_page::ROLE_FIRST..=pointer_page::ROLE_LAST).contains(&id)||(pointer_page::SIZE_FIRST..=pointer_page::SIZE_LAST).contains(&id){if self.on(id){format!("{}: {}",label,self.tr("已选","Selected"))}else{label}}
   else{label}
  }
  unsafe fn sync_name(&self,id:i32){let h=self.child(id);if !h.is_null(){SetWindowTextW(h,wide(&self.access_name(id)).as_ptr());}}
@@ -639,7 +645,7 @@ impl State{
    return
   }
   match id{CARD_FIRST..=CARD_LAST=>{self.live_change(1,(id-CARD_FIRST)as isize);return},POINTER_FIRST..=2122=>{self.live_change(4,(id-POINTER_FIRST)as isize);return},SIZE_FIRST..=2132=>{self.live_change(2,[55,78,116][(id-SIZE_FIRST)as usize]);return},RATE_FIRST..=2142=>self.draft.rate=RateMode::from_index(id-RATE_FIRST),
-  SHAPES_ID if self.draft.pointer==PointerMode::Laser=>self.draft.shapes=!self.draft.shapes,SOUNDS_ID=>self.draft.sounds=!self.draft.sounds,BAKED_ID=>self.draft.baked=!self.draft.baked,QUIET_ID=>self.draft.auto_quiet=!self.draft.auto_quiet,STARTUP_ID=>self.startup_draft=!self.startup_draft,UPDATES_ID=>self.draft.updates=!self.draft.updates,ENHANCED_ID=>self.draft.enhanced_interaction=!self.draft.enhanced_interaction,
+  SHAPES_ID if self.draft.pointer==PointerMode::Laser=>self.draft.shapes=!self.draft.shapes,SOUNDS_ID=>self.draft.sounds=!self.draft.sounds,CACHE_LIVE_ID=>self.draft.set_cache_mode(0),BAKED_ID=>self.draft.set_cache_mode(1),CACHE_INSTANT_ID=>self.draft.set_cache_mode(2),EXTRA_FIRST..=EXTRA_LAST if EXTRA_IDS.contains(&id)=>{let i=(id-EXTRA_FIRST)as usize;self.draft.set_fun_option(i,!self.draft.fun_options()[i]);},QUIET_ID=>self.draft.auto_quiet=!self.draft.auto_quiet,STARTUP_ID=>self.startup_draft=!self.startup_draft,UPDATES_ID=>self.draft.updates=!self.draft.updates,ENHANCED_ID=>self.draft.enhanced_interaction=!self.draft.enhanced_interaction,
   TIGHT_FIRST..=TIGHT_LAST if self.draft.tight_available()&&(id==TIGHT_FIRST||self.draft.tight_follow)=>{let i=(id-TIGHT_FIRST)as usize;self.draft.set_tight_option(i,!self.draft.tight_options()[i]);},
   CURSOR_THEME_ID=>{let op=if self.draft.cursor_theme{ThemeOp::Disable}else{ThemeOp::Enable};self.request_cursor_theme(op);return},RESTORE_CURSOR_ID=>{self.request_cursor_theme(ThemeOp::Recover);return},
   RESET_ID=>{if self.theme_draft.pending.is_some(){return}let recover=self.draft.cursor_theme||matches!(self.cursor_theme_status,ThemeStatus::Active|ThemeStatus::Conflict|ThemeStatus::RecoveryFailed);if recover{if self.request_cursor_theme(ThemeOp::Recover){self.reset_after_recovery=true;}return}self.reset_defaults();},
@@ -666,7 +672,7 @@ impl State{
   if !preferences_equal(&old_view,&self.draft)||old_applied.sounds!=s.sounds||old_startup!=self.startup_draft||old_paused!=paused||old_ready!=self.apply_ready()||old_dirty!=self.dirty(){self.sync();return}
   for w in 1..=4{if appearance_value(&old_view,w)!=appearance_value(&self.draft,w){self.sync_appearance(w,&old_view);}}
   if old_view.cursor_theme!=self.draft.cursor_theme{self.sync_cursor_theme();}
-  if info_changed||old_applied.coat!=s.coat||old_applied.pointer!=s.pointer||old_applied.baked!=s.baked{InvalidateRect(self.main,null(),0);if self.tab==Tab::Performance{if info_changed{self.invalidate_dynamic(DynamicField::CacheStatus);}if old_applied.baked!=s.baked{self.invalidate_dynamic(DynamicField::RenderMode);}}}
+  if info_changed||old_applied.coat!=s.coat||old_applied.pointer!=s.pointer||old_applied.cache_mode()!=s.cache_mode(){InvalidateRect(self.main,null(),0);if self.tab==Tab::Performance{if info_changed{self.invalidate_dynamic(DynamicField::CacheStatus);}if old_applied.cache_mode()!=s.cache_mode(){self.invalidate_dynamic(DynamicField::RenderMode);}}}
  }
 }
 impl Drop for State{fn drop(&mut self){unsafe{for h in self.title_icons{if !h.is_null(){DestroyIcon(h);}}for h in self.images.drain(..){DeleteObject(h);}if !self.image_dc.is_null(){DeleteDC(self.image_dc);}for h in [self.font,self.small,self.bold,self.large,self.panel_brush]{if !h.is_null(){DeleteObject(h);}}}}}
@@ -717,7 +723,9 @@ impl State{
    DynamicField::PrivateMemory=>write(dc,&mib_text(self.process_memory.map(|m|m.0)),a,self.large,p.text,CENTER),
    DynamicField::WorkingSet=>write(dc,&mib_text(self.process_memory.map(|m|m.1)),a,self.large,p.text,CENTER),
    DynamicField::CacheStatus=>write(dc,if self.hint.is_empty(){self.tr("无缓存状态报告","No cache status reported")}else{&self.hint},a,self.small,p.muted,WRAP),
-   DynamicField::RenderMode=>write(dc,if self.applied.baked{self.tr("已应用偏好：启用帧缓存","Applied preference: baked cache")}else{self.tr("已应用偏好：实时渲染","Applied preference: live render")},a,self.small,p.text,WRAP),
+   DynamicField::RenderMode=>write(dc,match self.applied.cache_mode(){1=>self.tr("已应用：完整烘焙","Applied: full bake"),2=>self.tr("已应用：即时按需缓存","Applied: on-demand cache"),_=>self.tr("已应用：实时渲染","Applied: live render")},a,self.small,p.text,WRAP),
+   DynamicField::FrameP95|DynamicField::FrameMax=>{let ms=self.frame_timing.map(|v|if field==DynamicField::FrameP95{v.0}else{v.1});write(dc,&ms.map(|v|format!("{v:.2} ms")).unwrap_or_else(||"—".into()),a,self.large,p.text,CENTER);},
+   DynamicField::DiskCacheStatus=>{let t=match self.disk_stats{Some((0,_,_,_,_))=>self.tr("实时模式 · 不使用磁盘帧缓存","Live mode · no disk frame cache").into(),Some((1,true,frames,bytes,pending))=>format!("{}: {frames} / {:.2} MiB · {} {pending}",self.tr("完整缓存","Complete cache"),bytes as f64/1048576.,self.tr("等待","Pending")),Some((2,true,frames,bytes,pending))=>format!("{}: {frames} / {:.2} MiB · {} {pending}",self.tr("即时索引记录","On-demand index records"),bytes as f64/1048576.,self.tr("等待","Pending")),Some((_,false,_,_,pending))=>format!("{} · {} {pending}",self.tr("索引尚未就绪","Index not ready"),self.tr("等待","Pending")),_=>"—".into()};write(dc,&t,a,self.small,p.text,WRAP);},
   }}
  }
  // NM_CUSTOMDRAW only paints the native opacity trackbar. Drag, keyboard,
@@ -773,7 +781,7 @@ impl State{
    write(d.dc,label,Rect::new(s.r+self.px(4),r.t,(r.r-s.r-self.px(4)).max(0),r.h()),self.small,if disabled{p.disabled}else{p.text},LEFT);
    return
   }
-  if id==CURSOR_THEME_ID||TOGGLES.contains(&id)||(TIGHT_FIRST..=TIGHT_LAST).contains(&id){solid(d.dc,r,p.surface);rounded(d.dc,r.inset(1),if pressed{p.card}else{p.surface},if focus{p.accent}else{p.surface},self.px(7),1);let tcol=if disabled{p.disabled}else{p.text};write(d.dc,&self.label(id),Rect::new(r.l+self.px(8),r.t+if id==CURSOR_THEME_ID{self.px(4)}else{0},r.w()-self.px(62),r.h()-if id==CURSOR_THEME_ID{self.px(8)}else{0}),self.font,tcol,if id==CURSOR_THEME_ID||self.dip(r.w())<360||(TIGHT_FIRST..=TIGHT_LAST).contains(&id){WRAP}else{LEFT});
+  if id==CURSOR_THEME_ID||TOGGLES.contains(&id)||(TIGHT_FIRST..=TIGHT_LAST).contains(&id)||EXTRA_IDS.contains(&id){solid(d.dc,r,p.surface);rounded(d.dc,r.inset(1),if pressed{p.card}else{p.surface},if focus{p.accent}else{p.surface},self.px(7),1);let tcol=if disabled{p.disabled}else{p.text};write(d.dc,&self.label(id),Rect::new(r.l+self.px(8),r.t+if id==CURSOR_THEME_ID{self.px(4)}else{0},r.w()-self.px(62),r.h()-if id==CURSOR_THEME_ID{self.px(8)}else{0}),self.font,tcol,if id==CURSOR_THEME_ID||self.dip(r.w())<360||(TIGHT_FIRST..=TIGHT_LAST).contains(&id){WRAP}else{LEFT});
    let ww=self.px(40);let hh=self.px(20);let q=Rect::new(r.r-ww-self.px(9),r.t+(r.h()-hh)/2,ww,hh);let switch=if selected&&!disabled{p.accent}else{p.border};rounded(d.dc,q,switch,switch,hh,1);let n=hh-self.px(6);let xx=if selected{q.r-n-self.px(3)}else{q.l+self.px(3)};dot(d.dc,Rect::new(xx,q.t+self.px(3),n,n),if disabled{p.disabled}else if self.high_contrast{if selected{GetSysColor(14)}else{p.base}}else{rgb(255,255,255)});return
   }
   let prim=id==APPLY_ID&&!disabled;let b=if prim{p.accent}else if selected{p.selected}else if pressed{p.base2}else{p.card};solid(d.dc,r,p.surface);rounded(d.dc,r.inset(1),b,if selected||prim{p.accent}else{focus_color},self.px(9),1);let c=if prim&&!mask_pass(){if self.high_contrast{GetSysColor(14)}else{rgb(32,35,40)}}else if disabled{p.disabled}else{p.text};write(d.dc,&self.label(id),r.inset(self.px(3)),self.small,c,CENTER);
@@ -924,6 +932,8 @@ impl SettingsWindow{
  pub fn ack_save(&mut self,failed:bool){if let Inner::Modern(w)=&mut self.inner{w.update_save(failed,true);}}
  pub fn ack_startup(&mut self,value:bool){if let Inner::Modern(w)=&mut self.inner{w.ack_startup(value);}}
  pub fn set_status(&mut self,fps:Option<f64>,elapsed:f64,quiet:bool){if let Inner::Modern(w)=&mut self.inner{w.status(fps,elapsed,quiet)}}
+ pub fn set_frame_timing(&mut self,timing:Option<(f64,f64)>){if let Inner::Modern(w)=&mut self.inner{if w.is_open(){let mut s=w.state.borrow_mut();let value=timing.filter(|(a,b)|a.is_finite()&&b.is_finite()&&*a>=0.&&*a<=*b);if value!=s.frame_timing{s.frame_timing=value;if s.tab==Tab::Performance{unsafe{s.invalidate_dynamic(DynamicField::FrameP95);s.invalidate_dynamic(DynamicField::FrameMax);}}}}}}
+ pub fn set_disk_cache_status(&mut self,mode:u8,index_ready:bool,frames:u32,bytes:u64,pending:u32){if let Inner::Modern(w)=&mut self.inner{if w.is_open(){let mut s=w.state.borrow_mut();let value=(mode<=2).then_some((mode,index_ready,frames,bytes,pending));if value!=s.disk_stats{s.disk_stats=value;if s.tab==Tab::Performance{unsafe{s.invalidate_dynamic(DynamicField::DiskCacheStatus);}}}}}}
  /// Isolated screenshot QA only; changes no global OS theme preference.
  #[doc(hidden)]pub fn set_theme_for_test(&mut self,dark:bool){if let Inner::Modern(w)=&mut self.inner{w.theme_override(dark)}}
  #[doc(hidden)]pub fn glass_alpha_probe_for_test(&self)->Vec<GlassAudit>{match &self.inner{Inner::Modern(w)=>unsafe{w.state.borrow().audit_glass()},_=>Vec::new()}}
@@ -1149,9 +1159,14 @@ impl SettingsWindow{
    click(&win,TAB_FIRST+2);verify_page(&win,Tab::Interaction);assert!(win.accepts_cursor_theme_request(n,op));
    win.ack_cursor_theme(n,&settings,ThemeOutcome::Cancelled,ThemeStatus::Off);assert!(!win.accepts_cursor_theme_request(n,op));
    assert!(!page_state(&win).anim_timer);
+   for id in EXTRA_IDS{assert!(!page_state(&win).on(id));click(&win,id);assert!(page_state(&win).on(id));assert!(message(owner.0).is_none(),"extra must stay staged");}
    click(&win,ENHANCED_ID);assert!(message(owner.0).is_none());assert_ne!(page_state(&win).draft.enhanced_interaction,settings.enhanced_interaction);
    click(&win,TAB_FIRST+3);verify_page(&win,Tab::Performance);assert!(page_state(&win).process_memory.is_some());assert!(message(owner.0).is_none());
-   click(&win,APPLY_ID);let (a,data)=message(owner.0).unwrap();assert_eq!(a,APPLY_MODERN);let draft=decode_apply(data).unwrap();assert_ne!(draft.enhanced_interaction,settings.enhanced_interaction);settings=settings.with_preferences_from(draft);win.ack_preferences(&settings);
+   click(&win,EXTRA_FIRST);assert!(message(owner.0).is_none(),"hidden extra must not mutate");
+   for (mode,id) in [(1,BAKED_ID),(0,CACHE_LIVE_ID),(2,CACHE_INSTANT_ID)]{click(&win,id);assert_eq!(page_state(&win).draft.cache_mode(),mode);assert_eq!(CACHE_CHOICES.iter().filter(|id|page_state(&win).on(**id)).count(),1);}
+   win.set_frame_timing(Some((12.5,18.75)));assert_eq!(page_state(&win).frame_timing,Some((12.5,18.75)));win.set_frame_timing(Some((20.,10.)));assert!(page_state(&win).frame_timing.is_none());
+   win.set_disk_cache_status(2,true,33,1024,4);assert_eq!(page_state(&win).disk_stats,Some((2,true,33,1024,4)));
+   click(&win,APPLY_ID);let (a,data)=message(owner.0).unwrap();assert_eq!(a,APPLY_MODERN);let draft=decode_apply(data).unwrap();assert_ne!(draft.enhanced_interaction,settings.enhanced_interaction);assert_eq!(draft.fun_options(),[true,true,true,true,false,true,true,true]);assert_eq!(draft.cache_mode(),2);settings=settings.with_preferences_from(draft);win.ack_preferences(&settings);assert_eq!(page_state(&win).applied.fun_options(),[true,true,true,true,false,true,true,true]);
    // Compact right panel and actual scrollbar, then leave/return without
    // allowing focus to pull a hidden page into view.
    SetWindowPos(win.hwnd().0,null_mut(),20,20,520,440,0x4|0x10);
@@ -1193,4 +1208,10 @@ impl SettingsWindow{
    assert_eq!(page_state(&win).cursor_previews.stats().image_count,0,"close releases preview storage immediately");
   }
  }
+}
+
+#[cfg(test)]mod v14_apply_tests{use super::*;
+ #[test]fn extra_payload_has_explicit_marker_and_old_defaults(){let old=Settings::default();let p=encode_apply(&old);assert_eq!((p as u64)>>33,0);assert_eq!(decode_apply(p),Some(old));
+ assert!(decode_apply(encode_apply(&old)|(1isize<<37)|(1isize<<41)).is_none());for i in [0,1,2,3,5,6,7]{let mut s=old;s.set_fun_option(i,true);let p=encode_apply(&s);assert_eq!(decode_apply(p),Some(s));assert!(decode_apply(p&!(1isize<<41)).is_none());assert!(decode_apply(p|(1isize<<42)).is_none());}
+ let mut s=old;for i in 0..8{s.set_fun_option(i,true);}assert_eq!(decode_apply(encode_apply(&s)),Some(s));}
 }
