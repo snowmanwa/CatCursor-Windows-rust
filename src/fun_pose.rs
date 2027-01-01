@@ -7,7 +7,7 @@ pub enum Action { Pounce, Groom, TailChase, WallScratch }
 impl Action {
  pub const ALL:[Self;4]=[Self::Pounce,Self::Groom,Self::TailChase,Self::WallScratch];
  pub fn key(self)->&'static str { match self{Self::Pounce=>"pounce",Self::Groom=>"groom",Self::TailChase=>"tail-chase",Self::WallScratch=>"wall-stretch"} }
- pub fn duration(self)->f64 {match self{Self::Pounce=>1.30,Self::Groom=>5.9,Self::TailChase=>3.1,Self::WallScratch=>1.85}}
+ pub fn duration(self)->f64 {match self{Self::Pounce=>1.30,Self::Groom=>5.9,Self::TailChase=>4.0,Self::WallScratch=>1.85}}
 }
 /// At first only the actual classic black-cat rig is certified. No pretending a
 /// dog, rabbit or a species-specific resting body can use the same joints.
@@ -38,14 +38,16 @@ pub fn pose(base:&[f64;70],coat:u8,action:Action,progress:f64)->Option<[f64;70]>
 }
 
 #[path="fun_pose_pounce.rs"]mod pounce;
-/// These two research actions must use the physical world trajectory. Tail
-/// is still fail-closed until its own coupled stance/catch solver is ready.
+#[path="fun_pose_tail.rs"]mod tail;
+/// Both experimental moving actions use the same physical world trajectory.
 pub(crate) fn pose_with_trajectory(base:&[f64;70],coat:u8,path:&crate::motion::FunTrajectory,u:f64)->Result<[f64;70],String>{
  match path.kind{
   crate::motion::PathKind::Pounce=>pounce::pose_with_trajectory(base,coat,path,u),
-  crate::motion::PathKind::TailChase=>Err("natural tail chase contact solver not implemented".into())
+  crate::motion::PathKind::TailChase=>tail::pose_with_trajectory(base,coat,path,u)
  }
 }
+#[cfg(test)]
+pub(crate) fn natural_tail_proof(base:&[f64;70],actual:&[f64;70],spec:&crate::rig_engine::AnimalSpec,path:&crate::motion::FunTrajectory,u:f64)->Result<serde_json::Value,String>{tail::proof(base,actual,spec,path,u)}
 #[cfg(test)]
 pub(crate) fn pounce_diagnostic_pose(base:&[f64;70],path:&crate::motion::FunTrajectory,u:f64)->Result<[f64;70],String>{pounce::diagnostic_pose(base,path,u)}
 #[cfg(test)]
