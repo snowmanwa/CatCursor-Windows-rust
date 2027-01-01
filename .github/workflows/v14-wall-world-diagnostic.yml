@@ -1,0 +1,19 @@
+name: v1.4 wall right-side focused diagnostic
+on:
+  push:
+    branches: [qa/v14-wall-world-diagnostic]
+permissions:
+  contents: read
+jobs:
+  right:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exact prior wall failure and crop-derived inset
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          & ./tools/init-msvc.ps1 -TargetArch x64
+          cargo test --locked --release --bin CatCursorRust v14_wall_failure_diag -- --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0){throw 'wall diagnostic not passed'}

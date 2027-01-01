@@ -123,12 +123,13 @@ impl Motion{
   let f=gait_envelope::Footprint::from_frame(frame.x,frame.y,frame.width,frame.height)?;
   let (edge,top)=frame.placement_geometry();let radius=12.*self.pointer_dpi(screen)+0.5;let top_limit=(screen.top as f64+44.*self.dpi-f64::from(top)).max(screen.top as f64-f.top).ceil();let bottom_limit=(screen.bottom as f64-f.bottom).floor();
   let xr=x.round();
-  if xr+f.left<screen.left as f64||xr+f.right>screen.right as f64||top_limit>bottom_limit{return None;}
+  if xr+f.left<screen.left as f64||xr+f.right>screen.right as f64||top_limit>bottom_limit{#[cfg(test)] eprintln!("WALL_GOAL_CROP_REJECT x={x:.6} world_crop=({}, {}) screen=({}, {}) y_limits=({top_limit},{bottom_limit})",xr+f.left,xr+f.right,screen.left,screen.right);return None;}
   let ys=[origin.1.clamp(top_limit,bottom_limit),(p.1-radius-f.bottom-2.).floor().clamp(top_limit,bottom_limit),(p.1+radius-f.top+2.).ceil().clamp(top_limit,bottom_limit)];
   let mut best=None;let mut cost=f64::INFINITY;
   for y in ys{let yr=y.round();let nearest=edge.iter().map(|&(u,v)|(xr+f64::from(u)-p.0).hypot(yr+f64::from(v)-p.1)).fold(f64::INFINITY,f64::min);
    let dx=(xr+f.left-p.0).max(p.0-xr-f.right).max(0.);let dy=(yr+f.top-p.1).max(p.1-yr-f.bottom).max(0.);
    let dist=(x-origin.0).hypot(y-origin.1);
+   #[cfg(test)] eprintln!("WALL_GOAL_Y side_target_x={x:.3} y={y:.3} edge_clear={nearest:.3} rect_clear={:.3} delta={dist:.3} radius={radius:.3}",dx.hypot(dy));
    if nearest.is_finite()&&nearest>=radius+0.75&&dx.hypot(dy)>=radius+0.75&&dist<=160.*self.dpi&&dist<cost{best=Some((x,y));cost=dist;}
   }
   best
@@ -140,7 +141,7 @@ impl Motion{
   let q=gait_envelope::resolve_bounded(edge,f,f64::from(top),p,legacy,radius,min_top,screen,self.placement_side);
   let progress=(t-fun.start)/fun.action.duration();let wall_contact=fun.wall_side!=0&&(0.30..=0.78).contains(&progress);
   let tolerance=if wall_contact{1.0}else{8.*self.dpi};
-  if !q.fully_visible||(q.anchor.0-a.0).hypot(q.anchor.1-a.1)>tolerance{return None;}
+  if !q.fully_visible||(q.anchor.0-a.0).hypot(q.anchor.1-a.1)>tolerance{#[cfg(test)] if fun.wall_side!=0{eprintln!("WALL_DISPLAY_CANCEL side={} t={t:.6} progress={progress:.6} a={a:?} safe={:?} visible={} correction={:.6} tolerance={tolerance:.3} crop=({}, {}, {}, {}) p={p:?} goal={:?}",fun.wall_side,q.anchor,q.fully_visible,(q.anchor.0-a.0).hypot(q.anchor.1-a.1),frame.x,frame.y,frame.width,frame.height,fun.wall_goal);}return None;}
   self.placement_side=Some(q.side);Some(q.anchor)
  }
  fn display_exact_frame(&mut self,frame:&Frame,screen:Screen,p:(f64,f64),force_bounded:bool)->(f64,f64){
