@@ -75,6 +75,7 @@ impl MotionFrames for FrameCache{
  fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{FrameCache::frame(self,id,scale)}
  fn gait_pose(&mut self,id:u32,scale:f64)->Result<[f64;70],String>{FrameCache::gait_pose(self,id,scale)}
  fn smoothed_frame(&mut self,id:u32,pose:&[f64;70],scale:f64)->Result<Rc<Frame>,String>{FrameCache::smoothed_frame(self,id,pose,scale)}
+ fn natural_fun_pose(&mut self,base:&[f64;70],coat:u8,path:&crate::motion::FunTrajectory,u:f64)->Result<[f64;70],String>{crate::fun_pose::pose_with_trajectory(base,coat,path,u)}
  fn end_transition(&mut self){self.end_gait_transition();}
 }
 pub struct Pet{motion:Motion,cache:FrameCache,audio:AudioPlayer,cat:Layer,yarn:Layer,settings:Settings,audible:bool,settled:Option<SettledFrame>,settled_reused:bool,fade:TextFade,fade_deadline:Option<f64>,last_role_sample:Option<f64>,fade_suspended_no_dib:bool,fun_frame:Option<crate::fun_features::FunFrame>}

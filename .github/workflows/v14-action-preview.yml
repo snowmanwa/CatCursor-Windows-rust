@@ -1,4 +1,4 @@
-name: Native Seated Grooming Reference Study
+name: Native Short-Pounce Foot Contact Research
 on:
   push:
     branches:
@@ -6,13 +6,13 @@ on:
 permissions:
   contents: read
 jobs:
-  groom-only:
+  pounce-only:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
         with:
           lfs: true
-      - name: Three planted paws and both true face contacts
+      - name: Real rig stance, push, flight, landing across five cases
         shell: pwsh
         run: |
           $sdk = 'C:\Program Files (x86)\Windows Kits\10'
@@ -20,9 +20,9 @@ jobs:
           $version = $rc.Directory.Parent.Name
           $env:CATCURSOR_RC = $rc.FullName
           $env:INCLUDE = "$sdk\Include\$version\um;$sdk\Include\$version\shared;$sdk\Include\$version\ucrt;" + $env:INCLUDE
-          cargo test --release --locked --bin CatCursorRust groom_actual_muzzle_contact_has_no_tangent_plane_penetration -- --nocapture
+          cargo test --release --locked --bin CatCursorRust pounce_geometry_samples -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Real pink tongue in both repeated lick cycles
+      - name: Real planner to native Motion to actual physical landing
         if: always()
         shell: pwsh
         run: |
@@ -31,43 +31,17 @@ jobs:
           $version = $rc.Directory.Parent.Name
           $env:CATCURSOR_RC = $rc.FullName
           $env:INCLUDE = "$sdk\Include\$version\um;$sdk\Include\$version\shared;$sdk\Include\$version\ucrt;" + $env:INCLUDE
-          cargo test --release --locked --bin CatCursorRust actual_pink_tongue_remains_visible_during_paw_contact -- --nocapture
+          $env:CHASEPAW_FUN_WORLD_DIR = Join-Path $PWD 'native-pounce-world'
+          cargo test --release --locked --bin CatCursorRust pounce_real_world_native_preview -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Original native 120 grooming frames only
-        if: always()
-        shell: pwsh
-        run: |
-          $sdk = 'C:\Program Files (x86)\Windows Kits\10'
-          $rc = Get-ChildItem "$sdk\bin" -Recurse -Filter rc.exe | Where-Object {$_.DirectoryName.EndsWith('\x64')} | Sort-Object FullName -Descending | Select-Object -First 1
-          $version = $rc.Directory.Parent.Name
-          $env:CATCURSOR_RC = $rc.FullName
-          $env:INCLUDE = "$sdk\Include\$version\um;$sdk\Include\$version\shared;$sdk\Include\$version\ucrt;" + $env:INCLUDE
-          $env:CHASEPAW_ACTION_ONLY = 'groom'
-          $env:CHASEPAW_ACTION_PREVIEW_DIR = Join-Path $PWD 'native-groom-reference'
-          cargo test --release --locked --bin CatCursorRust export_native_action_frames -- --nocapture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Actual quiet-pet grooming on a fixed world anchor
-        if: always()
-        shell: pwsh
-        run: |
-          $sdk = 'C:\Program Files (x86)\Windows Kits\10'
-          $rc = Get-ChildItem "$sdk\bin" -Recurse -Filter rc.exe | Where-Object {$_.DirectoryName.EndsWith('\x64')} | Sort-Object FullName -Descending | Select-Object -First 1
-          $version = $rc.Directory.Parent.Name
-          $env:CATCURSOR_RC = $rc.FullName
-          $env:INCLUDE = "$sdk\Include\$version\um;$sdk\Include\$version\shared;$sdk\Include\$version\ucrt;" + $env:INCLUDE
-          $env:CHASEPAW_FUN_WORLD_DIR = Join-Path $PWD 'native-groom-world'
-          cargo test --release --locked --bin CatCursorRust groom_reference_world_motion -- --nocapture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Compose observed-motion sequence from native pixels
+      - name: Actual fixed-world 60 Hz frames and preview timing
         if: always()
         shell: pwsh
         run: |
           python -m pip install pillow
-          python qa/v14_groom_reference.py
+          python qa/v14_pounce_native.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v14-groom-observed-motion-study
-          path: |
-            native-groom-reference/
-            native-groom-world/
+          name: v14-native-pounce-physical-contact-study
+          path: native-pounce-world/

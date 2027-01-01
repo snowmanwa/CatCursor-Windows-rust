@@ -7,7 +7,7 @@ pub enum Action { Pounce, Groom, TailChase, WallScratch }
 impl Action {
  pub const ALL:[Self;4]=[Self::Pounce,Self::Groom,Self::TailChase,Self::WallScratch];
  pub fn key(self)->&'static str { match self{Self::Pounce=>"pounce",Self::Groom=>"groom",Self::TailChase=>"tail-chase",Self::WallScratch=>"wall-stretch"} }
- pub fn duration(self)->f64 {match self{Self::Pounce=>0.95,Self::Groom=>5.9,Self::TailChase=>3.1,Self::WallScratch=>1.85}}
+ pub fn duration(self)->f64 {match self{Self::Pounce=>1.30,Self::Groom=>5.9,Self::TailChase=>3.1,Self::WallScratch=>1.85}}
 }
 /// At first only the actual classic black-cat rig is certified. No pretending a
 /// dog, rabbit or a species-specific resting body can use the same joints.
@@ -26,29 +26,29 @@ pub fn pose(base:&[f64;70],coat:u8,action:Action,progress:f64)->Option<[f64;70]>
  let mut q=*base;
  let s=(base[13]/29.5).clamp(0.75,1.25);
  match action{
-  Action::Pounce=>{
-   // Body prepares before the host's actual world-anchor advance. The
-   // squashed shoulders, loaded rear legs, extended airborne body and landing
-   // absorption are independent of the real forward Motion trajectory.
-   let crouch=smooth(t/0.13)*smooth((0.30-t)/0.09);
-   let air=bell(t,0.23,0.44,0.68);
-   let landing=bell(t,0.63,0.74,0.95);
-   let push=bell(t,0.21,0.32,0.46);
-   q[1]+=17.*s*air;q[4]-=0.08*crouch+0.17*push;q[4]+=0.20*landing;
-   q[7]*=1.-0.23*crouch-0.18*landing+0.07*air;
-   q[9]-=4.*s*crouch+4.*s*landing;q[13]-=17.*s*crouch+12.*s*landing;
-   q[10]-=8.*s*air;q[14]+=9.*s*air;
-   q[17]-=18.*s*crouch+10.*s*landing;q[18]+=3.*s*crouch+12.*s*air;
-   for i in [26,30]{q[i+1]+=3.*s*air;q[i+2]+=17.*s*air+4.*s*crouch+5.*s*landing;q[i+3]+=0.26*crouch+0.18*landing;}
-   for i in [34,38]{q[i+1]+=1.5*s*air;q[i+2]-=15.*s*air-8.*s*crouch;q[i+3]+=0.46*crouch;}
-   q[42]-=0.48*crouch;q[44]+=0.42*air;q[50]+=0.30*crouch;q[59]*=1.-0.19*air;
-  }
+  // Short pounce requires a real world trajectory; the former independent
+  // squash/root-lift preview is deliberately no longer an available action.
+  Action::Pounce=>return None,
   Action::Groom=>return Some(groom_pose(base,coat,t)),
   Action::TailChase=>return Some(tail_pose(base,coat,t)),
   Action::WallScratch=>return pose_on_wall(base,coat,t,if base[3].sin()<0.{-1}else{1}),
 
  }
  Some(q)
+}
+
+#[path="fun_pose_pounce.rs"]mod pounce;
+/// These two research actions must use the physical world trajectory. Tail
+/// is still fail-closed until its own coupled stance/catch solver is ready.
+pub(crate) fn pose_with_trajectory(base:&[f64;70],coat:u8,path:&crate::motion::FunTrajectory,u:f64)->Result<[f64;70],String>{
+ match path.kind{
+  crate::motion::PathKind::Pounce=>pounce::pose_with_trajectory(base,coat,path,u),
+  crate::motion::PathKind::TailChase=>Err("natural tail chase contact solver not implemented".into())
+ }
+}
+#[cfg(test)]
+pub(crate) fn pounce_proof(base:&[f64;70],actual:&[f64;70],spec:&crate::rig_engine::AnimalSpec,path:&crate::motion::FunTrajectory,u:f64)->serde_json::Value{
+ pounce::proof(base,actual,spec,path,u)
 }
 
 // Standard native black-cat face coordinates mirror the *unmodified* mouth
@@ -364,7 +364,9 @@ fn groom_contact(q:&[f64;70],spec:&AnimalSpec,t:f64)->serde_json::Value{
   use crate::{clip_index::{self,Clip},rig_render::LiveRig};
   let id=clip_index::sprite_id(0,Clip::NkIdle,0.55,0.);
   let base=LiveRig::gait_pose(id).unwrap();
+  assert!(pose(&base,0,Action::Pounce,0.5).is_none());
   for action in Action::ALL{
+   if action==Action::Pounce{continue}
    assert_eq!(pose(&base,0,action,0.).unwrap().map(f64::to_bits),base.map(f64::to_bits));
    assert_eq!(pose(&base,0,action,1.).unwrap().map(f64::to_bits),base.map(f64::to_bits));
    assert!(pose(&base,1,action,0.5).is_none());
@@ -468,6 +470,7 @@ fn groom_contact(q:&[f64;70],spec:&AnimalSpec,t:f64)->serde_json::Value{
   let mut index=Vec::new();
   for action in Action::ALL{
    if std::env::var("CHASEPAW_ACTION_ONLY").ok().is_some_and(|v|v!=action.key()){continue;}
+   if action==Action::Pounce{continue} // exported only by real trajectory QA
    let count=if action==Action::Groom{(action.duration()*30.).round() as u32+1}else{48};
    for frame in 0..count{
     let progress=frame as f64/f64::from(count-1);
