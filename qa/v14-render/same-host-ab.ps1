@@ -10,7 +10,7 @@ $oldHome=$env:LOCALAPPDATA
 $driver=Join-Path (Get-Location) 'qa/v101/warm-long-driver.cs'
 $body=Get-Content -Raw -LiteralPath $driver
 $duration='warmSeconds==12&&(measureSeconds==120||measureSeconds==96)'
-if(!$body.Contains($duration)){throw 'prior hosted real-motion driver's predeclared duration guard changed'}
+if(!$body.Contains($duration)){throw 'prior hosted real-motion driver predeclared duration guard changed'}
 $body=$body.Replace($duration,'warmSeconds==12&&measureSeconds==36')
 Add-Type -TypeDefinition $body
 Add-Type -TypeDefinition @'
