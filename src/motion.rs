@@ -31,7 +31,7 @@ impl<F> MotionFrames for PlainFrames<F> where F:FnMut(u32,f64)->Result<Rc<Frame>
 #[path="motion_rest.rs"]mod rest;
 #[path="gait_envelope.rs"]mod gait_envelope;
 #[derive(Debug,Clone,Copy,PartialEq)] pub struct Screen{pub key:usize,pub left:i32,pub top:i32,pub right:i32,pub bottom:i32,pub dpi:f64}
-impl Screen{pub fn scale(&self,size:u16)->f64{self.dpi.clamp(0.5,8.)*f64::from(size)/200.}}
+impl Screen{pub fn scale(&self,size:u16)->f64{self.dpi.clamp(0.5,8.)*f64::from(size)/200.}pub(crate) fn contains(&self,p:(i32,i32))->bool{p.0>=self.left&&p.0<self.right&&p.1>=self.top&&p.1<self.bottom}}
 #[derive(Debug,Clone,Copy)] struct Action{clip:Clip,start:f64,duration:f64}
 #[derive(Debug,Default,Clone,Copy,PartialEq,Eq)] pub struct SoundCue{pub stop_happy:bool,pub start_happy:bool}
 pub struct Draw{pub id:u32,pub scale:f64,pub frame:Rc<Frame>,pub x:f64,pub y:f64,pub alpha:u8,pub transient:bool}
@@ -39,15 +39,15 @@ pub struct Step{pub cat:Draw,pub yarn:Option<Draw>,pub period:f64,pub clip:Clip,
 const SLEEP_AFTER:f64=4.4;const WAKE_PX:f64=5.;const RUN_WAKE_PX:f64=26.;const RUN_WAKE_SPEED:f64=260.;const FAST_WAKE:f64=0.26;const WAKE_RISE:f64=0.35;const WAKE_DURATION:f64=2.8;
 pub struct Motion{
  pub last:(i32,i32),pub drag:bool,pub dpi:f64,
- contextual_reach:bool,target_screen:Option<Screen>,crossing:bool,continuity:bool,follow_velocity:(f64,f64),
+ contextual_reach:bool,target_screen:Option<Screen>,handoff_from:Option<Screen>,crossing:bool,continuity:bool,follow_velocity:(f64,f64),
  screen:Option<Screen>,x:f64,y:f64,angle:f64,phase:f64,last_move:f64,action:Option<Action>,ball_x:f64,ball_y:f64,vx:f64,vy:f64,spin:f64,released:f64,wake:f64,flipped:bool,
  cap_hz:f64,wake_full:bool,rest_anchor:Option<(f64,f64)>,pointer_history:[(f64,f64,f64);8],pointer_samples:usize,
  coat:u8,rendered_coat:Option<u8>,tight:TightFollow,
  state:rest::RestState,envelope:gait_envelope::Envelope,mix:rest::GaitMix,
  shake:ShakeDetector,gesture:Option<(f64,f64,f64)>,gesture_ready:f64,turn_sound:bool,
- enhanced:bool,orbit_detector:OrbitDetector,orbit_recovery:OrbitRecovery,orbit_clip:Option<Clip>,orbit_tracking:bool,orbit_blocked:bool,orbit_size:Option<u16>,pending_orbit_stop:bool,last_display:Option<(f64,f64)>,placement_side:Option<(i8,i8)>,
+ enhanced:bool,orbit_detector:OrbitDetector,orbit_recovery:OrbitRecovery,orbit_clip:Option<Clip>,orbit_tracking:bool,orbit_blocked:bool,orbit_size:Option<u16>,pending_orbit_stop:bool,last_display:Option<(f64,f64)>,pending_display:Option<(f64,f64)>,placement_side:Option<(i8,i8)>,
 }
-impl Default for Motion{fn default()->Self{Self{last:(0,0),drag:false,dpi:1.,contextual_reach:false,target_screen:None,crossing:false,continuity:false,follow_velocity:(0.,0.),screen:None,x:0.,y:0.,angle:-PI/4.,phase:0.,last_move:0.,action:None,ball_x:0.,ball_y:0.,vx:0.,vy:0.,spin:0.,released:-10.,wake:-10.,flipped:false,cap_hz:60.,wake_full:false,rest_anchor:None,pointer_history:[(0.,0.,0.);8],pointer_samples:0,coat:0,rendered_coat:None,tight:TightFollow::default(),state:rest::RestState::default(),envelope:gait_envelope::Envelope::default(),mix:rest::GaitMix::default(),shake:ShakeDetector::default(),gesture:None,gesture_ready:-10.,turn_sound:false,enhanced:false,orbit_detector:OrbitDetector::default(),orbit_recovery:OrbitRecovery::default(),orbit_clip:None,orbit_tracking:false,orbit_blocked:false,orbit_size:None,pending_orbit_stop:false,last_display:None,placement_side:None}}}
+impl Default for Motion{fn default()->Self{Self{last:(0,0),drag:false,dpi:1.,contextual_reach:false,target_screen:None,handoff_from:None,crossing:false,continuity:false,follow_velocity:(0.,0.),screen:None,x:0.,y:0.,angle:-PI/4.,phase:0.,last_move:0.,action:None,ball_x:0.,ball_y:0.,vx:0.,vy:0.,spin:0.,released:-10.,wake:-10.,flipped:false,cap_hz:60.,wake_full:false,rest_anchor:None,pointer_history:[(0.,0.,0.);8],pointer_samples:0,coat:0,rendered_coat:None,tight:TightFollow::default(),state:rest::RestState::default(),envelope:gait_envelope::Envelope::default(),mix:rest::GaitMix::default(),shake:ShakeDetector::default(),gesture:None,gesture_ready:-10.,turn_sound:false,enhanced:false,orbit_detector:OrbitDetector::default(),orbit_recovery:OrbitRecovery::default(),orbit_clip:None,orbit_tracking:false,orbit_blocked:false,orbit_size:None,pending_orbit_stop:false,last_display:None,pending_display:None,placement_side:None}}}
 fn bounded(v:f64,a:f64,b:f64)->f64{if a<=b{v.clamp(a,b)}else{(a+b)*0.5}}
 // std::remainder uses the nearest integer with ties-to-even, not signed modulo.
 fn wrap(v:f64)->f64{v-TAU*(v/TAU).round_ties_even()}
@@ -114,12 +114,26 @@ impl Motion{
   }
   fn note_target_screen(&mut self,target:Screen,_t:f64){
    if let Some(previous)=self.target_screen{if previous!=target{
-    self.crossing=true;self.continuity=true;if self.enhanced{self.reset_enhanced();}
+    if let Some((x,y))=self.last_display{self.x=x;self.y=y;}
+    self.handoff_from=self.screen.or(Some(previous));self.crossing=true;self.continuity=true;if self.enhanced{self.reset_enhanced();}
     self.reset_gesture();self.clear_orbit_turns();self.rest_anchor=None;self.pointer_samples=0;
    }}
    self.target_screen=Some(target);
   }
   fn target_screen_for(&self,screen:Screen)->Screen{self.target_screen.unwrap_or(screen)}
+  fn pointer_dpi(&self,screen:Screen)->f64{self.target_screen_for(screen).dpi.clamp(0.5,8.)}
+  fn display_fence(&self,screen:Screen)->f64{
+   // The shared horizontal seam of stacked monitors is not an exterior
+   // top edge; permit the crop to straddle it during a finite handoff.
+   // Resume the unchanged per-monitor top fence once the target is reached.
+   if self.crossing{if let Some(from)=self.handoff_from{let to=self.target_screen_for(screen);
+    let seam=from.bottom==to.top||to.bottom==from.top;
+    if seam&&(screen.key==from.key||screen.key==to.key)&&self.x>=from.left.max(to.left)as f64&&self.x<from.right.min(to.right)as f64{
+     return from.top.min(to.top)as f64+44.*self.dpi;
+    }
+   }}
+   screen.top as f64+44.*self.dpi
+  }
   fn pursuit_target(&self,screen:Screen,target:(f64,f64),size:u16)->(f64,f64){
    if self.crossing{seam_target(screen,self.target_screen_for(screen),(self.x,self.y),target,size)}else{target}
   }
@@ -128,7 +142,7 @@ impl Motion{
     else{let sx=(target.0-self.x)*follow;let sy=(target.1-self.y)*follow;self.follow_velocity=(sx/dt,sy/dt);(sx,sy)};
    self.x+=sx;self.y+=sy;
    if self.continuity&&self.target_screen_for(screen)==screen&&(target.0-self.x).hypot(target.1-self.y)<=2.*s{
-    self.crossing=false;self.continuity=false;
+    self.crossing=false;self.continuity=false;self.handoff_from=None;
    }
   }
   fn crossing_velocity_scale(&mut self,dpi:f64){if self.dpi!=dpi{self.reset_gesture();self.pointer_samples=0;self.rest_anchor=None;}}
@@ -138,8 +152,8 @@ impl Motion{
   }}
   fn ball_drag(&self)->bool{self.drag&&!self.contextual_reach}
   #[cfg(test)] pub(crate) fn contextual_reach_for_test(&self)->bool{self.contextual_reach}
-  pub(crate) fn world_anchor(&self)->Option<(f64,f64)>{self.screen.map(|_|(self.x,self.y))}
- pub fn reset_screen(&mut self){if self.enhanced{self.reset_enhanced();}self.screen=None;self.target_screen=None;self.crossing=false;self.continuity=false;self.follow_velocity=(0.,0.);self.contextual_reach=false;self.mix=rest::GaitMix::default();self.reset_gesture();self.released=-10.;self.wake=-10.;self.wake_full=false;self.rest_anchor=None;self.pointer_samples=0;}
+  pub(crate) fn world_anchor(&self)->Option<(f64,f64)>{self.screen.map(|_|self.last_display.unwrap_or((self.x,self.y)))}
+ pub fn reset_screen(&mut self){if self.enhanced{self.reset_enhanced();}self.screen=None;self.last_display=None;self.pending_display=None;self.target_screen=None;self.handoff_from=None;self.crossing=false;self.continuity=false;self.follow_velocity=(0.,0.);self.contextual_reach=false;self.mix=rest::GaitMix::default();self.reset_gesture();self.released=-10.;self.wake=-10.;self.wake_full=false;self.rest_anchor=None;self.pointer_samples=0;}
  pub fn screen_key(&self)->Option<usize>{self.screen.map(|s|s.key)}
  pub fn set_cap_hz(&mut self,hz:u32){self.cap_hz=f64::from(hz.clamp(30,120));}
  fn record_pointer(&mut self,x:f64,y:f64,t:f64){if self.pointer_samples==8{self.pointer_history.copy_within(1..8,0);self.pointer_samples-=1;}self.pointer_history[self.pointer_samples]=(x,y,t);self.pointer_samples+=1;}
@@ -199,14 +213,14 @@ impl Motion{
    if let Some((anchor,progress))=self.orbit_recovery.tumble(t){
     if let Some(clip)=self.orbit_clip{self.x=anchor.0;self.y=anchor.1;self.follow_velocity=(0.,0.);self.last=p;self.last_move=t;self.dpi=screen.dpi.clamp(0.5,8.);
      let scale=screen.scale(size);let id=render::sprite_id(coat,clip,self.angle,progress);let(f,transient)=self.mix.present(clip,id,true,scale,t,dt.clamp(0.001,0.1),frame)?;
-     let alpha=((u32::from(opacity.clamp(10,100))*255+50)/100)as u8;self.last_display=Some(anchor);let stop=std::mem::take(&mut self.pending_orbit_stop);
+     let alpha=((u32::from(opacity.clamp(10,100))*255+50)/100)as u8;self.pending_display=Some(anchor);let stop=std::mem::take(&mut self.pending_orbit_stop);
      return Ok(Step{cat:Draw{id,scale,frame:f,x:anchor.0,y:anchor.1,alpha,transient},yarn:None,period:1./self.cap_hz,clip,cues:SoundCue{stop_happy:stop,start_happy:false}})
     }
    }
    if self.orbit_recovery.active(){self.last_move=t;}
   }
   let step=if rest::supports(coat){self.tick_rest(p,t,dt.clamp(0.001,0.1),screen,size,opacity,voice,frame)}else{self.tick_legacy(p,t,dt,screen,coat,size,opacity,voice,frame)};
-  if self.enhanced{if let Ok(v)=&step{self.last_display=Some((v.cat.x.round(),v.cat.y.round()));}}
+  self.pending_display=step.as_ref().ok().map(|v|(v.cat.x.round(),v.cat.y.round()));
   step
  }
  fn tick_legacy<F:MotionFrames>(&mut self,p:(i32,i32),t:f64,dt:f64,screen:Screen,coat:u8,size:u16,opacity:u8,voice:bool,frame:&mut F)->Result<Step,String>{
@@ -231,7 +245,7 @@ impl Motion{
   let tx=bounded(if ball_drag{bcx-48.*s*ex}else{px-gap*ex},f64::from(target_screen.left)+32.*s,f64::from(target_screen.right)-32.*s);
   let interactive=self.drag||active(self.action,t);if self.turn_sound&&!(active(self.action,t)&&self.action.is_some_and(|a|a.clip==Clip::Purr360)){self.turn_sound=false;cues.stop_happy=true;}
   let ty0=if ball_drag{bcy-48.*s*ey}else{py-gap*ey};let ty=if interactive{bounded(ty0,f64::from(target_screen.top)+80.*s,f64::from(target_screen.bottom)-12.*s)}else{ty0.min(f64::from(target_screen.bottom)-12.*s)};
-  let radius=12.*self.dpi+0.5;let min_top=f64::from(target_screen.top)+44.*self.dpi;
+  let pointer_dpi=self.pointer_dpi(screen);let radius=12.*pointer_dpi+0.5;let min_top=f64::from(target_screen.top)+44.*pointer_dpi;
   let (ntx,nty)=if !interactive{if self.enhanced{self.target_position(coat,scale,target_screen,(px,py),(tx,ty),radius,min_top)}else{self.envelope.update(coat,scale);self.envelope.place((px,py),(tx,ty),radius,min_top).unwrap_or((tx,ty))}}else{(tx,ty)};
   let(ntx,nty)=self.pursuit_target(screen,(ntx,nty),size);
   let speed=(ntx-self.x).hypot(nty-self.y)/s;let mut clip=Clip::Idle;let mut progress=(t/4.).rem_euclid(1.);let mut hz=self.cap_hz;

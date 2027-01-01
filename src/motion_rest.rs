@@ -109,7 +109,7 @@ impl Motion{
  pub(super) fn clear_orbit_turns(&mut self){self.state.turns=0;self.state.last_turn=-10.;}
  pub(super) fn display_position(&mut self,clip:Clip,frame:&Frame,interactive:bool,screen:Screen,p:(f64,f64),scale:f64)->(f64,f64){
   let a=(self.x,self.y);if interactive||gesture(clip)||push_or_prop(clip)||(self.enhanced&&self.orbit_recovery.active()){return a;}
-  let radius=12.*self.dpi+0.5;let min_top=screen.top as f64+44.*self.dpi;
+  let radius=12.*self.pointer_dpi(screen)+0.5;let min_top=self.display_fence(screen);
   if stable(clip){self.envelope.update(self.coat,scale);if self.enhanced&&!self.crossing{if let Some(q)=self.envelope.place_bounded(p,a,radius,min_top,screen,self.placement_side){self.placement_side=Some(q.side);return q.anchor;}}else if let Some(q)=self.envelope.place(p,a,radius,min_top){return q;}}
   let legacy=render::place(frame,p,a,radius,min_top);if !self.enhanced||self.crossing{return legacy;}
    let (edge,top)=frame.placement_geometry();let Some(footprint)=gait_envelope::Footprint::from_frame(frame.x,frame.y,frame.width,frame.height)else{return legacy};
@@ -125,14 +125,14 @@ impl Motion{
   r.rest_clip=None;r.rise_lead_in=None;r.breed_follow_clip=None;r.last_action_time=-10.;r.prepared_at=None;r.accepted_pointer=None;r.landing_pending=false;r.landing_presented=false;r.pending_stop=false;
   self.action=None;self.last_move=t;self.vx=0.;self.vy=0.;self.released=-10.;self.wake=-10.;self.wake_full=false;self.rest_anchor=None;self.pointer_samples=0;self.screen=None;
  }
- pub(crate) fn confirm_presented(&mut self){if self.state.landing_pending{self.state.landing_presented=true;}}
+ pub(crate) fn confirm_presented(&mut self){if let Some(anchor)=self.pending_display.take(){self.last_display=Some(anchor);}if self.state.landing_pending{self.state.landing_presented=true;}}
   pub(super) fn holds_position(&self,t:f64)->bool{self.state.rejoining&&(t<self.state.follow_after||self.state.landing_pending&&!self.state.landing_presented)}
  fn tracks_during(&self,clip:Clip)->bool{clip==NkRoll||(clip==NkSpinFall&&self.tight.enabled&&self.tight.dizzy)}
  fn skip_rest_recovery(&self)->bool{
    let r=&self.state;if r.sleeping{return self.tight.enabled&&self.tight.wake}if r.seated{return self.tight.enabled&&self.tight.sit}r.lying_down&&self.tight.enabled&&self.tight.prone
  }
  fn finish_recovery(&mut self){let r=&mut self.state;r.rejoining=false;r.slow_wake_follow=false;r.fast_wake_launch=false;r.step_into_follow=false;r.breed_action=BreedAction::None;r.landing_pending=false;r.landing_presented=false;}
- fn resume_tracking(&mut self,t:f64){self.finish_recovery();let r=&mut self.state;r.sleeping=false;r.seated=false;r.lying_down=false;r.rest_clip=None;r.rest_start=-1.;r.stopped_at=-1.;r.last_action_time=-10.;self.action=None;self.last_move=t;}
+ fn resume_tracking(&mut self,t:f64){self.continuity=true;self.finish_recovery();let r=&mut self.state;r.sleeping=false;r.seated=false;r.lying_down=false;r.rest_clip=None;r.rest_start=-1.;r.stopped_at=-1.;r.last_action_time=-10.;self.action=None;self.last_move=t;}
  fn start_sleep_pose(&mut self,t:f64){self.state.sleep_pose_start=t;self.state.sleep_loops=self.state.random.sleep_loops();}
  fn set_action(&mut self,clip:Clip,t:f64,duration:f64){self.state.last_action_time=t;self.action=Some(Action{clip,start:t,duration});}
  fn breed_set_action(&mut self,kind:BreedAction,clip:Clip,t:f64,seconds:f64){self.state.breed_action=kind;self.state.follow_after=t+seconds;self.set_action(clip,t,seconds);}
@@ -415,7 +415,7 @@ impl Motion {
    let ball_dist=if ball_drag{20.4*s+12.*self.dpi+1.5}else{0.};let(bcx,bcy)=(px-ball_dist*nx,py-ball_dist*ny);
    if ball_drag{tx=bcx-48.*s*ex;ty=bcy-48.*s*ey;}
    (tx,ty)=Self::bound(target_screen,tx,ty,s);
-   if !interactive{if self.enhanced{(tx,ty)=self.target_position(self.coat,scale,target_screen,(px,py),(tx,ty),12.*self.dpi+0.5,target_screen.top as f64+44.*self.dpi);}else{self.envelope.update(self.coat,scale);if let Some(q)=self.envelope.place((px,py),(tx,ty),12.*self.dpi+0.5,target_screen.top as f64+44.*self.dpi){(tx,ty)=q;}}}
+   if !interactive{if self.enhanced{(tx,ty)=self.target_position(self.coat,scale,target_screen,(px,py),(tx,ty),12.*self.pointer_dpi(screen)+0.5,target_screen.top as f64+44.*self.pointer_dpi(screen));}else{self.envelope.update(self.coat,scale);if let Some(q)=self.envelope.place((px,py),(tx,ty),12.*self.pointer_dpi(screen)+0.5,target_screen.top as f64+44.*self.pointer_dpi(screen)){(tx,ty)=q;}}}
    (tx,ty)=self.pursuit_target(screen,(tx,ty),size);target_x=tx;target_y=ty;
    let response=if self.drag{28.}else if self.tight.enabled{32.}else{15.};let mut follow=1.-(-dt*response).exp();if self.enhanced&&self.orbit_recovery.active(){follow*=self.recovery_gain(t,(tx,ty),f64::from(size)*self.dpi);}
    let limit=if self.state.slow_wake_follow{SLOW_WAKE_SPEED*self.dpi}else{1400.*s};
