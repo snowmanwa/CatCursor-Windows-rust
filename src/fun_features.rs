@@ -80,13 +80,21 @@ impl Planner{
  /// final eligibility/placement and rejects busy, resting, drag or cross-screen.
  pub fn propose(&mut self,t:f64,p:(i32,i32),pet:(i32,i32),dpi:f64,edge_distance:f64,blocked:bool)->Option<Action>{
   if blocked||!t.is_finite()||!dpi.is_finite()||dpi<=0.{self.reset();return None}
-  let moved=self.last.is_none_or(|q|(f64::from(q.0)-f64::from(p.0)).hypot(f64::from(q.1)-f64::from(p.1))>3.*dpi)||t<self.stationary_since;
-  if moved{self.stationary_since=t;self.last=Some(p);self.groomed=false;self.tailed=false;self.walled=false;self.pounced=false;return None}
-  let quiet=t-self.stationary_since;
-  if self.last_action.is_some_and(|a|t-a<3.){return None}
+  let previous=self.last;
+  let delta=previous.map_or(f64::INFINITY,|q|(f64::from(q.0)-f64::from(p.0)).hypot(f64::from(q.1)-f64::from(p.1)));
+  let moved=delta>3.*dpi||t<self.stationary_since;
   let distant=(f64::from(p.0)-f64::from(pet.0)).hypot(f64::from(p.1)-f64::from(pet.1))>180.*dpi;
-  if distant&&quiet>=0.25&&!self.pounced {Some(Action::Pounce)}
-  else if edge_distance>=0.&&edge_distance<22.*dpi&&quiet>=1.4&&!self.walled {Some(Action::WallScratch)}
+  let ready=self.last_action.is_none_or(|a|t-a>=3.);
+  if moved{
+   // One newly distant target from a genuinely settled pointer; decide on
+   // this very first render, before fast ordinary motion closes the gap.
+   let pounce=previous.is_some()&&t-self.stationary_since>=0.5&&delta>=80.*dpi&&distant&&ready;
+   self.stationary_since=t;self.last=Some(p);self.groomed=false;self.tailed=false;self.walled=false;self.pounced=false;
+   return pounce.then_some(Action::Pounce);
+  }
+  let quiet=t-self.stationary_since;
+  if !ready{return None}
+  if edge_distance>=0.&&edge_distance<22.*dpi&&quiet>=1.4&&!self.walled {Some(Action::WallScratch)}
   else if !distant&&quiet>=2.4&&!self.groomed&&!self.tailed {Some(if self.prefer_tail{Action::TailChase}else{Action::Groom})}
   else{None}
  }
@@ -115,5 +123,5 @@ impl Planner{
   assert!(on.into_iter().all(|v|v),"missing actual ground contact");assert!(off.into_iter().all(|v|v),"missing swing phase");
  }
  #[test]fn wand_stays_away_from_click_hotspot(){let mut w=Wand::default();for i in 0..300{let p=(i*2-100,(i as f64*0.1).sin() as i32*24);let q=w.tick(p,0.008,1.5);assert!((q.0-f64::from(p.0)).hypot(q.1-f64::from(p.1))>=26.99);}}
- #[test]fn planner_respects_cooldown_motion_and_block(){let mut p=Planner::default();assert!(p.propose(0.,(1,2),(5,6),1.,100.,false).is_none());assert_eq!(p.propose(3.1,(1,2),(5,6),1.,100.,false),Some(Action::Groom));p.consumed(Action::Groom,3.1);assert!(p.propose(4.,(1,2),(5,6),1.,100.,false).is_none());assert!(p.propose(10.,(1,2),(5,6),1.,100.,true).is_none());assert!(p.propose(11.,(1,2),(5,6),1.,100.,false).is_none());let mut p=Planner::default();p.propose(0.,(0,0),(8,9),1.,100.,false);assert_eq!(p.propose(2.5,(0,0),(8,9),1.,100.,false),Some(Action::Groom));p.consumed(Action::Groom,2.5);p.propose(6.,(8,0),(8,9),1.,100.,false);assert_eq!(p.propose(8.5,(8,0),(8,9),1.,100.,false),Some(Action::TailChase));}
+ #[test]fn planner_respects_cooldown_motion_and_block(){let mut p=Planner::default();assert!(p.propose(0.,(1,2),(5,6),1.,100.,false).is_none());assert_eq!(p.propose(3.1,(1,2),(5,6),1.,100.,false),Some(Action::Groom));p.consumed(Action::Groom,3.1);assert!(p.propose(4.,(1,2),(5,6),1.,100.,false).is_none());assert!(p.propose(10.,(1,2),(5,6),1.,100.,true).is_none());assert!(p.propose(11.,(1,2),(5,6),1.,100.,false).is_none());let mut p=Planner::default();p.propose(0.,(0,0),(8,9),1.,100.,false);assert_eq!(p.propose(2.5,(0,0),(8,9),1.,100.,false),Some(Action::Groom));p.consumed(Action::Groom,2.5);p.propose(6.,(8,0),(8,9),1.,100.,false);assert_eq!(p.propose(8.5,(8,0),(8,9),1.,100.,false),Some(Action::TailChase));let mut p=Planner::default();p.propose(0.,(100,100),(100,100),1.,100.,false);assert_eq!(p.propose(0.6,(700,100),(100,100),1.,100.,false),Some(Action::Pounce));p.consumed(Action::Pounce,0.6);assert!(p.propose(0.62,(710,100),(100,100),1.,100.,false).is_none());}
 }
