@@ -6,8 +6,8 @@ use std::f64::consts::TAU;
 pub enum Action { Pounce, Groom, TailChase, WallScratch }
 impl Action {
  pub const ALL:[Self;4]=[Self::Pounce,Self::Groom,Self::TailChase,Self::WallScratch];
- pub fn key(self)->&'static str { match self{Self::Pounce=>"pounce",Self::Groom=>"groom",Self::TailChase=>"tail-chase",Self::WallScratch=>"wall-scratch"} }
- pub fn duration(self)->f64 {match self{Self::Pounce=>0.95,Self::Groom=>2.8,Self::TailChase=>2.25,Self::WallScratch=>1.85}}
+ pub fn key(self)->&'static str { match self{Self::Pounce=>"pounce",Self::Groom=>"groom",Self::TailChase=>"tail-chase",Self::WallScratch=>"wall-stretch"} }
+ pub fn duration(self)->f64 {match self{Self::Pounce=>0.95,Self::Groom=>2.8,Self::TailChase=>3.1,Self::WallScratch=>1.85}}
 }
 /// At first only the actual classic black-cat rig is certified. No pretending a
 /// dog, rabbit or a species-specific resting body can use the same joints.
@@ -44,26 +44,9 @@ pub fn pose(base:&[f64;70],coat:u8,action:Action,progress:f64)->Option<[f64;70]>
    q[42]-=0.48*crouch;q[44]+=0.42*air;q[50]+=0.30*crouch;q[59]*=1.-0.19*air;
   }
   Action::Groom=>return Some(groom_pose(base,coat,t)),
-  Action::TailChase=>{
-   let a=smooth(t/0.13)*smooth((1.-t)/0.13);
-   // One whole turn, zero speed and no visible discontinuity at endpoints.
-   q[3]+=TAU*smooth(t);
-   q[19]+=1.45*a;q[20]+=0.08*a;q[21]-=0.18*a;
-   q[5]+=0.15*a;q[11]+=0.12*a;q[15]-=0.12*a;
-   q[42]-=0.76*a;q[43]-=0.95*a;q[44]+=0.37*a;q[45]-=1.35*a;q[46]+=0.15*a;
-   let phi=t*TAU*3.0;
-   for (j,i) in [26,30,34,38].into_iter().enumerate(){let u=phi+if j==0||j==3{0.}else{std::f64::consts::PI};q[i+1]+=5.*s*a*u.sin().max(0.);q[i+2]+=5.*s*a*u.cos();q[i+3]+=0.16*a*u.sin().max(0.);}
-   q[50]+=0.18*a;q[53]=(q[53]+0.1*a).clamp(0.,1.);
-  }
-  Action::WallScratch=>{
-   let lift=smooth(t/0.26)*smooth((1.-t)/0.22);
-   let stroke=t*TAU*3.0;
-   q[4]-=0.28*lift;q[9]-=1.5*s*lift;
-   q[13]+=10.*s*lift;q[14]-=3.*s*lift;q[17]+=9.*s*lift;q[18]+=3.*s*lift;
-   for (i,sign) in [(26,1.),(30,-1.)]{let reach=0.5+0.5*sign*stroke.sin();q[i+1]+=(19.+5.*reach)*s*lift;q[i+2]+=(9.+3.*reach)*s*lift;q[i+3]+=(0.20+0.36*(1.-reach))*lift;}
-   q[42]+=0.18*lift;q[43]+=0.15*stroke.cos()*lift;
-   q[50]+=0.1*lift;
-  }
+  Action::TailChase=>return Some(tail_pose(base,coat,t)),
+  Action::WallScratch=>return pose_on_wall(base,coat,t,if base[3].sin()<0.{-1}else{1}),
+
  }
  Some(q)
 }
@@ -148,6 +131,141 @@ fn groom_pose(base:&[f64;70],coat:u8,t:f64)->[f64;70]{
  q[32]=old.z+(p.legFR.z-old.z)*raise;q[33]=old.curl+(p.legFR.curl-old.curl)*raise;
  q
 }
+
+// Reusable inverse-IK goal for an articulated forepaw to touch a real convex
+// surface. The tangent offset is positive: surfaces meet with a small gap,
+// never by sinking the paw through the target.
+fn solve_contact_leg(p:&mut crate::pose::Pose,spec:&AnimalSpec,fr:bool,point:Vec3,n:Vec3,curl:f64)->crate::pose::Leg{
+ let mut leg=if fr{p.legFR}else{p.legFL};leg.curl=curl.clamp(0.,1.);
+ if fr{p.legFR=leg}else{p.legFL=leg}
+ for iteration in 0..9{
+  let sk=re::solveSkeleton(p,spec,None);let node=if fr{sk.legFR}else{sk.legFL};
+  let center=point+foot_support(&sk,&node,spec,n)+n*0.20;
+  if iteration==0{let goal=inverse_vector(&sk.F,center-sk.F.pt(v3(0.,0.,0.)));leg.x=goal.x;leg.y=goal.y-4.6;leg.z=goal.z;}
+  else{let residual=center-node.foot;if len3(residual)<0.018{break}
+   let d=inverse_vector(&sk.F,residual);
+   leg.x+=d.x*0.84;leg.y+=d.y*0.84;leg.z+=d.z*0.84;
+  }
+  leg.x=leg.x.clamp(-38.,38.);leg.y=leg.y.clamp(-2.,68.);leg.z=leg.z.clamp(-34.,68.);
+  if fr{p.legFR=leg}else{p.legFL=leg}
+ }
+ leg
+}
+fn blend_leg(q:&mut[f64;70],first:usize,base:crate::pose::Leg,to:crate::pose::Leg,mix:f64){
+ for (i,(a,b)) in [(base.x,to.x),(base.y,to.y),(base.z,to.z),(base.curl,to.curl)].into_iter().enumerate(){q[first+i]=a+(b-a)*mix;}
+}
+/// Explicit side of a *real* outer monitor wall is supplied by Motion. Host
+/// moves/fixes its actual world anchor so this contact plane reaches the wall.
+pub const WALL_PLANE_UNITS:f64=41.;
+pub fn pose_on_wall(base:&[f64;70],coat:u8,t:f64,side:i8)->Option<[f64;70]>{
+ if !supported(coat)||!matches!(side,-1|1)||!t.is_finite()||!base.iter().all(|v|v.is_finite()){return None}
+ if t<=0.||t>=1.{return Some(*base)}
+ let s=f64::from(side);let spec=crate::animals_gen::skin_at(coat as usize)?.spec;
+ let reach=smooth(t/0.30)*smooth((0.98-t)/0.20);
+ let turn=smooth(t/0.24)*smooth((1.-t)/0.19);
+ let raised=smooth(t/0.28)*smooth((0.91-t)/0.17);
+ let extension=smooth((t-0.28)/0.16)*smooth((0.76-t)/0.14);
+ let mut q=*base;
+ let delta=(s*std::f64::consts::FRAC_PI_2-base[3]+std::f64::consts::PI).rem_euclid(TAU)-std::f64::consts::PI;
+ q[3]+=delta*turn;
+ q[4]*=1.-turn;
+ // Hind quarters remain grounded. Chest and head move upward relative to
+ // pelvis; do not fake stretching by scaling the whole sprite/body.
+ q[9]-=4.*raised+3.*extension;q[10]+=3.5*extension;
+ q[13]+=11.*raised+14.*extension;q[14]+=1.0*extension;
+ q[17]+=13.*raised+14.*extension;q[18]-=6.*raised+2.*extension;
+ q[19]*=1.-raised;q[20]-=0.12*extension;
+ q[42]-=0.25*raised;q[44]+=0.30*extension;q[49]*=1.-0.2*extension;
+ let mut p=crate::pose::Pose::default();crate::pose::array_to_pose(&q,&mut p);
+ let n=v3(-s,0.,0.);
+ // Both paw support surfaces share one fixed vertical plane, from contact
+ // through the hold. Independent y/z lock for each paw; hind legs unchanged.
+ for (fr,first) in [(false,26),(true,30)]{
+  let old=if fr{p.legFR}else{p.legFL};
+  let point=v3(base[0]+s*WALL_PLANE_UNITS,base[1]+53.,base[2]-s*old.x*0.88);
+  let to=solve_contact_leg(&mut p,&spec,fr,point,n,0.12);
+  blend_leg(&mut q,first,old,to,reach);
+ }
+ Some(q)
+}
+/// Actual rendered forepaw extremes along the specified wall normal, in
+/// physical x pixels relative to the production Draw anchor for black cat.
+pub fn wall_contact_x(base:&[f64;70],t:f64,side:i8,scale:f64)->Option<[f64;2]>{
+ if !scale.is_finite()||scale<=0.||scale>4.64{return None}
+ let q=pose_on_wall(base,0,t,side)?;let spec=crate::animals_gen::skin_at(0)?.spec;
+ let mut p=crate::pose::Pose::default();crate::pose::array_to_pose(&q,&mut p);
+ let sk=re::solveSkeleton(&p,&spec,None);let n=v3(f64::from(side),0.,0.);
+ Some([sk.legFL,sk.legFR].map(|leg|(leg.foot+foot_support(&sk,&leg,&spec,n)).x*2.*scale))
+}
+/// Six accelerations with a zero slope at each diagonal foot plant.
+pub fn tail_turn(t:f64)->f64{
+ let gait=(t-0.16)/(0.62-0.16);
+ if gait<=0.{return 0.}if gait>=1.{return TAU}
+ let u=gait*6.;TAU*(u.floor()+smooth(u.fract()))/6.
+}
+fn tail_pose(base:&[f64;70],coat:u8,t:f64)->[f64;70]{
+ let mut q=*base;let spec=crate::animals_gen::skin_at(coat as usize).expect("certified standard cat").spec;
+ let engaged=smooth(t/0.16)*smooth((1.-t)/0.14);
+ let curved=smooth((t-0.08)/0.16)*smooth((1.-t)/0.15);
+ let press=bell(t,0.61,0.76,0.91);
+ let held=smooth((t-0.64)/0.10)*smooth((0.90-t)/0.06);
+ q[3]+=tail_turn(t);
+ // Lead eyes/head toward the tail before turning. Chest/hip counter bend,
+ // and inner versus outer diagonal stride amplitudes differ.
+ q[8]+=(-5.-base[8])*curved;q[9]+=(24.-base[9])*curved;q[10]+=(-12.-base[10])*curved;
+ q[12]+=(6.-base[12])*curved;q[13]+=(26.-base[13])*curved;q[14]+=(10.-base[14])*curved;
+ q[11]-=0.15*curved;q[15]+=0.18*curved;
+ q[16]+=7.*curved;q[17]-=11.*press;q[18]-=5.*press;
+ q[19]+=1.35*engaged;q[20]+=0.48*press;q[21]-=0.10*curved;
+ q[50]+=0.42*engaged;
+ // Actual 52-unit, 12-segment tail: curve around the right flank rather than
+ // making it stand vertically behind the head. It first flicks and then
+ // becomes still at the instant the front paw presses the real tip.
+ let tail=[-0.50,1.671,-0.215,1.649,0.,0.,1.];
+ for (i,target) in tail.into_iter().enumerate(){q[42+i]+=(target-base[42+i])*curved;}
+ let flick=(t*TAU*5.).sin()*(1.-held)*engaged;
+ q[43]+=0.24*flick;q[46]+=0.12*flick;q[47]+=TAU*t*(1.-held);
+ // Walk the turn, with at least one diagonal pair planted at all times.
+ let g=((t-0.16)/0.46).clamp(0.,1.);
+ let steps=bell(t,0.16,0.37,0.62);
+ let phi=g*TAU*3.;
+ for (j,i) in [26,30,34,38].into_iter().enumerate(){
+  let a=phi+if j==0||j==3{0.}else{std::f64::consts::PI};
+  let outer=j==1||j==3;let sw=a.sin().max(0.);
+  q[i+1]+=steps*sw*if outer{7.}else{4.};
+  q[i+2]+=steps*a.cos()*if outer{6.}else{3.};
+  q[i+3]+=steps*sw*0.2;
+ }
+ // End the turn before the test pounce: near front paw presses the tail's
+ // actual terminal sphere, not an arbitrary painted tip.
+ let mut p=crate::pose::Pose::default();crate::pose::array_to_pose(&q,&mut p);
+ let old=p.legFL;let sk=re::solveSkeleton(&p,&spec,None);
+ let tip=sk.tail[(spec.tailN.round()as usize).clamp(1,12)];
+ let n=v3(0.,1.,0.);let point=tip+n*(sk.tr(spec.tailN)*sk.F.sq);
+ let leg=solve_contact_leg(&mut p,&spec,false,point,n,0.20);
+ blend_leg(&mut q,26,old,leg,held);
+ q
+}
+#[cfg(test)]
+fn tail_contact(q:&[f64;70],spec:&AnimalSpec)->serde_json::Value{
+ let mut p=crate::pose::Pose::default();crate::pose::array_to_pose(q,&mut p);
+ let sk=re::solveSkeleton(&p,spec,None);
+ let tip=sk.tail[(spec.tailN.round()as usize).clamp(1,12)];
+ let n=v3(0.,1.,0.);let point=tip+n*(sk.tr(spec.tailN)*sk.F.sq);
+ let actual=sk.legFL.foot-foot_support(&sk,&sk.legFL,spec,n);
+ serde_json::json!({"tail_tip":[tip.x,tip.y,tip.z],"paw_surface":[actual.x,actual.y,actual.z],"gap":len3(actual-point),"tangent_plane_clearance":dot(actual-point,n),"leg_reach_ratio":len3(sk.legFL.paw-sk.legFL.hip)/((spec.upper+spec.fore)*sk.F.kx.max(sk.F.sq))})
+}
+#[cfg(test)]
+fn wall_proof(base:&[f64;70],q:&[f64;70],spec:&AnimalSpec,side:i8)->serde_json::Value{
+ let mut p=crate::pose::Pose::default();crate::pose::array_to_pose(q,&mut p);
+ let mut p0=crate::pose::Pose::default();crate::pose::array_to_pose(base,&mut p0);
+ let sk=re::solveSkeleton(&p,spec,None);let sk0=re::solveSkeleton(&p0,spec,None);
+ let n=v3(f64::from(side),0.,0.);
+ let contacts=[sk.legFL,sk.legFR].map(|v|v.foot+foot_support(&sk,&v,spec,n));
+ let expected=base[0]+f64::from(side)*WALL_PLANE_UNITS;
+ serde_json::json!({"wall_plane_x":expected,"front_contact_x":[contacts[0].x,contacts[1].x],"gaps":[(contacts[0].x-expected).abs(),(contacts[1].x-expected).abs()],"torso_ratio":len3(sk.chest-sk.pelvis)/len3(sk0.chest-sk0.pelvis),"hind_paw_heights":[sk.legBL.foot.y,sk.legBR.foot.y],"hind_baseline_heights":[sk0.legBL.foot.y,sk0.legBR.foot.y]})
+}
+
 #[cfg(test)]
 fn groom_contact(q:&[f64;70],spec:&AnimalSpec,t:f64)->serde_json::Value{
  let mut p=crate::pose::Pose::default();crate::pose::array_to_pose(q,&mut p);
@@ -195,6 +313,17 @@ fn groom_contact(q:&[f64;70],spec:&AnimalSpec,t:f64)->serde_json::Value{
    }
   }
  }
+ #[test] fn wall_reaches_real_plane_and_lengthens_body(){
+  crate::initialize_asset_runtime().unwrap();let spec=crate::animals_gen::skin_at(0).unwrap().spec;
+  for side in [-1,1]{let id=crate::clip_index::sprite_id(0,crate::clip_index::Clip::NkIdle,f64::from(side)*std::f64::consts::FRAC_PI_2,0.5);let base=crate::rig_render::LiveRig::gait_pose(id).unwrap();
+   for i in 23..=29{let t=i as f64/47.;let q=pose_on_wall(&base,0,t,side).unwrap();let proof=wall_proof(&base,&q,&spec,side);for g in proof["gaps"].as_array().unwrap(){assert!(g.as_f64().unwrap()<0.8,"side {side} frame {i}: {proof}");}assert!(proof["torso_ratio"].as_f64().unwrap()>=1.25,"{proof}");}
+  }
+ }
+ #[test] fn tail_terminal_contact_is_real_before_release(){
+  crate::initialize_asset_runtime().unwrap();let spec=crate::animals_gen::skin_at(0).unwrap().spec;
+  let id=crate::clip_index::sprite_id(0,crate::clip_index::Clip::NkIdle,0.85,0.5);let base=crate::rig_render::LiveRig::gait_pose(id).unwrap();
+  for i in 36..=40{let t=i as f64/47.;let q=pose(&base,0,Action::TailChase,t).unwrap();let proof=tail_contact(&q,&spec);assert!(proof["gap"].as_f64().unwrap()<0.8&&proof["tangent_plane_clearance"].as_f64().unwrap()>=-0.1&&proof["leg_reach_ratio"].as_f64().unwrap()<1.35,"frame {i}: {proof}");}
+ }
  #[cfg(windows)]
  #[test] fn export_native_action_frames(){
   let Some(dir)=std::env::var_os("CHASEPAW_ACTION_PREVIEW_DIR") else{return};
@@ -207,7 +336,7 @@ fn groom_contact(q:&[f64;70],spec:&AnimalSpec,t:f64)->serde_json::Value{
   let mut session=RenderSession::new().unwrap();
   let mut index=Vec::new();
   for action in Action::ALL{
-   let count=if matches!(action,Action::Groom|Action::Pounce){48}else{24};
+   let count=48;
    for frame in 0..count{
     let progress=frame as f64/f64::from(count-1);
     let channels=pose(&base,0,action,progress).unwrap();
@@ -232,7 +361,8 @@ fn groom_contact(q:&[f64;70],spec:&AnimalSpec,t:f64)->serde_json::Value{
     use sha2::{Digest,Sha256};
     let sha=format!("{:x}",Sha256::digest(&actual.pixels));
     let mut item=serde_json::json!({"action":action.key(),"frame":frame,"progress":progress,"duration_seconds":action.duration(),"id":id,"crop":[actual.x,actual.y,actual.width as i32,actual.height as i32],"bgra_sha256":sha,"png":name});
-    if action==Action::Groom{let caps=crate::m2::render::supported_capabilities();let sample=crate::m2::eval::production_smoothed_from_index(id,&caps,&channels).unwrap();item["groom_contact"]=groom_contact(&crate::pose::pose_to_array(&sample.raw_pose),&sample.spec,progress);}
+    let caps=crate::m2::render::supported_capabilities();let sample=crate::m2::eval::production_smoothed_from_index(id,&caps,&channels).unwrap();let q=crate::pose::pose_to_array(&sample.raw_pose);
+    match action{Action::Groom=>item["groom_contact"]=groom_contact(&q,&sample.spec,progress),Action::WallScratch=>item["wall_contact"]=wall_proof(&base,&q,&sample.spec,if base[3].sin()<0.{-1}else{1}),Action::TailChase=>item["tail_contact"]=tail_contact(&q,&sample.spec),Action::Pounce=>{}};
     index.push(item);
    }
   }
