@@ -1159,9 +1159,14 @@ impl SettingsWindow{
    click(&win,TAB_FIRST+2);verify_page(&win,Tab::Interaction);assert!(win.accepts_cursor_theme_request(n,op));
    win.ack_cursor_theme(n,&settings,ThemeOutcome::Cancelled,ThemeStatus::Off);assert!(!win.accepts_cursor_theme_request(n,op));
    assert!(!page_state(&win).anim_timer);
+   for id in EXTRA_FIRST..=EXTRA_LAST{assert!(!page_state(&win).on(id));click(&win,id);assert!(page_state(&win).on(id));assert!(message(owner.0).is_none(),"extra must stay staged");}
    click(&win,ENHANCED_ID);assert!(message(owner.0).is_none());assert_ne!(page_state(&win).draft.enhanced_interaction,settings.enhanced_interaction);
    click(&win,TAB_FIRST+3);verify_page(&win,Tab::Performance);assert!(page_state(&win).process_memory.is_some());assert!(message(owner.0).is_none());
-   click(&win,APPLY_ID);let (a,data)=message(owner.0).unwrap();assert_eq!(a,APPLY_MODERN);let draft=decode_apply(data).unwrap();assert_ne!(draft.enhanced_interaction,settings.enhanced_interaction);settings=settings.with_preferences_from(draft);win.ack_preferences(&settings);
+   click(&win,EXTRA_FIRST);assert!(message(owner.0).is_none(),"hidden extra must not mutate");
+   for (mode,id) in [(1,BAKED_ID),(0,CACHE_LIVE_ID),(2,CACHE_INSTANT_ID)]{click(&win,id);assert_eq!(page_state(&win).draft.cache_mode(),mode);assert_eq!(CACHE_CHOICES.iter().filter(|id|page_state(&win).on(**id)).count(),1);}
+   win.set_frame_timing(Some((12.5,18.75)));assert_eq!(page_state(&win).frame_timing,Some((12.5,18.75)));win.set_frame_timing(Some((20.,10.)));assert!(page_state(&win).frame_timing.is_none());
+   win.set_disk_cache_status(2,true,33,1024,4);assert_eq!(page_state(&win).disk_stats,Some((2,true,33,1024,4)));
+   click(&win,APPLY_ID);let (a,data)=message(owner.0).unwrap();assert_eq!(a,APPLY_MODERN);let draft=decode_apply(data).unwrap();assert_ne!(draft.enhanced_interaction,settings.enhanced_interaction);assert_eq!(draft.fun_options(),[true;8]);assert_eq!(draft.cache_mode(),2);settings=settings.with_preferences_from(draft);win.ack_preferences(&settings);assert_eq!(page_state(&win).applied.fun_options(),[true;8]);
    // Compact right panel and actual scrollbar, then leave/return without
    // allowing focus to pull a hidden page into view.
    SetWindowPos(win.hwnd().0,null_mut(),20,20,520,440,0x4|0x10);
