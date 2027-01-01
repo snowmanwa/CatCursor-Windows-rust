@@ -78,6 +78,12 @@ impl Limits{
     fn project(self,a:P)->P{
         (a.0.round().clamp(self.x0,self.x1),a.1.round().clamp(self.y0,self.y1))
     }
+    fn quadrant(self,p:P,s:Side)->Option<Self>{
+        let mut q=self;
+        if s.0<0{q.x1=q.x1.min(p.0.floor());}else{q.x0=q.x0.max(p.0.ceil());}
+        if s.1<0{q.y1=q.y1.min(p.1.floor());}else{q.y0=q.y0.max(p.1.ceil());}
+        (q.x0<=q.x1&&q.y0<=q.y1).then_some(q)
+    }
     fn corners(self)->[P;4]{
         [(self.x0,self.y0),(self.x0,self.y1),(self.x1,self.y0),(self.x1,self.y1)]
     }
@@ -222,13 +228,20 @@ pub(crate) fn resolve_bounded(
     let mut candidates=Choices::new(legacy,p,prior,band);
     if fits{candidates.add(legacy);}
     rectangle_candidates(&mut candidates,l,footprint,p,radius,legacy);
-    if candidates.best.is_none()||hold&&candidates.same.is_none(){
+    // A remembered quadrant opposite both axes can otherwise see only a
+    // distant screen corner while the nearby diagonal is equally feasible.
+    // Search that restricted rectangle too, never teleport to keep a sign.
+    if hold{if let Some(q)=prior.and_then(|s|l.quadrant(p,s)){
+        rectangle_candidates(&mut candidates,q,footprint,p,radius,legacy);
+    }}
+    let max_hold=2.*(footprint.right-footprint.left).hypot(footprint.bottom-footprint.top)+2.*radius+band;
+    if candidates.best.is_none()||hold&&candidates.same.is_none_or(|q|q.d>max_hold){
         contour_candidates(&mut candidates,l,edge,p,radius,legacy);
     }
     // Only keep an alternate while in the small boundary band and while a
     // safe full-footprint solution exists. In the interior the old output
     // remains exact even if the remembered side is different.
-    let choice=if hold{candidates.same.or(candidates.best)}else{candidates.best};
+    let choice=if hold{candidates.same.filter(|q|q.d<=max_hold).or(candidates.best)}else{candidates.best};
     choice.map_or(fallback,|q|Placement{anchor:q.a,side:q.side,fully_visible:true})
 }
 
@@ -256,6 +269,16 @@ mod tests{
         assert_eq!(q2,q);
         let old=(90.,60.);let q=resolve_bounded(&e,f,-10.,(55.,60.),old,12.5,0.,screen(),prior);
         assert_eq!(q.anchor,old);
+    }
+    #[test]
+    fn bounded_hysteresis_does_not_teleport_to_far_corner(){
+        let(f,e)=square();
+        let s=Screen{key:4,left:0,top:0,right:1000,bottom:1000,dpi:1.};
+        let p=(40.,40.);let old=(10.,10.);
+        let q=resolve_bounded(&e,f,-10.,p,old,12.5,0.,s,Some((1,1)));
+        assert!(q.fully_visible);assert_eq!(q.side,(1,1));
+        assert!(f.cursor_clear(q.anchor,p,12.5f64.powi(2)));
+        assert!(dist(q.anchor,old)<64.,"{q:?}");
     }
     #[test]
     fn bounded_narrow_diamond_can_use_contour_not_box(){
