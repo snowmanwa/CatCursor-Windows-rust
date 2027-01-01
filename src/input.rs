@@ -396,7 +396,7 @@ mod enhanced_primary_tests {
     }
     #[test]
     fn dip_threshold_and_same_frame_down_up_at_five_scales(){
-        for dpi in [1.,1.25,1.5,1.75,2.]{
+        for dpi in [1.0_f64,1.25,1.5,1.75,2.]{
             let mut x=enabled();let p=(-1700,100);let edge=(5.*dpi).ceil() as i32;
             let before=(p.0+edge-1,p.1);let at=(p.0+edge,p.1);
             raw(&mut x,InputEvent::LeftDown,1.,p,dpi);
