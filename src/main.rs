@@ -62,6 +62,8 @@ mod yarn_draw;
 #[cfg(windows)] mod d2d;
 mod cache;
 mod cursor_art;
+mod cursor_theme_art;
+mod cursor_theme_format;
 mod audio_native;
 #[cfg(windows)] mod pet;
 #[cfg(windows)] mod host;

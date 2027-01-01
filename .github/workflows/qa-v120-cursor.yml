@@ -156,6 +156,18 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'PE dependency inspection failed'}
           $deps|Set-Content native-proof/pe-dependents.txt
           if(($deps -join "\n") -match '(?i)(VCRUNTIME|MSVCP|MSVCR)[0-9]+[^\s]*\.dll'){throw 'Dynamic MSVC runtime found'}
+          # Final source uses revised art and native ABI; exercise the actual
+          # system-role transaction and real production guard (hosted user only).
+          $env:CHASEPAW_NATIVE_CURSOR_THEME_QA_GUARD=$exe
+          try {
+            cargo test --locked --release --target $env:TARGET --bin CatCursorRust -- theme_native_transaction_rollback_restore --ignored --nocapture --test-threads=1 2>&1|Tee-Object native-proof/theme-native-transaction.log
+            if($LASTEXITCODE -ne 0){throw 'Native theme rollback/restore transaction failed'}
+            $transaction=@(Get-Content native-proof/theme-native-transaction.log|Where-Object {$_ -match '^test result: ok\.\s+1 passed;\s+0 failed;\s+0 ignored;'})
+            if($transaction.Count -ne 1){throw 'Missing native theme transaction summary'}
+            $passed+=1
+            $rows+=@{filter='theme_native_transaction_rollback_restore (actual production guard; previously ignored)';passed=1;failed=0;ignored=0}
+          } finally { Remove-Item Env:CHASEPAW_NATIVE_CURSOR_THEME_QA_GUARD -ErrorAction SilentlyContinue }
+          [ordered]@{scope='changed cursor format/art/config/UI/App modules and actual native theme rollback/restore transaction';tests=$rows;total_passed=$passed;total_failed=0;full_animal_bake_repeated=$false}|ConvertTo-Json -Depth 5|Set-Content native-proof/focused-native-tests.json
           foreach($arg in @('--benchmark')){
             $dir=Join-Path $PWD.Path "native-proof/$($arg.TrimStart('-'))";New-Item -ItemType Directory $dir|Out-Null
             $savedLocal=$env:LOCALAPPDATA
