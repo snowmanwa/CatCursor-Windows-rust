@@ -212,6 +212,11 @@ fn tail_pose(base:&[f64;70],coat:u8,t:f64)->[f64;70]{
  let press=bell(t,0.61,0.76,0.91);
  let held=smooth((t-0.64)/0.10)*smooth((0.90-t)/0.06);
  q[3]+=tail_turn(t);
+ // As the last foot plants, turn slightly toward a quarter view, making the
+ // real near-side curled tail and paw visible instead of merged silhouettes.
+ let target_yaw=if fr{0.40}else{-0.40};
+ let correction=((target_yaw-base[3]+std::f64::consts::PI).rem_euclid(TAU)-std::f64::consts::PI).clamp(-0.38,0.38);
+ q[3]+=correction*smooth((t-0.46)/0.16)*smooth((1.-t)/0.12);
  // Lead eyes/head toward the tail before turning. Chest/hip counter bend,
  // and inner versus outer diagonal stride amplitudes differ.
  q[8]+=(-5.*mirror-base[8])*curved;q[9]+=(24.-base[9])*curved;q[10]+=(-12.-base[10])*curved;
@@ -229,7 +234,8 @@ fn tail_pose(base:&[f64;70],coat:u8,t:f64)->[f64;70]{
  q[43]+=0.24*flick*mirror;q[46]+=0.12*flick;q[47]+=TAU*t*(1.-held);
  // The final press uses the existing tail ground constraint: on the held
  // pose the real terminal sphere settles at floor height.
- q[42]+=(-0.52-q[42])*held;q[44]+=(-0.64-q[44])*held;
+ let pressed=[-0.4301,1.5282*mirror,-0.5603,1.4790*mirror];
+ for (i,target) in pressed.into_iter().enumerate(){q[42+i]+=(target-q[42+i])*held;}
  // Walk the turn, with at least one diagonal pair planted at all times.
  let g=((t-0.16)/0.46).clamp(0.,1.);
  let steps=bell(t,0.16,0.37,0.62);
@@ -266,7 +272,7 @@ fn tail_contact(base:&[f64;70],q:&[f64;70],spec:&AnimalSpec)->serde_json::Value{
  let n=v3(0.,1.,0.);let point=tip+n*(sk.tr(spec.tailN)*sk.F.sq);
  let leg=if base[3].sin()>0.{sk.legFR}else{sk.legFL};
  let actual=leg.foot-foot_support(&sk,&leg,spec,n);
- serde_json::json!({"tail_tip":[tip.x,tip.y,tip.z],"paw_surface":[actual.x,actual.y,actual.z],"gap":len3(actual-point),"tangent_plane_clearance":dot(actual-point,n),"leg_reach_ratio":len3(leg.paw-leg.hip)/((spec.upper+spec.fore)*sk.F.kx.max(sk.F.sq))})
+ serde_json::json!({"tail_tip":[tip.x,tip.y,tip.z],"paw_surface":[actual.x,actual.y,actual.z],"gap":len3(actual-point),"tangent_plane_clearance":dot(actual-point,n),"leg_reach_ratio":len3(leg.paw-leg.hip)/((spec.upper+spec.fore)*sk.F.kx.max(sk.F.sq)),"projected_tip_lateral":(re::project(tip).x-re::project(sk.chest).x).abs()})
 }
 #[cfg(test)]
 fn wall_proof(base:&[f64;70],q:&[f64;70],spec:&AnimalSpec,side:i8)->serde_json::Value{
@@ -337,7 +343,7 @@ fn groom_contact(q:&[f64;70],spec:&AnimalSpec,t:f64)->serde_json::Value{
  #[test] fn tail_terminal_contact_is_real_before_release(){
   crate::initialize_asset_runtime().unwrap();let spec=crate::animals_gen::skin_at(0).unwrap().spec;
   let id=crate::clip_index::sprite_id(0,crate::clip_index::Clip::NkIdle,0.85,0.5);let base=crate::rig_render::LiveRig::gait_pose(id).unwrap();
-  for i in 35..=39{let t=i as f64/47.;let q=pose(&base,0,Action::TailChase,t).unwrap();let proof=tail_contact(&base,&q,&spec);assert!(proof["gap"].as_f64().unwrap()<0.8&&proof["tangent_plane_clearance"].as_f64().unwrap()>=-0.1&&proof["leg_reach_ratio"].as_f64().unwrap()<1.35&&proof["tail_tip"][1].as_f64().unwrap()<4.0,"frame {i}: {proof}");}
+  for i in 35..=39{let t=i as f64/47.;let q=pose(&base,0,Action::TailChase,t).unwrap();let proof=tail_contact(&base,&q,&spec);assert!(proof["gap"].as_f64().unwrap()<0.8&&proof["tangent_plane_clearance"].as_f64().unwrap()>=-0.1&&proof["leg_reach_ratio"].as_f64().unwrap()<1.35&&proof["tail_tip"][1].as_f64().unwrap()<4.0&&proof["projected_tip_lateral"].as_f64().unwrap()>13.0,"frame {i}: {proof}");}
  }
  #[cfg(windows)]
  fn tongue_pixels(frame:&crate::render::Frame,proof:&serde_json::Value,scale:f64)->usize{
@@ -371,6 +377,7 @@ fn groom_contact(q:&[f64;70],spec:&AnimalSpec,t:f64)->serde_json::Value{
   let mut session=RenderSession::new().unwrap();
   let mut index=Vec::new();
   for action in Action::ALL{
+   if std::env::var("CHASEPAW_ACTION_ONLY").ok().is_some_and(|v|v!=action.key()){continue;}
    let count=48;
    for frame in 0..count{
     let progress=frame as f64/f64::from(count-1);
