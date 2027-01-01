@@ -1,0 +1,47 @@
+name: Native wall anatomical support study
+on:
+  push:
+    branches:
+      - research/v14-wall-stretch-anatomy
+permissions:
+  contents: read
+jobs:
+  wall-only:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - name: Native pose support and anatomical reach (wall only)
+        shell: pwsh
+        run: |
+          $sdk = 'C:\Program Files (x86)\Windows Kits\10'
+          $rc = Get-ChildItem "$sdk\bin" -Recurse -Filter rc.exe | Where-Object {$_.DirectoryName.EndsWith('\x64')} | Sort-Object FullName -Descending | Select-Object -First 1
+          $version = $rc.Directory.Parent.Name
+          $env:CATCURSOR_RC = $rc.FullName
+          $env:INCLUDE = "$sdk\Include\$version\um;$sdk\Include\$version\shared;$sdk\Include\$version\ucrt;" + $env:INCLUDE
+          cargo test --release --locked --bin CatCursorRust wall_stretch_native_geometry -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Native left and right actual Motion frames (wall only)
+        if: always()
+        shell: pwsh
+        run: |
+          $sdk = 'C:\Program Files (x86)\Windows Kits\10'
+          $rc = Get-ChildItem "$sdk\bin" -Recurse -Filter rc.exe | Where-Object {$_.DirectoryName.EndsWith('\x64')} | Sort-Object FullName -Descending | Select-Object -First 1
+          $version = $rc.Directory.Parent.Name
+          $env:CATCURSOR_RC = $rc.FullName
+          $env:INCLUDE = "$sdk\Include\$version\um;$sdk\Include\$version\shared;$sdk\Include\$version\ucrt;" + $env:INCLUDE
+          $env:CHASEPAW_WALL_WORLD_DIR = Join-Path $PWD 'native-wall-world'
+          cargo test --release --locked --bin CatCursorRust wall_stretch_real_world_native -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Fixed world actual GIF and contact sheet
+        if: always()
+        shell: pwsh
+        run: |
+          python -m pip install pillow
+          python qa/v14_wall_native.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-wall-anatomical-actual
+          path: native-wall-world/

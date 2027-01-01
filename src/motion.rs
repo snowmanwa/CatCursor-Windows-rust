@@ -157,7 +157,9 @@ impl Motion{
     let(mut x,mut y)=fun.origin;
     if fun.action==crate::fun_pose::Action::WallScratch{if let Some(goal)=fun.wall_goal{
      let smooth=|x:f64|{let x=x.clamp(0.,1.);x*x*(3.-2.*x)};
-     let weight=smooth(u/0.30)*smooth((1.-u)/0.22);
+     // Once the forefeet are about to grip, do not move the supporting floor.
+      // A normal follow path starts only after both forepaws return to ground.
+      let weight=smooth(u/crate::fun_pose::wall_pose::APPROACH_END);
      x+=(goal.0-x)*weight;y+=(goal.1-y)*weight;
     }}
     self.follow_velocity=((x-self.x)/dt,(y-self.y)/dt);self.x=x;self.y=y;return;
@@ -302,18 +304,27 @@ impl Motion{
      // One temporary apex render verifies real native crop and support
      // before approaching a fixed wall plane. No canonical cache insertion.
      let goal=(||->Option<(f64,f64)>{
-      let pose=crate::fun_pose::pose_on_wall(&base,self.coat,0.5,side)?;
       let plane=(base[0]+crate::fun_pose::WALL_PLANE_UNITS*f64::from(side))*2.*scale;
       let contacts=crate::fun_pose::wall_contact_x(&base,0.5,side,scale)?;
       if contacts.iter().any(|&v|!v.is_finite()||(v-plane).abs()>0.75){return None;}
-      let apex=frames.smoothed_frame(fun.base_id,&pose,scale).ok()?;
-      // The physical paw support surface excludes its native sticker
-      // stroke/AA. Derive the fixed wall's inset from the real apex crop,
-      // not a hard-coded guess or a relaxed visibility constraint.
-      let overhang=if side<0{plane-apex.x as f64}else{apex.x as f64+apex.width as f64-plane};
-      let inset=(overhang.max(0.)+1.).ceil().max(2.*self.dpi);
+      // All grip/extension/recovery extrema use actual native frame crops.
+      // One fixed wall plane accommodates the true paws and sticker stroke.
+      let mut probes=Vec::new();
+      let mut overhang=0.0f64;
+      for u in [0.24,0.30,0.46,0.63,0.72,0.80,0.88,0.98]{
+       let pose=crate::fun_pose::pose_on_wall(&base,self.coat,u,side)?;
+       let frame=frames.smoothed_frame(fun.base_id,&pose,scale).ok()?;
+       let o=if side<0{plane-frame.x as f64}else{frame.x as f64+frame.width as f64-plane};
+       overhang=overhang.max(o);probes.push(frame);
+      }
+      let inset=(overhang+1.).ceil().max(2.*self.dpi);
       let wall=if side<0{screen.left as f64+inset}else{screen.right as f64-inset};
-      self.safe_wall_goal(&apex,wall-plane,fun.origin,p,screen)
+      let x=wall-plane;
+      probes.iter().filter_map(|f|self.safe_wall_goal(f,x,fun.origin,p,screen))
+       .filter(|&candidate|probes.iter().all(|f|self.safe_wall_goal(f,x,candidate,p,screen)
+        .is_some_and(|q|q.0.round()==candidate.0.round()&&q.1.round()==candidate.1.round())))
+       .min_by(|a,b|(a.0-fun.origin.0).hypot(a.1-fun.origin.1)
+                      .total_cmp(&(b.0-fun.origin.0).hypot(b.1-fun.origin.1)))
      })();
      let Some(goal)=goal else{self.cancel_fun_action();frames.end_transition();return None;};
      if let Some(f)=&mut self.fun{f.wall_goal=Some(goal);}
@@ -535,3 +546,6 @@ mod settled_frame_tests {
 
 #[cfg(all(test,windows))]
 #[path="fun_pounce_qa.rs"] mod natural_pounce_qa;
+
+#[cfg(all(test,windows))]
+#[path="wall_world_qa.rs"] mod wall_world_qa;

@@ -7,7 +7,7 @@ pub enum Action { Pounce, Groom, TailChase, WallScratch }
 impl Action {
  pub const ALL:[Self;4]=[Self::Pounce,Self::Groom,Self::TailChase,Self::WallScratch];
  pub fn key(self)->&'static str { match self{Self::Pounce=>"pounce",Self::Groom=>"groom",Self::TailChase=>"tail-chase",Self::WallScratch=>"wall-stretch"} }
- pub fn duration(self)->f64 {match self{Self::Pounce=>1.30,Self::Groom=>5.9,Self::TailChase=>3.1,Self::WallScratch=>1.85}}
+ pub fn duration(self)->f64 {match self{Self::Pounce=>1.30,Self::Groom=>5.9,Self::TailChase=>3.1,Self::WallScratch=>2.8}}
 }
 /// At first only the actual classic black-cat rig is certified. No pretending a
 /// dog, rabbit or a species-specific resting body can use the same joints.
@@ -186,50 +186,9 @@ fn solve_contact_leg(p:&mut crate::pose::Pose,spec:&AnimalSpec,fr:bool,point:Vec
 fn blend_leg(q:&mut[f64;70],first:usize,base:crate::pose::Leg,to:crate::pose::Leg,mix:f64){
  for (i,(a,b)) in [(base.x,to.x),(base.y,to.y),(base.z,to.z),(base.curl,to.curl)].into_iter().enumerate(){q[first+i]=a+(b-a)*mix;}
 }
-/// Explicit side of a *real* outer monitor wall is supplied by Motion. Host
-/// moves/fixes its actual world anchor so this contact plane reaches the wall.
-pub const WALL_PLANE_UNITS:f64=41.;
-pub fn pose_on_wall(base:&[f64;70],coat:u8,t:f64,side:i8)->Option<[f64;70]>{
- if !supported(coat)||!matches!(side,-1|1)||!t.is_finite()||!base.iter().all(|v|v.is_finite()){return None}
- if t<=0.||t>=1.{return Some(*base)}
- let s=f64::from(side);let spec=crate::animals_gen::skin_at(coat as usize)?.spec;
- let reach=smooth(t/0.30)*smooth((0.98-t)/0.20);
- let turn=smooth(t/0.24)*smooth((1.-t)/0.19);
- let raised=smooth(t/0.28)*smooth((0.91-t)/0.17);
- let extension=smooth((t-0.28)/0.16)*smooth((0.76-t)/0.14);
- let mut q=*base;
- let delta=(s*std::f64::consts::FRAC_PI_2-base[3]+std::f64::consts::PI).rem_euclid(TAU)-std::f64::consts::PI;
- q[3]+=delta*turn;
- q[4]*=1.-turn;
- // Hind quarters remain grounded. Chest and head move upward relative to
- // pelvis; do not fake stretching by scaling the whole sprite/body.
- q[9]-=4.*raised+3.*extension;q[10]+=3.5*extension;
- q[13]+=11.*raised+14.*extension;q[14]+=1.0*extension;
- q[17]+=13.*raised+14.*extension;q[18]-=6.*raised+2.*extension;
- q[19]*=1.-raised;q[20]-=0.12*extension;
- q[42]-=0.25*raised;q[44]+=0.30*extension;q[49]*=1.-0.2*extension;
- let mut p=crate::pose::Pose::default();crate::pose::array_to_pose(&q,&mut p);
- let n=v3(-s,0.,0.);
- // Both paw support surfaces share one fixed vertical plane, from contact
- // through the hold. Independent y/z lock for each paw; hind legs unchanged.
- for (fr,first) in [(false,26),(true,30)]{
-  let old=if fr{p.legFR}else{p.legFL};
-  let near=if side>0{fr}else{!fr};let y=if near{48.}else{55.};
-  let point=v3(base[0]+s*WALL_PLANE_UNITS,base[1]+y,base[2]-s*old.x*0.88);
-  let to=solve_contact_leg(&mut p,&spec,fr,point,n,0.12);
-  blend_leg(&mut q,first,old,to,reach);
- }
- Some(q)
-}
-/// Actual rendered forepaw extremes along the specified wall normal, in
-/// physical x pixels relative to the production Draw anchor for black cat.
-pub fn wall_contact_x(base:&[f64;70],t:f64,side:i8,scale:f64)->Option<[f64;2]>{
- if !scale.is_finite()||scale<=0.||scale>4.64{return None}
- let q=pose_on_wall(base,0,t,side)?;let spec=crate::animals_gen::skin_at(0)?.spec;
- let mut p=crate::pose::Pose::default();crate::pose::array_to_pose(&q,&mut p);
- let sk=re::solveSkeleton(&p,&spec,None);let n=v3(f64::from(side),0.,0.);
- Some([sk.legFL,sk.legFR].map(|leg|(leg.foot+foot_support(&sk,&leg,&spec,n)).x*2.*scale))
-}
+// Separate original wall research; all other action channels are unchanged.
+#[path="wall_pose.rs"] pub(crate) mod wall_pose;
+pub use wall_pose::{pose_on_wall,wall_contact_x,WALL_PLANE_UNITS};
 /// Six accelerations with a zero slope at each diagonal foot plant.
 pub fn tail_turn(t:f64)->f64{
  let gait=(t-0.16)/(0.62-0.16);

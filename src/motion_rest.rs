@@ -146,9 +146,14 @@ impl Motion{
    if !q.fully_visible||(q.anchor.0.round(),q.anchor.1.round())!=expected{return None;}
    self.placement_side=Some(q.side);return Some(a);
   }
-  let wall_contact=fun.wall_side!=0&&(0.30..=0.78).contains(&progress);
-  let tolerance=if wall_contact{1.0}else{8.*self.dpi};
-  if !q.fully_visible||(q.anchor.0-a.0).hypot(q.anchor.1-a.1)>tolerance{return None;}
+  let wall_contact=fun.wall_side!=0&&progress>=crate::fun_pose::wall_pose::APPROACH_END;
+  if wall_contact{
+   // No compensating subpixel or integer slide behind a planted paw.
+   // If safety would require moving the floor or wall, cancel instead.
+   if !q.fully_visible||(q.anchor.0.round(),q.anchor.1.round())!=(a.0.round(),a.1.round()){return None;}
+   self.placement_side=Some(q.side);return Some(a);
+  }
+  if !q.fully_visible||(q.anchor.0-a.0).hypot(q.anchor.1-a.1)>8.*self.dpi{return None;}
   self.placement_side=Some(q.side);Some(q.anchor)
  }
  fn display_exact_frame(&mut self,frame:&Frame,screen:Screen,p:(f64,f64),force_bounded:bool)->(f64,f64){
