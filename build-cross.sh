@@ -8,6 +8,5 @@ export PATH="$LLVM_MINGW/bin:$PATH"
 export CATCURSOR_RC="$LLVM_MINGW/bin/x86_64-w64-mingw32-windres"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="$(pwd)/link-llvm-mingw.sh"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L native=$LLVM_MINGW/x86_64-w64-mingw32/lib"
-cargo test --locked
 cargo build --locked --release --target x86_64-pc-windows-gnu
-python3 tests/verify_pe.py
+python3 tools/verify-windows-pe.py

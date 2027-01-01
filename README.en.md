@@ -1,35 +1,30 @@
-# ChasePaw · Windows v1.2.0
+# ChasePaw · Windows v1.3.0
 
 [中文 / Chinese README](README.md)
 
-ChasePaw (formerly CatCursor Rust) is an independent lightweight native Windows desktop pet built in Rust + Win32 + Direct2D. It supports 15 live-generated animals, with no Electron, WebView2 or prerecorded animation-frame dependency.
+ChasePaw (formerly CatCursor Rust) is an independent lightweight native Windows desktop pet, written in Rust + Win32 + Direct2D. It supports 15 live-generated animals, with no Electron, WebView2 or prerecorded animation-frame dependency.
 
-> **Repository address transition (planned):** The released project still uses `snowmanwa/CatCursor-Windows-rust`; no rename has happened. We plan to publish the dual-address v1.3.0 bridge at the current location and verify upgrading before renaming **the same repository** to `snowmanwa/ChasePaw`. Upgrade to the bridge before the rename; if an older updater cannot update afterwards, use the redirected release page to download manually. The new address may return 404 until the actual rename. [Migration and compatibility notes](docs/REPOSITORY-MIGRATION-v1.3.md#english)
+> **Repository transition:** v1.3.0 supports both the original `snowmanwa/CatCursor-Windows-rust` and the planned `snowmanwa/ChasePaw` address, verified against one immutable GitHub repository ID. Upgrade to v1.3.0 before the rename; earlier clients may need a manual official download afterwards. [Migration and compatibility notes](docs/REPOSITORY-MIGRATION-v1.3.md#english)
 
 ## Downloads
 
-| Package | Windows x64 | Native Windows ARM64 |
+| Download | Windows x64 | Windows ARM64 (native) |
 |---|---|---|
-| Standalone EXE | [Download](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.2.0/ChasePaw-v1.2.0-Windows-x64.exe) | [Download](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.2.0/ChasePaw-v1.2.0-Windows-arm64.exe) |
-| Portable ZIP | [Download](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.2.0/ChasePaw-v1.2.0-Windows-x64.zip) | [Download](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.2.0/ChasePaw-v1.2.0-Windows-arm64.zip) |
-| Per-user Setup | [Download](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.2.0/ChasePaw-v1.2.0-Windows-x64-Setup.exe) | [Download](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.2.0/ChasePaw-v1.2.0-Windows-arm64-Setup.exe) |
+| Standalone EXE | [EXE](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-x64.exe) | [EXE](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-arm64.exe) |
+| Portable ZIP | [ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-x64.zip) | [ZIP](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-arm64.zip) |
+| Per-user Setup | [Setup.exe](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-x64-Setup.exe) | [Setup.exe](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-arm64-Setup.exe) |
 
-[Release](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v1.2.0) · [Full release and validation notes](docs/RELEASE-v1.2.0.md#english) · [SHA-256 checksums](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.2.0/SHA256SUMS.txt) · [Build manifest](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.2.0/build-manifest.json)
+[Release](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/v1.3.0) · [Release and validation notes](docs/RELEASE-v1.3.0.md#english) · [SHA-256 checksums](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/SHA256SUMS.txt) · [Build manifest](https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.3.0/build-manifest.json)
 
-## What's new: optional 17-role cat-themed cursors
+## What's new
 
-Select System cursor mode, then enable **Use ChasePaw cursor theme** and confirm. The theme is off by default. The original laser, system and system-plus-dot modes remain unchanged.
+- Native four-tab settings: Appearance, Pointer, Interaction, and Performance. Retains the glass design, independent page scrolling, light/dark themes, live controls, and staged preferences.
+- Real previews of all 15 animals and 17 original cursor roles. Cursor preview sizes of 32/48/64 DIP are local previews only; they do not change Windows pointer size. The optional cursor theme remains off by default and includes one-click system-pointer recovery.
+- Pet-preview rendering uses an isolated short-lived process instead of retaining native preview resources in the pet after settings close. A same-machine baked-cache comparison reduced closed-settings private memory (app plus guard) from **27.97 to 21.00 MiB (−24.9%)**.
+- Fixes a brief pause on releasing a ball-drag with the cat-themed system cursors active. Ordinary drag transitions no longer repeatedly uninstall and reinstall the entire cursor theme; safety recovery remains intact.
+- Supports both approved repository addresses and preserves SHA-256, architecture checks, legacy executable aliases and update safeguards. The public source tree is leaner; existing validation evidence remains available in its pinned historical snapshot.
 
-- 17 original vector cursor roles, with native eight-frame ANI files for Busy and Background and static CUR for the other roles. Shapes and hotspots retain the role's meaning.
-- Explicit confirmation, durable backup of the current user's cursor scheme values/types/paths, all-or-nothing role installation and one-click recovery. The recovery guard and restart logic protect abnormal exits; external scheme changes require an explicit conflict choice.
-- An EXE-only update of an old Setup installation does not upgrade its uninstaller, so the theme safely refuses to activate. Use the new Setup to upgrade the installed version, or run the standalone EXE separately. The new uninstaller restores first and stops if restoration fails.
-- Existing enhanced interactions, all 15 pets, original artwork/animation, cache identities, 16 MiB hot-cache budget, updater compatibility and configuration remain intact.
-
-## Validation and measurements
-
-Native x64 and ARM64 each passed 41 focused tests. The final cursor art completed 119 static size/role samples and 112 explicit native ANI frames per architecture with zero hotspot discrepancy. Resource cycles showed no continuing handle growth. Hosted x64 testing covered real opt-in, cancellation, theme changes, abnormal exit/restart, scheme conflicts, and restoration before uninstall. Some engineering performance targets remain unmet, and physical DPI clicks, actual timed animation, and ARM64 desktop use still need confirmation. See [full evidence and limitations](docs/RELEASE-v1.2.0.md#english).
-
-Exact release source [03a6c1a1](https://github.com/snowmanwa/CatCursor-Windows-rust/commit/03a6c1a18567dbccf0d5d7912cbab8e0213891b4) · [native validation](https://github.com/snowmanwa/CatCursor-Windows-rust/actions/runs/53160658688) · [final exact package and legacy updater verification](https://github.com/snowmanwa/CatCursor-Windows-rust/actions/runs/53164356207). The release tag points to the tested executable source; later main documentation changes do not rebuild the package.
+These are hosted native Windows observations, not performance guarantees across hardware or physical Windows 11. See the [release notes](docs/RELEASE-v1.3.0.md#english) for measured scope and limitations.
 
 ## Pets
 
@@ -37,18 +32,11 @@ Exact release source [03a6c1a1](https://github.com/snowmanwa/CatCursor-Windows-r
 
 Black Cat, Orange Cat, Calico Cat, Golden Shaded Cat, Panda Cat, Maodie, Brown Dog, Pug, Dachshund, Golden Retriever, Golden Hamster, Gray Rabbit, Silver Shaded Cat, Devon Rex Calico and Blue-Gray British Longhair.
 
-## Settings interface
+## Compatibility
 
-Existing native settings screenshots show the retained light and dark visual design; v1.2.0 adds the optional cursor theme and recovery button; these are retained historical screenshots, not screenshots of the new feature.
-
-![Light settings](docs/v094-settings-light.png)
-![Dark settings](docs/v094-settings-dark.png)
-
-## Compatibility and use
-
-- Legacy `CatCursor-Rust` EXE aliases are byte-identical to the corresponding ChasePaw EXEs. Download the native ARM64 version where applicable; existing emulated x64 installs do not automatically change architecture.
-- Per-user Setup preserves preferences and caches on uninstall. To roll back, exit and disable startup, uninstall the newer Setup, and use an older matching-architecture portable version from the [release history](https://github.com/snowmanwa/CatCursor-Windows-rust/releases). Do not force a downgrade into the installation directory.
-- Binaries are unsigned; verify the official SHA-256 checksums. The existing updater channel and repository URL remain unchanged.
+- Native x64 and ARM64 packages. Legacy `CatCursor-Rust` executable aliases are byte-identical to the corresponding ChasePaw executables. Emulated x64 installations do not automatically switch architecture.
+- An older Setup installation upgraded by EXE only must be upgraded using the new Setup before enabling the theme, or use a standalone copy in its own directory. Uninstall stops rather than deleting the program if pointer recovery fails.
+- Exit and disable startup before rolling back. The per-user installer preserves preferences and caches on uninstall. Executables are unsigned; check official SHA-256 checksums.
 
 ## Build
 
@@ -59,7 +47,7 @@ Windows + Visual Studio MSVC Build Tools + Windows SDK + Rust:
 .\build-windows.ps1 -TargetArch arm64
 ```
 
-See [installer documentation](installer/README.md), [release contract](docs/RELEASING.md) and [QA guide](qa/README.md).
+[Installer documentation](installer/README.md) · [Release contract](docs/RELEASING.md). Historical standalone QA remains in Git history, not in the current public source tree. Inline Rust safety-test code is excluded from release executables.
 
 ## License and attribution
 

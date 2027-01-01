@@ -1,4 +1,0 @@
-v03-exact-qa/golden108/golden108.csv 406409 4d477345aac36533dd5c60f811152171064255fca7fac7c8480a95d56e1abb89
-v03-exact-qa/golden108/golden108.json 1238977 5eddd95f1fa9562a2f2fcfec7121e99f50c5cee318318e3dbc7628387d22d58c
-summary {'golden108': 1296, 'loading-extension': 216, 'high-meow': 1, 'stretch-special': 1, 'yarn-special': 1, 'yarnflip-special': 1} 1516 1516 failures 0
-first failure []

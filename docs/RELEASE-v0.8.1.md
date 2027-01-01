@@ -34,7 +34,7 @@ Promoted from pre-release without changing the verified EXE or ZIP. The embedded
 - 15 款设置卡片、实时大小/指针/透明度、过期/失败确认、暂存偏好、亮暗及滚动窗口检查通过。200 ms 尾沿冷烘焙、快速切换、暖缓存、禁用、恢复、旧 v7 隔离通过；55→78→55 已完成尺寸复用 9.323 ms。
 - 灰兔 1,698 帧 × 1/2/4/6 worker 的缓存文件 SHA 一致，解码像素和裁剪逐帧相同；原生 runner 冷烘焙耗时分别 5.200/2.969/3.036/2.683 s，96 帧暖样本私有内存均值 9.09/8.78/11.44/9.78 MiB。不同机器与尺寸表现不可由此推断。
 - 未启用烘焙的前台短测：活动 59.8997 FPS，私有内存均值 14.99 MiB，峰值 19.72 MiB，CPU 单核均值 13.72%；20 秒 idle 24.6787 FPS，均值 11.41 MiB，峰值 14.29 MiB，CPU 单核均值 4.63%。非长时实机、非声卡/DPI 完整实测。
-- [v0.8.0 232,308 条历史矩阵](docs/v08-bake-matrix-results.md)仍保留，本次并未重跑完整19组多线程矩阵；不冒用历史证据。
+- [v0.8.0 232,308 条历史矩阵](https://github.com/snowmanwa/CatCursor-Windows-rust/blob/4711dff977111a40b1cafa355cd7961e97c2d985/docs/v08-bake-matrix-results.md)仍保留，本次并未重跑完整19组多线程矩阵；不冒用历史证据。
 
 ## English
 

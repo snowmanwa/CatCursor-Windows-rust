@@ -1,8 +1,0 @@
-Native geometry fixtures: 6536 {(10, 0): 1634, (10, 1): 1634, (11, 0): 1634, (11, 1): 1634}
-pose+skull+ears+lumps : 1470600 f64 values, zero byte differences
-paint+state : 5966378 f64 values, zero byte differences
-face+state : 234086 f64 values, zero byte differences
-Total records 19608 total f64 values 7671064 nonfinite 0
-small_fixture.bin 58719424 a06d6572e8d431fa3020d2f35901482c053c846c8afbeacc80aab08cb5695854
-small_cpp.bin 61446944 f6ffb446702c242aa27c721387b63dc30f295da806abf6b36fb32baed91b63da
-small_rust.bin 61446944 f6ffb446702c242aa27c721387b63dc30f295da806abf6b36fb32baed91b63da

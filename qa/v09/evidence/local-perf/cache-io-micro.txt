@@ -1,9 +1,0 @@
-Linux filesystem hot raw read microbenchmark only; records=5520 bytes_per_record=4912 reads_per_round=40000 file_bytes=27114240 path_chars=140; no PNG decode, D2D, desktop, Win32, or process CPU claim
-pair=1 order=AB reopen_ms=123.133 retained_ms=45.823 checksum=9988700
-pair=2 order=BA reopen_ms=82.584 retained_ms=43.844 checksum=9988700
-pair=3 order=AB reopen_ms=86.889 retained_ms=43.784 checksum=9988700
-pair=4 order=BA reopen_ms=91.017 retained_ms=42.409 checksum=9988700
-pair=5 order=AB reopen_ms=100.544 retained_ms=86.104 checksum=9988700
-pair=6 order=BA reopen_ms=95.206 retained_ms=138.784 checksum=9988700
-pair=7 order=AB reopen_ms=92.882 retained_ms=55.838 checksum=9988700
-median reopen_ms=92.882 retained_ms=45.823 median_wall_reduction_pct=50.67 per_read_us=2.322->1.146

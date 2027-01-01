@@ -18,6 +18,4 @@ installation directory, startup identity or safe pointer recovery. Existing
 installed old URLs redirect after rename; a later Setup from the renamed
 repository writes the new canonical URLs. For local (not official) builds,
 `Build-Setup.ps1 -PublisherRepository snowmanwa/ChasePaw` can be supplied **after** the
-new address exists; otherwise the default is the old address. The independent
-`Test-PublisherRepository.ps1` tests the resolver without building or
-installing anything.
+new address exists; otherwise the default is the old address. Historical independent resolver and installer QA is preserved at the [pinned development archive](https://github.com/snowmanwa/CatCursor-Windows-rust/tree/4711dff977111a40b1cafa355cd7961e97c2d985/installer); it is not part of the public product tree.

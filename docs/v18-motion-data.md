@@ -1,5 +1,7 @@
 # v1.8 rest / gait numeric source port
 
+> Historical provenance. The original validation scripts and evidence can be consulted at the [pinned development archive](https://github.com/snowmanwa/CatCursor-Windows-rust/tree/4711dff977111a40b1cafa355cd7961e97c2d985); some historical commands are intentionally not present in the current production tree.
+
 Upstream baseline **libook/CatCursor-Windows `bd5ee05331306d9ee756cff795179d7a9453f1e2`** (MIT), includes v1.8 and all stop-step, placement, and pose-level blend follow-up fixes. Fork baseline v0.6.0 `8789710dbbe96c5ad016dc2a887f2c1e4978b9cd`. This branch is limited to new clip channels/metadata and vector drawing entrypoints. Other branches own exact new species geometry and app state/settings/cache.
 
 ## Generator and numeric representation

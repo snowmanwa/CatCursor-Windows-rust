@@ -1,5 +1,7 @@
 # CatCursor Rust v0.9.0 — desktop integration (development)
 
+> Historical provenance. The original validation scripts and evidence can be consulted at the [pinned development archive](https://github.com/snowmanwa/CatCursor-Windows-rust/tree/4711dff977111a40b1cafa355cd7961e97c2d985); some historical commands are intentionally not present in the current production tree.
+
 **Not released; the current stable/manual release and the updater endpoint are unchanged.**
 
 ## Locked sources

@@ -1,2 +1,0 @@
-PASS x64 GUI PE; unsigned; 47 resources; 36/36 WAV byte-exact; 7 icon images, native settings dialog, version, PerMonitorV2 and asInvoker manifest
-SHA256 b9705aaaace3cdedf8c4e6a24abcd6099668b6fae69ea2b4a6413d60f97b4918 bytes 3765248
