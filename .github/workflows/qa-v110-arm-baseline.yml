@@ -1,0 +1,49 @@
+name: v1.1 one ARM hosted normal-mode predecessor comparison
+on:
+  push:
+    branches: ['qa/v1.1-arm-baseline-diagnosis']
+    paths: ['.github/workflows/qa-v110-arm-baseline.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    env:
+      SOURCE: 11056dbcf44afa170282252aeef05b3f3ab19111
+      RUN: '53141998729'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Product source and original exact artifact
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $delta=@(git diff --name-only $env:SOURCE HEAD)
+          if($delta.Count -ne 2 -or $delta -notcontains 'qa/v110/arm-baseline-diagnosis.ps1' -or $delta -notcontains '.github/workflows/qa-v110-arm-baseline.yml'){throw 'unexpected retry product change'}
+          $r=gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN/artifacts?per_page=100"
+          if($LASTEXITCODE -ne 0){throw 'artifact lookup'}
+          $a=@(($r|ConvertFrom-Json).artifacts|Where-Object {$_.id -eq 18401854931 -and $_.name -eq 'chasepaw-native-arm64' -and $_.digest -eq 'sha256:c83ed384da94a5941e2c97118deee04c7500ad4f4f613844ced37c6942332131' -and !$_.expired})
+          if($a.Count -ne 1){throw 'candidate artifact identity mismatch'}
+          $qa=(git rev-parse HEAD).Trim();git checkout --detach $env:SOURCE
+          if($LASTEXITCODE -ne 0){throw 'source checkout'}
+          git checkout $qa -- qa/v110/arm-baseline-diagnosis.ps1
+          if($LASTEXITCODE -ne 0){throw 'QA overlay missing'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: chasepaw-native-arm64
+          path: verified-exe
+          run-id: '53141998729'
+          github-token: ${{ github.token }}
+      - name: Same-machine actual released predecessor vs exact candidate, no rebuild
+        shell: pwsh
+        run: ./qa/v110/arm-baseline-diagnosis.ps1 -CandidateExe verified-exe/CatCursorRust.exe -BuildProof verified-exe/build-proof.json -OutDir diagnostic
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v110-arm-baseline-diagnosis
+          path: diagnostic/**/*.json
+          if-no-files-found: warn
