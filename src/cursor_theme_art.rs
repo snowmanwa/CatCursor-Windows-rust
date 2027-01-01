@@ -343,8 +343,8 @@ fn pen(c:&mut Canvas) {
     // A bespoke fountain stylus, not a stock pencil. The cat-ear cap and paw
     // barrel frame a faceted nib whose actual geometric apex is HOT[8].
     let map=|(t,v):Pt| (HOT[8].0+t*0.657+v*0.754,HOT[8].1-t*0.754+v*0.657);
-    let outline=[(0.,0.),(8.2,-4.35),(25.3,-4.35),(28.65,-3.30),
-        (27.35,-0.85),(27.35,0.85),(28.65,3.30),(25.3,4.35),(8.2,4.35)];
+    let outline=[(0.,0.),(8.2,-4.35),(24.65,-4.45),(28.58,-4.45),(30.05,-3.65),
+        (27.05,-0.82),(27.05,0.82),(30.05,3.65),(28.58,4.45),(24.65,4.45),(8.2,4.35)];
     let shape:Vec<_>=outline.iter().map(|&p|map(p)).collect();
     c.outlined_poly(&shape,GOLD,1.86);
     let nib=[(0.,0.),(8.2,-4.35),(8.2,4.35)];
@@ -352,19 +352,34 @@ fn pen(c:&mut Canvas) {
     c.poly(&[(0.,0.),(3.55,-1.76),(3.55,1.76)].map(map),INK);
     c.stroke(&[map((3.55,0.)),map((6.42,0.))],0.90,INK,false);
     c.ink_line(&[map((8.2,-4.35)),map((8.2,4.35))],1.10);
-    let cap=[(22.35,-4.35),(25.3,-4.35),(28.65,-3.30),
-        (27.35,-0.85),(27.35,0.85),(28.65,3.30),(25.3,4.35),(22.35,4.35)];
+    let cap=[(22.35,-4.35),(24.65,-4.45),(28.58,-4.45),(30.05,-3.65),
+        (27.05,-0.82),(27.05,0.82),(30.05,3.65),(28.58,4.45),(24.65,4.45),(22.35,4.35)];
     c.outlined_poly(&cap.map(map),CORAL,1.36);
+    // Larger distinct outer ears plus a bright inner-ear fold make the cap
+    // read as a tiny cat accessory rather than a broken eraser.
+    for s in [-1.,1.] {
+        c.poly(&[(28.32,s*3.60),(26.39,s*1.92),(26.73,s*3.60)].map(map),PEACH);
+    }
     c.stroke(&[map((21.1,-2.95)),map((21.1,2.95))],1.0,PALE_GOLD,false);
-    paw(c,map((15.35,0.)),2.35,INK);
+    paw(c,map((15.25,0.)),2.83,INK);
     c.ink_line(&[(9.75,29.36),(23.80,28.32)],1.42);
 }
 fn up(c:&mut Canvas) {
     let p=[(16.,3.2),(25.4,15.1),(19.55,15.1),(19.55,28.5),
         (12.45,28.5),(12.45,15.1),(6.6,15.1)];
     c.outlined_poly(&p,LIGHT,1.8);
-    // Gold paw inside the stem, far from the arrow-tip hotspot.
-    paw(c,(16.,21.2),2.45,GOLD);
+    // At 32px give the paw a real five-pixel silhouette instead of
+    // four indistinct tiny toes. At 24px and below omit it entirely.
+    // Keep the approved 33px+ artwork byte-identical.
+    if c.side > 32*SS {
+        paw(c,(16.,21.2),2.45,GOLD);
+    } else if c.side > 24*SS {
+        const SMALL_GOLD:u32=0xffd78d08;
+        c.ellipse((16.,22.12),1.63,1.16,SMALL_GOLD);
+        for (x,y) in [(14.30,20.17),(16.,19.66),(17.70,20.17)] {
+            c.ellipse((x,y),0.77,0.83,SMALL_GOLD);
+        }
+    }
 }
 fn resize_ears(c:&mut Canvas, tip:Pt, (ux,uy):Pt) {
     // Two small amber inner-ear facets inside each pointed arrowhead. The
@@ -375,6 +390,15 @@ fn resize_ears(c:&mut Canvas, tip:Pt, (ux,uy):Pt) {
         c.poly(&p,GOLD);
     }
 }
+fn small_arrow_ear(c:&mut Canvas,tip:Pt,(ux,uy):Pt,wide:bool) {
+    // One solid triangular inner-ear facet replaces tiny paired specks.
+    // The functional arrow head remains a sharp black / white silhouette.
+    let span=if wide{2.55}else{1.72};
+    let base=if wide{-4.83}else{-4.30};
+    let p=[(base,-span),(-2.2,0.),(base,span)]
+        .map(|(x,y)|(tip.0+x*ux-y*uy,tip.1+x*uy+y*ux));
+    c.poly(&p,0xffd78d08);
+}
 fn resize(c:&mut Canvas,(ux,uy):Pt) {
     let len=if ux.abs()>0.1 && uy.abs()>0.1 {15.6} else {12.85};
     let shoulder=len-6.0;
@@ -384,10 +408,33 @@ fn resize(c:&mut Canvas,(ux,uy):Pt) {
     let p:Vec<Pt>=p.iter().map(|&(x,y)|(16.+x*ux-y*uy,16.+x*uy+y*ux)).collect();
     c.outlined_poly(&p,LIGHT,1.80);
     for sign in [-1.,1.] {
-        resize_ears(c,(16.+sign*len*ux,16.+sign*len*uy),(sign*ux,sign*uy));
+        let tip=(16.+sign*len*ux,16.+sign*len*uy);
+        let axis=(sign*ux,sign*uy);
+        if ux==0. && uy==1. && c.side<=32*SS {
+            // Only the Vertical role gets this compact 32px treatment.
+            if c.side>24*SS {small_arrow_ear(c,tip,axis,true);}
+        } else {
+            resize_ears(c,tip,axis);
+        }
     }
 }
 fn move_all(c:&mut Canvas) {
+    if c.side<=32*SS {
+        // Wider, cleaner central cross and one simple amber facet per head
+        // (no doubled tiny gold traces). All sizes above 32 are frozen.
+        let p=[(16.,3.0),(21.0,8.8),(18.10,8.8),(18.10,13.90),(23.2,13.90),
+            (23.2,11.),(29.,16.),(23.2,21.),(23.2,18.10),(18.10,18.10),
+            (18.10,23.2),(21.,23.2),(16.,29.),(11.,23.2),(13.90,23.2),
+            (13.90,18.10),(8.8,18.10),(8.8,21.),(3.,16.),(8.8,11.),
+            (8.8,13.90),(13.90,13.90),(13.90,8.8),(11.,8.8)];
+        c.outlined_poly(&p,LIGHT,1.58);
+        if c.side>24*SS {
+            for (ux,uy) in [(1.,0.),(-1.,0.),(0.,1.),(0.,-1.)] {
+                small_arrow_ear(c,(16.+13.*ux,16.+13.*uy),(ux,uy),false);
+            }
+        }
+        return;
+    }
     let p=[(16.,3.0),(21.0,8.8),(17.7,8.8),(17.7,14.3),(23.2,14.3),
         (23.2,11.),(29.,16.),(23.2,21.),(23.2,17.7),(17.7,17.7),
         (17.7,23.2),(21.,23.2),(16.,29.),(11.,23.2),(14.3,23.2),
