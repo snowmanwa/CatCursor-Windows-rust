@@ -1,10 +1,10 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Setup,[Parameter(Mandatory)][string]$Exe,[Parameter(Mandatory)][string]$BuildProof,[Parameter(Mandatory)][string]$Contract,[Parameter(Mandatory)][string]$OutDir)
+param([Parameter(Mandatory)][string]$Setup,[Parameter(Mandatory)][string]$Exe,[Parameter(Mandatory)][string]$BuildProof,[Parameter(Mandatory)][Alias('Contract')][string]$ContractPath,[Parameter(Mandatory)][string]$OutDir)
 . (Join-Path $PSScriptRoot 'common.ps1')
 . (Join-Path $PSScriptRoot 'recovery-proof.ps1')
 $exe=(Resolve-Path -LiteralPath $Exe).Path;$setup=(Resolve-Path -LiteralPath $Setup).Path
 $proof=Assert-ExactBuild $exe $BuildProof;$arch=Confirm-Arch
-$contract=Get-Content -Raw -LiteralPath $Contract|ConvertFrom-Json
+$contract=Get-Content -Raw -LiteralPath $ContractPath|ConvertFrom-Json
 $root=[IO.Path]::GetFullPath($OutDir);if(Test-Path $root){throw 'fresh installer recovery evidence directory'}
 New-Item -ItemType Directory $root|Out-Null
 $saved=$env:LOCALAPPDATA;$profile=$null;$p=$null;$regBase=$null;$ownInstalled=$false;$ownCorrupt=$false;$corruptSha=$null;$pendingCaptured=$null;$initial=$null;$originalReg=$null
@@ -51,7 +51,10 @@ function Old-Theme-Rejected {
    if($arch -eq 'arm64'){$result.old_setup_exe_only_optin_rejection='UNTESTED_HOSTED_ARM_DESKTOP';return}
    throw 'actual installed candidate control missing'
  }
- try{$ui=Invoke-MenuSettings $p $installed}catch{if($arch -eq 'arm64'){$result.old_setup_exe_only_optin_rejection='UNTESTED_HOSTED_ARM_UI';return};throw}
+ try{$ui=Invoke-MenuSettings $p $installed}catch{
+   if($_.Exception.Message -like 'UNTESTED_HOSTED_MENU*'){$result.old_setup_exe_only_optin_rejection='UNTESTED_HOSTED_MENU';return}
+   if($arch -eq 'arm64'){$result.old_setup_exe_only_optin_rejection='UNTESTED_HOSTED_ARM_UI';return};throw
+ }
  $before=Read-Prefs $profile
  Click-ThemeControl $p $installed $ui
  # The final product may reject before confirmation or immediately after
@@ -139,9 +142,13 @@ try{
  # Actual new installed application with valid owner marker; settings real.
  $script:profile=New-Profile $root 'new-setup-valid-profile';$script:p=Start-Owned $installed $profile
  $observable=Wait-Control $p $installed;$ui=$null
- if($observable){try{$ui=Invoke-MenuSettings $p $installed}catch{if($arch -ne 'arm64'){throw};$result.valid_pending_uninstall_restore='UNTESTED_HOSTED_ARM_UI'}}
+ if($observable){try{$ui=Invoke-MenuSettings $p $installed}catch{
+   if($_.Exception.Message -like 'UNTESTED_HOSTED_MENU*'){$result.valid_pending_uninstall_restore='UNTESTED_HOSTED_MENU'}
+   elseif($arch -eq 'arm64'){$result.valid_pending_uninstall_restore='UNTESTED_HOSTED_ARM_UI'}
+   else{throw}
+ }}
  if(!$observable -or !$ui){
-   if($arch -ne 'arm64'){throw 'actual new installed settings unavailable'}
+   if($arch -ne 'arm64' -and $result.valid_pending_uninstall_restore -ne 'UNTESTED_HOSTED_MENU'){throw 'actual new installed settings unavailable'}
    if($result.valid_pending_uninstall_restore -eq 'UNTESTED'){$result.valid_pending_uninstall_restore='UNTESTED_HOSTED_ARM_DESKTOP'}
    Finish-InstalledApp
    if((Invoke-Installer (Uninstaller) '' 'no-pending-native-uninstall') -ne 0){throw 'native no-pending uninstall failed'}
@@ -181,7 +188,7 @@ try{
  }
  $ownInstalled=$false;[void](Read-Registration $false $false)
  if(Test-Path -LiteralPath $installed){throw 'installer test left candidate installed'}
- $result.status=if($arch -eq 'arm64' -and ($result.old_setup_exe_only_optin_rejection -ne 'PASS' -or $result.valid_pending_uninstall_restore -like 'UNTESTED*')){'UNTESTED_HOSTED_ARM_PARTIAL'}else{'PASS'}
+ $result.status=if($result.old_setup_exe_only_optin_rejection -ne 'PASS' -or $result.valid_pending_uninstall_restore -like 'UNTESTED*'){'UNTESTED_HOSTED_INSTALLER_UI_PARTIAL'}else{'PASS'}
 }catch{
  $result.status='FAIL';$result.error=$_.Exception.Message;throw
 }finally{

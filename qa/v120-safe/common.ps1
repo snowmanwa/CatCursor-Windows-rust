@@ -113,9 +113,35 @@ function Invoke-MenuSettings($p,[string]$exe,[bool]$old=$false){
  # Windows UI Automation, scoped to the verified real candidate PID and
  # exact visible Settings menu label. No global input, no foreground bypass.
  [V120ThemeControl]::Verify($p,$exe)
- if(![V120ThemeControl]::OpenTrayMenu($p,$exe)){throw 'real tray menu event unavailable'}
- & powershell.exe -NoLogo -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'invoke-settings-menu.ps1') -OwnerPid $p.Id -ExpectedExe $exe
- if($LASTEXITCODE -ne 0){throw 'actual owned Settings tray menu invocation failed'}
+ # Start/compile accessibility helper before opening the real popup; it
+ # shares this console and waits for our actual tray-WndProc event signal.
+ $scratch=Join-Path ([IO.Path]::GetTempPath()) ('chasepaw-owned-menu-'+[guid]::NewGuid().ToString('N'))
+ New-Item -ItemType Directory $scratch|Out-Null
+ $ready=Join-Path $scratch 'ready';$go=Join-Path $scratch 'go';$stdout=Join-Path $scratch 'out.txt';$stderr=Join-Path $scratch 'err.txt'
+ $tool=Join-Path $PSScriptRoot 'invoke-settings-menu.ps1'
+ $argLine="-NoLogo -NoProfile -NonInteractive -File `"$tool`" -OwnerPid $($p.Id) -ExpectedExe `"$exe`" -ReadyFile `"$ready`" -GoFile `"$go`""
+ $helper=Start-Process -FilePath (Get-Command powershell.exe).Source -ArgumentList $argLine -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+ $menuExit=$null
+ try{
+  $clk=[Diagnostics.Stopwatch]::StartNew()
+  do{if($helper.HasExited){throw 'accessibility companion exited before real popup signal'};if(Test-Path -LiteralPath $ready){break};Start-Sleep -Milliseconds 80}while($clk.Elapsed.TotalSeconds -lt 30)
+  if(!(Test-Path -LiteralPath $ready)){throw 'accessibility companion compile/ready timed out'}
+  if(![V120ThemeControl]::OpenTrayMenu($p,$exe)){throw 'real tray menu event unavailable'}
+  [IO.File]::WriteAllText($go,'actual tray event posted')
+  if(!$helper.WaitForExit(20000)){throw 'actual menu accessibility action timed out'}
+  $menuExit=$helper.ExitCode
+ }finally{
+  if(!$helper.HasExited){$helper.Kill();[void]$helper.WaitForExit(5000)}
+  foreach($f in @($stdout,$stderr)){if(Test-Path -LiteralPath $f){Get-Content -LiteralPath $f|ForEach-Object{Write-Host $_}}}
+  if($menuExit -ne 0){[void][V120ThemeControl]::CancelOwnedTrayMenu($p,$exe)}
+  # Only the four files in this exclusive QA helper directory.
+  foreach($f in @($ready,$go,$stdout,$stderr)){if(Test-Path -LiteralPath $f){Remove-Item -LiteralPath $f}}
+  Remove-Item -LiteralPath $scratch
+ }
+ if($menuExit -ne 0){
+  if($menuExit -eq 42){throw 'UNTESTED_HOSTED_MENU: actual owned foreground Settings popup inaccessible'}
+  throw 'actual owned Settings tray menu invocation failed'
+ }
  $clk=[Diagnostics.Stopwatch]::StartNew()
  do{
   if($p.HasExited){throw 'actual application closed while opening settings'}

@@ -1,0 +1,332 @@
+name: ChasePaw v1.2 safe candidate targeted evidence completion (reuse exact bytes)
+on:
+  push:
+    branches: ['dev/v1.2-cursor-safe-qa']
+    paths: ['qa/v120-safe/SUPPLEMENT_READY']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: chasepaw-v120-safe-supplement
+  cancel-in-progress: false
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      source: ${{ steps.freeze.outputs.source }}
+      qa_head: ${{ steps.freeze.outputs.qa_head }}
+      version: ${{ steps.freeze.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Ensure same exact product and only QA changes; no new build
+        id: freeze
+        run: |
+          set -euo pipefail
+          source=$(tr -d '\r\n' <qa/v120-safe/SUPPLEMENT_READY)
+          test "$source" = 03a6c1a18567dbccf0d5d7912cbab8e0213891b4
+          test "$(git rev-parse 'v1.1.0^{commit}')" = 36855635bcf6e6b7f01f72284f3665f3058bf215
+          git merge-base --is-ancestor "$source" HEAD
+          git merge-base --is-ancestor cea688f92431ae009c332290becb7382ab40f139 HEAD
+          git diff --name-only "$source" HEAD | tee qa-only-paths.txt
+          if grep -Ev '^qa/v120-safe/|^\.github/workflows/qa-v120-safe-(cursor|supplement)\.yml$' qa-only-paths.txt; then exit 1; fi
+          test "$(git rev-parse "$source:src/cursor_theme_art.rs")" = e46c71c1377a3b42f3c746253077b23bdaacee92
+          test "$(git rev-parse "$source:src/cursor_theme_format.rs")" = b1e23eeb2ea37dd9b50c1c8e47cda22e8731b1bf
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+          echo "qa_head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "version=1.2.0" >> "$GITHUB_OUTPUT"
+          echo 'Reused original exact native, format, layout, Setup source proof run 53160658688; no app/Setup recompile'
+  lifecycle:
+    needs: version
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Frozen source plus QA scripts only (no product rebuild)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach '${{ needs.version.outputs.source }}'
+          test "$(git rev-parse HEAD)" = '${{ needs.version.outputs.source }}'
+          git checkout '${{ needs.version.outputs.qa_head }}' -- qa/v120-safe
+      - name: Static preflight changed QA scripts and actual accessibility companion compile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($f in (Get-ChildItem qa/v120-safe -Filter '*.ps1' -File)){
+            $tok=$null;$err=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName,[ref]$tok,[ref]$err)
+            if($err.Count){$err|Format-List;throw "QA PowerShell parse failed $($f.Name)"}
+          }
+          Add-Type -Path qa/v120-safe/native-control.cs
+          Add-Type -Path qa/v120-safe/raw-registry.cs
+          powershell.exe -NoLogo -NoProfile -NonInteractive -File qa/v120-safe/invoke-settings-menu.ps1 -CompileOnly
+          if($LASTEXITCODE -ne 0){throw 'Windows UIA/MSAA helper compile-only failed'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: chasepaw-native-x64
+          path: verified-exe
+          run-id: 53160658688
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: v120-final17-native-x64
+          path: independent-format
+          run-id: 53157325356
+          github-token: ${{ github.token }}
+      - name: Actual x64 App confirmation / custom scheme / recovery and conflict
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((Get-FileHash verified-exe/CatCursorRust.exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne '5d069520d5706a189d349ce7ea3905307a17c218748b5135b9bbe1d475fd6250'){throw 'exact x64 candidate bytes mismatch'}
+          ./qa/v120-safe/cursor-lifecycle.ps1 -Exe verified-exe/CatCursorRust.exe -BuildProof verified-exe/build-proof.json -ContractPath qa/v120-safe/contract.json -ArtDir independent-format -OutDir lifecycle-proof
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v120-safe-supplement-lifecycle-x64
+          path: lifecycle-proof/
+          if-no-files-found: warn
+  recovery-install:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, runner: windows-2025, exe_sha: 5d069520d5706a189d349ce7ea3905307a17c218748b5135b9bbe1d475fd6250, setup_sha: 49715d0dcf0085e44abd54eb96f407fccb7a81174d287e3c6d399bd25009214a}
+          - {arch: arm64, runner: windows-11-arm, exe_sha: 993c3fb68eda6b7eb9d300866ff7374877bb46b19cc70c2f2e0dd5ea397a52f7, setup_sha: 240d08077608e9ea0b9caad1ac9f0d60140912995edea1edfd33b066e06bf9ec}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Frozen source plus QA scripts only (no product rebuild)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach '${{ needs.version.outputs.source }}'
+          test "$(git rev-parse HEAD)" = '${{ needs.version.outputs.source }}'
+          git checkout '${{ needs.version.outputs.qa_head }}' -- qa/v120-safe
+      - name: Static preflight changed QA scripts and actual accessibility companion compile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($f in (Get-ChildItem qa/v120-safe -Filter '*.ps1' -File)){
+            $tok=$null;$err=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName,[ref]$tok,[ref]$err)
+            if($err.Count){$err|Format-List;throw "QA PowerShell parse failed $($f.Name)"}
+          }
+          Add-Type -Path qa/v120-safe/native-control.cs
+          Add-Type -Path qa/v120-safe/raw-registry.cs
+          powershell.exe -NoLogo -NoProfile -NonInteractive -File qa/v120-safe/invoke-settings-menu.ps1 -CompileOnly
+          if($LASTEXITCODE -ne 0){throw 'Windows UIA/MSAA helper compile-only failed'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: chasepaw-setup-bundle
+          path: setup-bundle
+          run-id: 53160658688
+          github-token: ${{ github.token }}
+      - name: Actual previous Setup marker refusal, new marker and recovery-abort gates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $arch=$env:ARCH;$d="setup-bundle/$arch";$m=Get-Content -Raw "$d/build-manifest.json"|ConvertFrom-Json
+          $exe="$d/$($m.exe.name)";$setup="$d/ChasePaw-v1.2.0-Windows-$arch-Setup.exe"
+          if((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne '${{ matrix.exe_sha }}' -or (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant() -ne '${{ matrix.setup_sha }}'){throw 'exact tested package bytes mismatch'}
+          ./qa/v120-safe/installer-recovery.ps1 -Setup $setup -Exe $exe -BuildProof "$d/build-proof.json" -ContractPath qa/v120-safe/contract.json -OutDir recovery-install
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v120-safe-supplement-recovery-${{ matrix.arch }}
+          path: recovery-install/
+          if-no-files-found: warn
+  performance:
+    needs: version
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Frozen source plus QA scripts only (no product rebuild)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout --detach '${{ needs.version.outputs.source }}'
+          test "$(git rev-parse HEAD)" = '${{ needs.version.outputs.source }}'
+          git checkout '${{ needs.version.outputs.qa_head }}' -- qa/v120-safe
+      - name: Static preflight changed QA scripts and actual accessibility companion compile
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($f in (Get-ChildItem qa/v120-safe -Filter '*.ps1' -File)){
+            $tok=$null;$err=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName,[ref]$tok,[ref]$err)
+            if($err.Count){$err|Format-List;throw "QA PowerShell parse failed $($f.Name)"}
+          }
+          Add-Type -Path qa/v120-safe/native-control.cs
+          Add-Type -Path qa/v120-safe/raw-registry.cs
+          powershell.exe -NoLogo -NoProfile -NonInteractive -File qa/v120-safe/invoke-settings-menu.ps1 -CompileOnly
+          if($LASTEXITCODE -ne 0){throw 'Windows UIA/MSAA helper compile-only failed'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: chasepaw-native-x64
+          path: verified-exe
+          run-id: 53160658688
+          github-token: ${{ github.token }}
+      - name: One same-host active/idle and representative warm-cache matched comparison
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((Get-FileHash verified-exe/CatCursorRust.exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne '5d069520d5706a189d349ce7ea3905307a17c218748b5135b9bbe1d475fd6250'){throw 'exact candidate bytes mismatch'}
+          ./qa/v120-safe/short-perf.ps1 -Exe verified-exe/CatCursorRust.exe -BuildProof verified-exe/build-proof.json -ContractPath qa/v120-safe/contract.json -OutDir short-perf
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v120-safe-supplement-performance
+          path: |
+            short-perf/**/*.json
+            short-perf/**/*.csv
+            short-perf/**/benchmark.txt
+          if-no-files-found: warn
+  candidate:
+    needs: [version, lifecycle, recovery-install]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout exact frozen candidate source
+        shell: bash
+        run: |
+          git checkout --detach '${{ needs.version.outputs.source }}'
+          test "$(git rev-parse HEAD)" = '${{ needs.version.outputs.source }}'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: {name: chasepaw-setup-bundle, path: setup-bundle, run-id: 53160658688, github-token: '${{ github.token }}'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: {name: chasepaw-setup-proof-x64, path: proofs/x64, run-id: 53160658688, github-token: '${{ github.token }}'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: {name: chasepaw-setup-proof-arm64, path: proofs/arm64, run-id: 53160658688, github-token: '${{ github.token }}'}
+      - name: Assemble only previously compiled exact six packages and verify manifest/checksums
+        run: |
+          set -euo pipefail
+          python qa/release/assemble.py --stage setup-bundle --proofs proofs --out release-assets --source "${{ needs.version.outputs.source }}" --run "53160658688"
+          python qa/release/assemble.py --verify --out release-assets --source "${{ needs.version.outputs.source }}"
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: chasepaw-candidate-v${{ needs.version.outputs.version }}
+          path: release-assets/
+          if-no-files-found: error
+  verify-old-updater:
+    needs: [version, candidate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout exact frozen candidate source
+        shell: bash
+        run: |
+          git checkout --detach '${{ needs.version.outputs.source }}'
+          test "$(git rev-parse HEAD)" = '${{ needs.version.outputs.source }}'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: chasepaw-candidate-v${{ needs.version.outputs.version }}
+          path: release-assets
+      - name: Verify artifact roundtrip and frozen v1.1.0 updater on actual candidate bytes
+        run: |
+          set -euo pipefail
+          python qa/release/assemble.py --verify --out release-assets --source "${{ needs.version.outputs.source }}" --fixture updater-fixture
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+          OLD=36855635bcf6e6b7f01f72284f3665f3058bf215
+          test "$(git rev-parse 'v1.1.0^{commit}')" = "$OLD"
+          git worktree add --detach frozen-updater "$OLD"
+          mkdir -p frozen-updater/qa/release
+          cp qa/release/legacy_bridge.rs frozen-updater/qa/release/
+          printf '\n#[cfg(test)]\n#[path = "../qa/release/legacy_bridge.rs"]\nmod candidate_legacy_bridge_qa;\n' >> frozen-updater/src/update_download.rs
+          export CHASEPAW_BRIDGE_FIXTURE_DIR="$PWD/updater-fixture"
+          (cd frozen-updater && cargo test --locked --release --bin CatCursorRust candidate_legacy_bridge_qa -- --nocapture --test-threads=1) 2>&1 | tee old-updater.log
+          grep -F 'test result: ok. 1 passed; 0 failed' old-updater.log
+          grep -F CANDIDATE_BYTES_AND_METADATA_VERIFIED old-updater.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: chasepaw-frozen-updater-evidence
+          path: old-updater.log
+  summary:
+    needs: [version, lifecycle, recovery-install, performance, candidate, verify-old-updater]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: needs.lifecycle.result == 'success'
+        with: {name: v120-safe-supplement-lifecycle-x64, path: life}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: needs.recovery-install.result == 'success'
+        with: {name: v120-safe-supplement-recovery-x64, path: inst-x64}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: needs.recovery-install.result == 'success'
+        with: {name: v120-safe-supplement-recovery-arm64, path: inst-arm64}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: needs.performance.result == 'success'
+        with: {name: v120-safe-supplement-performance, path: perf}
+      - name: Record verified results and actual remaining hosted and physical limits
+        if: needs.lifecycle.result == 'success' && needs.recovery-install.result == 'success' && needs.performance.result == 'success'
+        run: |
+          python3 - <<'PY'
+          import pathlib,json
+          def one(root):
+              ps=list(pathlib.Path(root).rglob('summary.json'));assert len(ps)==1,(root,ps)
+              return json.loads(ps[0].read_text(encoding='utf-8-sig'))
+          life=one('life');ix=one('inst-x64');ia=one('inst-arm64');perf=one('perf')
+          assert life['final_roles_exact'] and life['final_raw_registry_and_file_paths_exact'] and not life['emergency_cleanup_used']
+          assert life['status']=='PASS' or life['status'].startswith('UNTESTED_HOSTED_')
+          for d in (ix,ia):
+              assert d['final_scheme_exact'] and not d['emergency_cleanup_used']
+              assert d['actual_previous_setup']=='PASS' and d['new_setup_marker']=='PASS'
+              assert d['invalid_pending_cli']=='PASS' and d['invalid_pending_uninstall_abort']=='PASS'
+              assert d['status']=='PASS' or d['status']=='UNTESTED_HOSTED_INSTALLER_UI_PARTIAL'
+          if life['status']=='PASS':
+              assert life['actual_settings_controls'] and life['default_scheme']=='PASS' and life['custom_scheme']=='PASS' and life['candidate_guard_crash']=='PASS'
+              assert life['conflict_choices']=='PASS_REAL_CANCEL_KEEP_CURRENT_RESTORE_ORIGINAL'
+          complete_perf='engineering_targets' in perf
+          all_x64_ui=life['status']=='PASS' and ix['status']=='PASS'
+          result={'source':'${{ needs.version.outputs.source }}','original_native_package_format_UI_run':53160658688,'supplement_run':int(__import__('os').environ['GITHUB_RUN_ID']),
+              'reused_native_x64':18410227926,'reused_native_arm64':18410945602,'reused_setup_bundle':18410830384,
+              'reused_x64_layout':'24 real hosted scenes, 168 checks, all zero diffs','reused_arm64_layout':'24 window-only and 48 PrintWindow, compositor unobserved','original_arm64_actual_app':'UNTESTED_HOSTED_ARM_DESKTOP (official old v1.1 also no control HWND)',
+              'x64_actual_app':{k:v for k,v in life.items() if k!='records'},'x64_recovery_install':{k:v for k,v in ix.items() if k!='steps'},'arm64_recovery_install':{k:v for k,v in ia.items() if k!='steps'},
+              'short_performance_measured':complete_perf,'short_performance':perf.get('engineering_targets',perf),'x64_actual_full_UI_observed':all_x64_ui,
+              'physical_68_clicks_Busy_background_elapsed_animation_mixed_DPI_CPU_FPS':'UNTESTED','fully_qualified_for_release':False}
+          pathlib.Path('supplement-summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
+          PY
+      - name: Explicit job status (evidence completion is not physical qualification)
+        run: |
+          printf '%s\n' 'Exact source ${{ needs.version.outputs.source }}' \
+            'Original native/format/UI/package and generic Setup tests preserved from run 53160658688, no rebuild' \
+            'Supplemented x64 actual App evidence: ${{ needs.lifecycle.result }}' \
+            'Supplemented actual Setup recovery: ${{ needs.recovery-install.result }}' \
+            'Supplemented matched short performance evidence: ${{ needs.performance.result }}' \
+            'Candidate assembly: ${{ needs.candidate.result }}' \
+            'Old v1.1 updater parser: ${{ needs.verify-old-updater.result }}' \
+            'Physical usage and any explicit hosted UNTESTED remain separate; no release, no main/tag, no automatic update.' > status.txt
+          cat status.txt
+          for r in '${{ needs.version.result }}' '${{ needs.lifecycle.result }}' '${{ needs.recovery-install.result }}' '${{ needs.performance.result }}' '${{ needs.candidate.result }}' '${{ needs.verify-old-updater.result }}'; do test "$r" = success || exit 1; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v120-safe-supplement-summary
+          path: |
+            status.txt
+            supplement-summary.json
+          if-no-files-found: warn

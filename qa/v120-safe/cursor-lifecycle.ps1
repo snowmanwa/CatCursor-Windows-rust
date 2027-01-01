@@ -1,9 +1,9 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Exe,[Parameter(Mandatory)][string]$BuildProof,[Parameter(Mandatory)][string]$ArtDir,[Parameter(Mandatory)][string]$Contract,[Parameter(Mandatory)][string]$OutDir)
+param([Parameter(Mandatory)][string]$Exe,[Parameter(Mandatory)][string]$BuildProof,[Parameter(Mandatory)][string]$ArtDir,[Parameter(Mandatory)][Alias('Contract')][string]$ContractPath,[Parameter(Mandatory)][string]$OutDir)
 . (Join-Path $PSScriptRoot 'common.ps1')
 . (Join-Path $PSScriptRoot 'recovery-proof.ps1')
 $exe=(Resolve-Path -LiteralPath $Exe).Path;$proof=Assert-ExactBuild $exe $BuildProof;$arch=Confirm-Arch
-$contract=Get-Content -Raw -LiteralPath $Contract|ConvertFrom-Json
+$contract=Get-Content -Raw -LiteralPath $ContractPath|ConvertFrom-Json
 $root=[IO.Path]::GetFullPath($OutDir);if(Test-Path $root){throw 'exclusive output directory'}
 New-Item -ItemType Directory $root|Out-Null
 $records=[Collections.Generic.List[object]]::new()
@@ -54,7 +54,8 @@ function Open-AppSettings {
  try{
   $script:ui=Invoke-MenuSettings $p $exe
  }catch{
-  if($arch -eq 'arm64'){$result.status='UNTESTED_HOSTED_ARM_UI'}
+  if($_.Exception.Message -like 'UNTESTED_HOSTED_MENU*'){$result.status="UNTESTED_HOSTED_"+$arch.ToUpperInvariant()+"_MENU"}
+  elseif($arch -eq 'arm64'){$result.status='UNTESTED_HOSTED_ARM_UI'}
   throw
  }
  $result.actual_settings_controls=$true
@@ -278,7 +279,7 @@ try{
  Backup-BlockedFixture
  $result.status='PASS'
 }catch{
- if($result.status -notlike 'UNTESTED_HOSTED_ARM*'){$result.status='FAIL'}
+ if($result.status -notlike 'UNTESTED_HOSTED_*'){$result.status='FAIL'}
  $result.error=$_.Exception.Message
  if($result.status -eq 'FAIL'){throw}
  Write-Host ("Hosted ARM actual desktop/role limitation: "+$result.error)

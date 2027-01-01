@@ -158,6 +158,7 @@ public static class V120ThemeControl {
   public static bool OpenTrayMenu(Process p,string expected){
     var h=Control(p,expected);return h!=IntPtr.Zero&&PostMessageW(h,WM_TRAY,new UIntPtr(1),new IntPtr(0x205));
   }
+  public static bool CancelOwnedTrayMenu(Process p,string expected){var h=Control(p,expected);return h!=IntPtr.Zero&&PostMessageW(h,0x001f,UIntPtr.Zero,IntPtr.Zero);}
   public static bool PostEvent(Process p,string expected,uint w,int l){
     var h=Control(p,expected);return h!=IntPtr.Zero&&PostMessageW(h,WM_SETTINGS,new UIntPtr(w),new IntPtr(l));
   }

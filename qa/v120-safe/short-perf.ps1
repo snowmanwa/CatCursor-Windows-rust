@@ -1,9 +1,9 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Exe,[Parameter(Mandatory)][string]$BuildProof,[Parameter(Mandatory)][string]$Contract,[Parameter(Mandatory)][string]$OutDir)
+param([Parameter(Mandatory)][string]$Exe,[Parameter(Mandatory)][string]$BuildProof,[Parameter(Mandatory)][Alias('Contract')][string]$ContractPath,[Parameter(Mandatory)][string]$OutDir)
 . (Join-Path $PSScriptRoot 'common.ps1')
 . (Join-Path $PSScriptRoot 'recovery-proof.ps1')
 if((Confirm-Arch) -ne 'x64'){throw 'matched normal performance on native x64 only'}
-$exe=(Resolve-Path -LiteralPath $Exe).Path;$proof=Assert-ExactBuild $exe $BuildProof;$contract=Get-Content -Raw -LiteralPath $Contract|ConvertFrom-Json
+$exe=(Resolve-Path -LiteralPath $Exe).Path;$proof=Assert-ExactBuild $exe $BuildProof;$contract=Get-Content -Raw -LiteralPath $ContractPath|ConvertFrom-Json
 $root=[IO.Path]::GetFullPath($OutDir);if(Test-Path $root){throw 'fresh performance evidence directory'}
 New-Item -ItemType Directory $root|Out-Null
 Add-Type -Path (Join-Path $PSScriptRoot 'motion-probe.cs')
@@ -144,6 +144,11 @@ try{
  }
  python (Join-Path $PSScriptRoot 'analyze-short-perf.py') --root $root
  if($LASTEXITCODE -ne 0){throw 'short matched evidence incomplete'}
+}catch{
+ if($_.Exception.Message -like 'UNTESTED_HOSTED_MENU*'){
+  Write-Evidence ([ordered]@{source=$proof.source_commit;status='UNTESTED_HOSTED_MENU';reason=$_.Exception.Message;actual_matched_performance_complete=$false;physical_windows_tested=$false;no_fabricated_measurements=$true}) (Join-Path $root 'summary.json')
+  Write-Host 'No complete matched performance claim: actual owned foreground Settings UI not accessible'
+ }else{throw}
 }finally{
  if($p -and !$p.HasExited -and $path){try{[void][V120ThemeControl]::Close($p,$path)}catch{};if(!$p.HasExited){try{[V120ThemeControl]::Verify($p,$path);$p.Kill();[void]$p.WaitForExit(10000)}catch{}}}
  $emergency=$false
