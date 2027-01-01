@@ -249,11 +249,16 @@ impl Motion{
      // before approaching a fixed wall plane. No canonical cache insertion.
      let goal=(||->Option<(f64,f64)>{
       let pose=crate::fun_pose::pose_on_wall(&base,self.coat,0.5,side)?;
-      let plane=(base[0]+41.*f64::from(side))*2.*scale;
+      let plane=(base[0]+crate::fun_pose::WALL_PLANE_UNITS*f64::from(side))*2.*scale;
       let contacts=crate::fun_pose::wall_contact_x(&base,0.5,side,scale)?;
       if contacts.iter().any(|&v|!v.is_finite()||(v-plane).abs()>0.75){return None;}
       let apex=frames.smoothed_frame(fun.base_id,&pose,scale).ok()?;
-      let wall=if side<0{screen.left as f64+2.*self.dpi}else{screen.right as f64-2.*self.dpi};
+      // The physical paw support surface excludes its native sticker
+      // stroke/AA. Derive the fixed wall's inset from the real apex crop,
+      // not a hard-coded guess or a relaxed visibility constraint.
+      let overhang=if side<0{plane-apex.x as f64}else{apex.x as f64+apex.width as f64-plane};
+      let inset=(overhang.max(0.)+1.).ceil().max(2.*self.dpi);
+      let wall=if side<0{screen.left as f64+inset}else{screen.right as f64-inset};
       self.safe_wall_goal(&apex,wall-plane,fun.origin,p,screen)
      })();
      let Some(goal)=goal else{self.cancel_fun_action();frames.end_transition();return None;};
