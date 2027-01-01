@@ -535,3 +535,6 @@ mod settled_frame_tests {
 
 #[cfg(all(test,windows))]
 #[path="fun_pounce_qa.rs"] mod natural_pounce_qa;
+
+#[cfg(all(test,windows))]
+#[path="fun_tail_qa.rs"] mod natural_tail_qa;
