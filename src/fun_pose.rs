@@ -77,7 +77,7 @@ pub fn pose(base:&[f64;70],coat:u8,action:Action,progress:f64)->Option<[f64;70]>
  #[test] fn action_curves_neutral_bounded_and_opt_in(){
   crate::initialize_asset_runtime().unwrap();
   use crate::{clip_index::{self,Clip},rig_render::LiveRig};
-  let id=clip_index::sprite_id(0,Clip::Idle,0.55,0.);
+  let id=clip_index::sprite_id(0,Clip::NkIdle,0.55,0.);
   let base=LiveRig::gait_pose(id).unwrap();
   for action in Action::ALL{
    assert_eq!(pose(&base,0,action,0.).unwrap().map(f64::to_bits),base.map(f64::to_bits));
@@ -100,7 +100,7 @@ pub fn pose(base:&[f64;70],coat:u8,action:Action,progress:f64)->Option<[f64;70]>
   std::fs::create_dir_all(&dir).unwrap();
   crate::initialize_asset_runtime().unwrap();
   use crate::{clip_index::{self,Clip},rig_render::{LiveRig,RenderSession}};
-  let id=clip_index::sprite_id(0,Clip::Idle,0.85,0.);
+  let id=clip_index::sprite_id(0,Clip::NkIdle,0.85,0.);
   let base=LiveRig::gait_pose(id).unwrap();
   let mut session=RenderSession::new().unwrap();
   let mut index=Vec::new();
