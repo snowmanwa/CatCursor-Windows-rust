@@ -102,7 +102,8 @@ impl GaitMix{
  }
 }
 impl Motion{
- pub(crate) fn rest_observed(&self)->bool{self.state.seated||self.state.lying_down||self.state.rest_start>=0.||self.state.sleeping}
+ pub(super) fn state_rejoining(&self)->bool{self.state.rejoining}
+  pub(crate) fn rest_observed(&self)->bool{self.state.seated||self.state.lying_down||self.state.rest_start>=0.||self.state.sleeping}
  /// Settled animated rest is distinct from the legacy suspended scheduler.
  /// Matches upstream pet.sleeping; breathing/turn frames continue to render.
  pub(crate) fn deep_sleep(&self)->bool{supports(self.coat)&&self.state.sleeping}
@@ -390,7 +391,7 @@ impl Motion {
   }
   if self.turn_sound&&!(active(self.action,t)&&self.action.is_some_and(|a|a.clip==Purr360)){self.turn_sound=false;cues.stop_happy=true;}
   self.last=p;if self.crossing{self.last_move=t;}let quiet=t-self.last_move;let mut clip=NkIdle;let mut progress=0.5;let mut hz=self.cap_hz.clamp(1.,120.);
-  let breed=is_breed(self.coat);let ball_drag=self.ball_drag();let(pre_x,pre_y)=(self.x,self.y);let(mut target_x,mut target_y)=(self.x,self.y);let mut follow_branch=false;
+  let breed=is_breed(self.coat);let ball_drag=self.ball_drag();let(aimx,aimy)=self.aim_point((px,py),target_screen,t);let(pre_x,pre_y)=(self.x,self.y);let(mut target_x,mut target_y)=(self.x,self.y);let mut follow_branch=false;
   let interactive=self.drag||self.action.is_some_and(|a|a.duration>0.&&t-a.start<a.duration&&gesture(a.clip));
   if breed{self.state.sleeping=false;}
   if self.holds_position(t){
@@ -406,11 +407,11 @@ impl Motion {
   }else if !self.drag&&!self.state.rejoining&&!active(self.action,t)&&quiet>=REST_DELAY&&(self.state.rest_start>=0.||self.state.travel_speed<STOP_SPEED){
    let home=self.rest_home(accepted,s,screen);(clip,progress,hz)=self.rest_pose(t,s,home,screen);self.follow_velocity=((self.x-pre_x)/dt,(self.y-pre_y)/dt);
   }else{
-   self.state.rest_start=-1.;follow_branch=true;let(ax,ay)=(px-self.x,py-self.y);
-   if (dx!=0.||dy!=0.||self.drag||self.state.rejoining)&&ax.hypot(ay)>6.*s&&(!self.state.step_into_follow||t-self.state.follow_after>=1./60.){
+   self.state.rest_start=-1.;follow_branch=true;let(ax,ay)=(aimx-self.x,aimy-self.y);
+   if (dx!=0.||dy!=0.||self.drag||self.state.rejoining||aimx!=px||aimy!=py)&&ax.hypot(ay)>6.*s&&(!self.state.step_into_follow||t-self.state.follow_after>=1./60.){
     let yaw=ax.atan2(ay/0.55);self.angle=wrap(self.angle+wrap(yaw-self.angle).clamp(-14.*dt,14.*dt));
    }
-   let gap=if ball_drag{48.}else{36.}*s;let(mut tx,mut ty)=(px-gap*self.angle.sin(),py-gap*0.42*self.angle.cos());
+   let gap=if ball_drag{48.}else{36.}*s;let(mut tx,mut ty)=(aimx-gap*self.angle.sin(),aimy-gap*0.42*self.angle.cos());
    let(ex,ey)=(self.angle.sin(),0.42*self.angle.cos());let el=ex.hypot(ey);let(nx,ny)=(ex/el,ey/el);
    let ball_dist=if ball_drag{20.4*s+12.*self.dpi+1.5}else{0.};let(bcx,bcy)=(px-ball_dist*nx,py-ball_dist*ny);
    if ball_drag{tx=bcx-48.*s*ex;ty=bcy-48.*s*ey;}
