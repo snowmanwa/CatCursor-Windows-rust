@@ -1,0 +1,52 @@
+name: v1.1 text fade independent source proof (never publish)
+on:
+  push:
+    branches: ['dev/v1.1-textfade']
+    paths: ['src/text_fade.rs', '.github/workflows/text-fade-proof.yml']
+permissions:
+  contents: read
+jobs:
+  module:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build and execute standalone module tests
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          git rev-parse HEAD > evidence/source.txt
+          rustc --version --verbose | tee evidence/toolchain.txt
+          sha256sum src/text_fade.rs | tee evidence/module-sha256.txt
+          rustc --edition=2021 --test src/text_fade.rs -o evidence/text-fade-tests
+          evidence/text-fade-tests --nocapture | tee evidence/tests.log
+      - name: Build and execute Win32 read-only tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory evidence|Out-Null
+          (git rev-parse HEAD).Trim()|Set-Content evidence/source.txt
+          rustc --version --verbose|Tee-Object evidence/toolchain.txt
+          Get-FileHash src/text_fade.rs|ConvertTo-Json|Set-Content evidence/module-sha256.txt
+          rustc --edition=2021 --test src/text_fade.rs -o evidence/text-fade-tests.exe
+          if($LASTEXITCODE -ne 0){throw 'Win32 module compile failed'}
+          & ./evidence/text-fade-tests.exe --nocapture 2>&1|Tee-Object evidence/tests.log
+          if($LASTEXITCODE -ne 0){throw 'Win32 module test failed'}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: text-fade-proof-${{ matrix.runner }}
+          path: |
+            evidence/*.log
+            evidence/*.txt
+          if-no-files-found: error
