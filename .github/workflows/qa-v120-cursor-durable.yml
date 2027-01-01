@@ -1,0 +1,69 @@
+name: ChasePaw durable 17-role cursor native safety (never publish)
+on:
+  push:
+    branches: ['qa/v1.2-cursor-durable-native']
+    paths: ['.github/workflows/qa-v120-cursor-durable.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, target: x86_64-pc-windows-msvc, os_arch: X64, runner: windows-2025}
+          - {arch: arm64, target: aarch64-pc-windows-msvc, os_arch: Arm64, runner: windows-11-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      NATIVE_OS_ARCH: ${{ matrix.os_arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Bind final art/format and cursor source, build actual guard
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $source='3a03e4eab3e07fa75d101da8d6a5824f27bd374e';$prod='f37c7927bb4b23ffbf0a9d0648843268839f7cd1'
+          if((git diff --name-only $source HEAD).Trim() -ne '.github/workflows/qa-v120-cursor-durable.yml'){throw 'QA marker mismatch'}
+          git checkout --detach $source
+          if((git rev-parse HEAD).Trim() -ne $source){throw 'source mismatch'}
+          foreach($file in @('src/cursor.rs','src/cursor_recovery.rs')){
+            if((git rev-parse "HEAD:${file}").Trim() -ne (git rev-parse "${prod}:${file}").Trim()){throw 'cursor source mismatch'}
+          }
+          if((git rev-parse "HEAD:src/cursor_theme_art.rs").Trim() -ne 'e46c71c1377a3b42f3c746253077b23bdaacee92'){throw 'art source mismatch'}
+          if((git rev-parse "HEAD:src/cursor_theme_format.rs").Trim() -ne 'b1e23eeb2ea37dd9b50c1c8e47cda22e8731b1bf'){throw 'format source mismatch'}
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:NATIVE_OS_ARCH){throw 'Wrong architecture'}
+          ./qa/v092/init-msvc.ps1 -TargetArch $env:ARCH
+          rustc -vV
+          New-Item -ItemType Directory cursor-proof|Out-Null
+          cargo build --locked --release --target $env:TARGET --bin CatCursorRust 2>&1|Tee-Object cursor-proof/build.log
+          if($LASTEXITCODE -ne 0){throw 'Guard application compile failed'}
+          $exe=(Resolve-Path "target/$env:TARGET/release/CatCursorRust.exe").Path
+          $env:CHASEPAW_NATIVE_CURSOR_THEME_QA_GUARD=$exe
+          [ordered]@{qa_source=$source;cursor_source=$prod;arch=$env:ARCH;target=$env:TARGET;rustc=@(rustc -vV);guard_exe_sha=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant();guard_exe_bytes=(Get-Item $exe).Length}|ConvertTo-Json -Depth 5|Set-Content cursor-proof/provenance.json
+          try {
+            cargo test --locked --release --target $env:TARGET --bin CatCursorRust -- cursor_recovery_ --nocapture --test-threads=1 2>&1|Tee-Object cursor-proof/recovery.log
+            if($LASTEXITCODE -ne 0){throw 'Journal format, DPAPI, atomic and authorization tests failed'}
+            cargo test --locked --release --target $env:TARGET --bin CatCursorRust -- theme_size_contract_and_role_ids --nocapture --test-threads=1 2>&1|Tee-Object cursor-proof/size.log
+            if($LASTEXITCODE -ne 0){throw 'Cursor mapping tests failed'}
+            cargo test --locked --release --target $env:TARGET --bin CatCursorRust -- theme_native_transaction_rollback_restore --ignored --nocapture --test-threads=1 2>&1|Tee-Object cursor-proof/transaction.log
+            if($LASTEXITCODE -ne 0){throw 'Native cursor transaction failed; actual reason in log'}
+            $restore=Start-Process -FilePath $exe -ArgumentList '--restore-before-uninstall' -PassThru -Wait
+            if($restore.ExitCode -ne 0){throw 'No-record external pending-only recovery refused'}
+          } finally {
+            # Only explicitly retry the actual recovery code. Never delete a
+            # failed journal or alter registry data to make the test pass.
+            $restore=Start-Process -FilePath $exe -ArgumentList '--restore-before-uninstall' -PassThru -Wait
+            if($restore.ExitCode -ne 0){Write-Warning "Final recovery not confirmed (exit $($restore.ExitCode)); record retained on this disposable runner"}
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: cursor-durable-proof-${{ matrix.arch }}
+          path: cursor-proof/
+          if-no-files-found: warn
