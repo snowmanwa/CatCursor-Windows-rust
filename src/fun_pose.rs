@@ -7,7 +7,7 @@ pub enum Action { Pounce, Groom, TailChase, WallScratch }
 impl Action {
  pub const ALL:[Self;4]=[Self::Pounce,Self::Groom,Self::TailChase,Self::WallScratch];
  pub fn key(self)->&'static str { match self{Self::Pounce=>"pounce",Self::Groom=>"groom",Self::TailChase=>"tail-chase",Self::WallScratch=>"wall-stretch"} }
- pub fn duration(self)->f64 {match self{Self::Pounce=>0.95,Self::Groom=>2.8,Self::TailChase=>3.1,Self::WallScratch=>1.85}}
+ pub fn duration(self)->f64 {match self{Self::Pounce=>0.95,Self::Groom=>4.6,Self::TailChase=>3.1,Self::WallScratch=>1.85}}
 }
 /// At first only the actual classic black-cat rig is certified. No pretending a
 /// dog, rabbit or a species-specific resting body can use the same joints.
@@ -81,54 +81,81 @@ fn foot_support(sk:&Skeleton,leg:&LegNode,spec:&AnimalSpec,n:Vec3)->Vec3{
  along*(dot(along,n)*(spec.footR[1].powi(2)-r0))+across*(dot(across,n)*(spec.footR[2].powi(2)-r0));
  w/dot(w,n).max(1e-9).sqrt()
 }
-fn groom_coordinates(t:f64,mouth:f64)->(f64,f64,&'static str){
- // Lower edge of the actual pink tongue in rig_draw::drawFace; remains
- // visible above the paw. Later strokes across the right cheek, mouth shut.
- let wipe=bell(t,0.57,0.75,0.84);
- let u=-1.2-11.*wipe;
- let v=(3.2-13.1*mouth)*(1.-wipe)+7.6*wipe;
- let phase=if (0.25..=0.55).contains(&t){"lick-contact"}else if (0.62..=0.81).contains(&t){"cheek-wipe"}else{"approach-release"};
- (u,v,phase)
+// Two complete lick-and-wipe beats from a fixed seated support. The owner
+// observed the same foreleg repeatedly turning from wrist beneath the mouth
+// across the near eye/ear, then leaving the face and returning to the mouth.
+// Timing is normalized for a 4.6 second action, not a repeated mouth twitch.
+#[derive(Clone,Copy)]
+struct GroomBeat{cycle:usize,local:f64,active:bool,lick:f64,wipe:f64,u:f64,v:f64,gap:f64,phase:&'static str}
+fn groom_beat(t:f64,mouth:f64)->GroomBeat{
+ let active=(0.20..0.80).contains(&t);
+ let x=((t-0.20)/0.30).clamp(0.,2.);
+ let cycle=(x.floor()as usize).min(1);
+ let a=if t>=0.80{1.}else{x.fract()};
+ let lick=if active{smooth(a/0.07)*smooth((0.43-a)/0.08)}else{0.};
+ let wipe=if active{bell(a,0.39,0.67,0.88)}else{0.};
+ let low=3.2-13.1*mouth.max(0.42);
+ let keys:[(f64,f64,f64);6]=[(0.39,1.2,low),(0.53,6.5,5.0),(0.68,12.0,10.5),(0.79,18.0,9.5),(0.90,10.0,-1.0),(1.0,1.2,low)];
+ let mut uv=(1.2,low);
+ if a>=0.39{for pair in keys.windows(2){let (ta,ua,va)=pair[0];let(tb,ub,vb)=pair[1];if a<=tb{let k=smooth((a-ta)/(tb-ta));uv=(ua+(ub-ua)*k,va+(vb-va)*k);break}}}
+ // On the return the paw goes away from the cheek before approaching the
+ // mouth again; it does not rub backwards down the same skin path.
+ let gap=if active{5.8*bell(a,0.77,0.90,1.)}else{0.};
+ let phase=if !active{"sit-rise"}else if (0.08..=0.35).contains(&a){"lick-contact"}else if (0.46..=0.77).contains(&a){"face-wipe"}else if a>=0.79{"paw-away-return"}else{"approach"};
+ GroomBeat{cycle,local:a,active,lick,wipe,u:uv.0,v:uv.1,gap,phase}
 }
+fn groom_side(yaw:f64)->f64{if yaw.sin()>=0.{-1.}else{1.}}
 fn groom_pose(base:&[f64;70],coat:u8,t:f64)->[f64;70]{
- let mut q=*base;
- let spec=crate::animals_gen::skin_at(coat as usize).expect("certified standard cat").spec;
- let body=smooth(t/0.18)*smooth((1.-t)/0.19);
- let raise=smooth(t/0.22)*smooth((1.-t)/0.15);
- let lick_window=smooth((t-0.18)/0.07)*smooth((0.61-t)/0.06);
- let tongue=0.52+0.15*(0.5-0.5*((t-0.25)*TAU*4.0).cos());
- let s=(base[13]/29.5).clamp(0.75,1.25);
- // Turn naturally toward view/near forepaw before licking, then return
- // through the shortest equivalent yaw. No global cursor or camera changes.
- let delta=(0.20-base[3]+std::f64::consts::PI).rem_euclid(TAU)-std::f64::consts::PI;
- q[3]+=delta*body;
- q[13]-=3.5*s*body;q[17]-=22.*s*body;q[16]-=3.*s*body;q[18]-=6.*s*body;
- q[19]-=0.18*body;q[20]+=0.41*body;q[21]+=0.12*body;
- q[49]*=1.-0.82*body;q[55]=(base[55]*(1.-body)+tongue*lick_window).clamp(0.,1.);
- q[43]+=0.12*body;q[47]+=TAU*t*0.3*body;
- let mut p=crate::pose::Pose::default();crate::pose::array_to_pose(&q,&mut p);
- // Near, negative-X front leg for the chosen frontal quarter-view.
- let old=p.legFR;p.legFR.curl=(old.curl+0.38*body).clamp(0.,1.);
- // Solve actual articulated paw position, iterating corrected input goal.
- // Each residual is measured against the solved foot ellipsoid support.
- let (u,v,_)=groom_coordinates(t,q[55].max(0.45));
- let sk=re::solveSkeleton(&p,&spec,None);
- let (point,n)=face_surface(&sk,&spec,u,v);
- let initial=point+foot_support(&sk,&sk.legFR,&spec,n)+n*0.20;
- let guess=inverse_vector(&sk.F,initial-sk.F.pt(v3(0.,0.,0.)));
- p.legFR.x=guess.x;p.legFR.y=guess.y-4.6;p.legFR.z=guess.z;
- for _ in 0..8{
-  let solved=re::solveSkeleton(&p,&spec,None);
-  let target=point+foot_support(&solved,&solved.legFR,&spec,n)+n*0.20;
-  let residual=target-solved.legFR.foot;
-  if len3(residual)<0.015{break}
-  let d=inverse_vector(&solved.F,residual);
-  p.legFR.x=(p.legFR.x+d.x*0.82).clamp(-34.,15.);
-  p.legFR.y=(p.legFR.y+d.y*0.82).clamp(-1.,48.);
-  p.legFR.z=(p.legFR.z+d.z*0.82).clamp(-6.,65.);
+ let mut q=*base;let spec=crate::animals_gen::skin_at(coat as usize).expect("certified standard cat").spec;
+ // Reuse only the established seated support geometry, not its old animation.
+ // The pelvis and three planted support paws stay fixed through both beats.
+ let sitting=crate::pose::pose_to_array(&crate::pose::sitBasePose());
+ let seated=smooth(t/0.15)*smooth((1.-t)/0.12);
+ let raise=smooth((t-0.13)/0.07)*smooth((0.91-t)/0.09);
+ let side=groom_side(base[3]);let fr=side<0.;
+ let wrapped=(base[3]+std::f64::consts::PI).rem_euclid(TAU)-std::f64::consts::PI;
+ let target=-side*wrapped.abs().clamp(0.42,0.80);
+ let delta=(target-wrapped+std::f64::consts::PI).rem_euclid(TAU)-std::f64::consts::PI;
+ q[3]+=delta*seated;
+ for i in (8..26).chain(42..49){q[i]+=(sitting[i]-q[i])*seated;}
+ // Each support foot takes a short actual settling/recovery step if needed,
+ // then bears weight rather than sliding while the face is being washed.
+ for (first,start) in [(26,0.018),(30,0.035),(34,0.0),(38,0.065)]{
+  let enter=smooth((t-start)/0.09);
+  let exit=smooth((1.-t-start)/0.065);
+  let m=enter*exit;
+  for i in first..first+4{q[i]+=(sitting[i]-q[i])*m;}
+  if (first==26&&fr)||(first==30&&!fr)||first>=34{
+   q[first+1]+=3.2*bell(t,start,start+0.045,start+0.09)+2.8*bell(1.-t,start,start+0.03,start+0.065);
+  }
  }
- q[30]=old.x+(p.legFR.x-old.x)*raise;q[31]=old.y+(p.legFR.y-old.y)*raise;
- q[32]=old.z+(p.legFR.z-old.z)*raise;q[33]=old.curl+(p.legFR.curl-old.curl)*raise;
+ // A very small weight transfer toward the supporting forelimb before the
+ // lift, thereafter the seated rump and torso do not orbit the cursor.
+ q[12]-=side*2.2*raise;q[15]-=side*0.06*raise;
+ let timing=groom_beat(t,0.45);
+ let pulse=0.5-0.5*(timing.local*TAU*5.0).cos();
+ let mouth=(0.45+0.23*pulse)*timing.lick;
+ // Lower and turn the neck to meet the raised wrist, then roll under the
+ // outward sweep. The support shoulder is nearly still, head does the work.
+ let head=raise;
+ let down=12.0+2.0*timing.lick*pulse+4.0*timing.wipe;
+ q[16]+=(side*(3.5+3.5*timing.wipe)-q[16])*head;
+ q[17]-=down*head;q[18]+=2.0*head+1.4*timing.lick*head;
+ q[19]+=(side*(0.27+0.15*timing.wipe)-q[19])*head;
+ q[20]+=(0.32+0.10*timing.lick*pulse+0.14*timing.wipe-q[20])*head;
+ q[21]+=(-side*(0.10+0.15*timing.wipe)-q[21])*head;
+ q[49]+=(0.60-0.25*timing.lick-0.45*timing.wipe-q[49])*head;
+ q[55]=base[55]*(1.-head)+mouth*head;
+ // Tail wraps with seated weight, slight independent tip response only.
+ q[43]+=0.025*(t*TAU*1.6).sin()*seated;q[46]*=1.-0.9*seated;
+ let mut p=crate::pose::Pose::default();crate::pose::array_to_pose(&q,&mut p);
+ let old=if fr{p.legFR}else{p.legFL};
+ let beat=groom_beat(t,q[55]);
+ let sk=re::solveSkeleton(&p,&spec,None);let (surface,n)=face_surface(&sk,&spec,side*beat.u,beat.v);
+ // Real foot ellipsoid support touches the tongue or cheek tangent; actual
+ // depth-correct knee/foreleg follows the moving contact target.
+ let leg=solve_contact_leg(&mut p,&spec,fr,surface+n*beat.gap,n,0.42+0.26*beat.wipe);
+ blend_leg(&mut q,if fr{30}else{26},old,leg,raise);
  q
 }
 
