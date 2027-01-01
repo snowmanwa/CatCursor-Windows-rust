@@ -1,0 +1,223 @@
+name: Publish exact verified ChasePaw v1.1.0
+on:
+  push:
+    branches: ['release/v1.1.0-publish']
+    paths: ['.github/workflows/release-v110-verified.yml']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: chasepaw-v110-release-promotion
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'snowmanwa/CatCursor-Windows-rust' && github.ref == 'refs/heads/release/v1.1.0-publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PRODUCT: 36855635bcf6e6b7f01f72284f3665f3058bf215
+      QA_HEAD: 60c159cc38388d1c8da3169d07f0fce412f43930
+      FINAL_RUN: '53147374069'
+      PACKAGE_ART: '18404856772'
+      PACKAGE_DIGEST: d5d7d0ef562005aaca5f3989837d68bf98c43073e6d3b09fc64eef113284568e
+      PERF_ART: '18405957166'
+      PERF_DIGEST: c1832c27cabf26fd20e5310ddc3b573a6d5e8f7171c117b6768d2e985672642d
+      BUILD_HEAD: 3217ca417506ee3c6d2c706e3915becb4f4d846d
+      BUILD_RUN: '53146628966'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.12'}
+      - name: Fail closed on unexpected repository, source/tag, or changes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'snowmanwa/CatCursor-Windows-rust'
+          test "$GITHUB_REF" = refs/heads/release/v1.1.0-publish
+          git merge-base --is-ancestor "$PRODUCT" "$GITHUB_SHA"
+          test "$(git diff --name-only "$PRODUCT" "$GITHUB_SHA")" = .github/workflows/release-v110-verified.yml
+          git fetch origin refs/heads/main:refs/remotes/origin/main
+          # No tag creation occurs before every source/artifact check passes.
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v1.1.0" > preflight-tags.json
+          jq -e --arg h "$PRODUCT" 'map(select(.ref=="refs/tags/v1.1.0")) | ((length==0) or (length==1 and .[0].object.type=="commit" and .[0].object.sha==$h))' preflight-tags.json
+          git merge-base --is-ancestor "$PRODUCT" origin/main
+          git diff --name-only "$PRODUCT" origin/main > main-docs-only.txt
+          while IFS= read -r p; do
+            case "$p" in README.md|README.en.md|docs/RELEASE-v1.1.0.md) ;; *) echo "Unexpected main path: $p"; exit 1;; esac
+          done < main-docs-only.txt
+          git show origin/main:docs/RELEASE-v1.1.0.md > release-notes.md
+          grep -q '237' release-notes.md
+          grep -Eq '10,800|10800' release-notes.md
+          grep -q '880' release-notes.md
+          grep -qi 'FPS' release-notes.md
+          printf '\n> 校验说明：build-manifest.json 与 SHA256SUMS.txt 保留精确候选验收时的原始字节，manifest 中 candidate_only/published 是构建验证记录；正式发布状态以 GitHub Release 为准。 / The manifest and checksums preserve the original verified build record; live publication status is defined by GitHub Releases.\n' >> release-notes.md
+          git rev-parse origin/main | tee main-sha.txt
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > previous-latest.json
+          jq -e '.tag_name=="v1.0.1" and .draft==false and .prerelease==false' previous-latest.json
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s -e 'flatten | map(select(.tag_name=="v1.1.0")) | length==0'
+      - name: Verify pinned native, package, parser and explicit performance-limit evidence
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" > native-run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/jobs?per_page=100" > native-jobs.json
+          jq -e --arg h "$BUILD_HEAD" '.head_sha==$h and .head_branch=="qa/v1.1-refined-native" and .status=="completed" and .conclusion=="success"' native-run.json
+          jq -e '.jobs|length==4 and all(.[];.conclusion=="success")' native-jobs.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FINAL_RUN" > final-run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FINAL_RUN/jobs?per_page=100" > final-jobs.json
+          jq -e --arg h "$QA_HEAD" '.head_sha==$h and .head_branch=="qa/v1.1-refined-final" and .status=="completed" and .conclusion=="failure"' final-run.json
+          python3 - <<'PY'
+          import json
+          j=json.load(open('final-jobs.json'))['jobs']
+          have={x['id']:x['conclusion'] for x in j}
+          expected={164578578758:'success',164578655145:'success',164578655224:'failure',
+                    164578996056:'success',164578996075:'success',164579319979:'success',
+                    164579406519:'success',164586412796:'failure'}
+          assert have==expected,have
+          print('Native source, exact packaging and old updater gates passed; original final CPU/FPS gate explicitly failed, no substituted success.')
+          PY
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FINAL_RUN/artifacts?per_page=100" > final-artifacts.json
+          jq -e --argjson id "$PACKAGE_ART" --arg d "sha256:$PACKAGE_DIGEST" '[.artifacts[]|select(.id==$id and .name=="chasepaw-candidate-v1.1.0" and .digest==$d and .expired==false)]|length==1' final-artifacts.json
+          jq -e --argjson id "$PERF_ART" --arg d "sha256:$PERF_DIGEST" '[.artifacts[]|select(.id==$id and .name=="v110-refined-final-performance" and .digest==$d and .expired==false)]|length==1' final-artifacts.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$PACKAGE_ART/zip" > exact-candidate.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$PERF_ART/zip" > final-perf-evidence.zip
+          echo "$PACKAGE_DIGEST  exact-candidate.zip" | sha256sum -c -
+          echo "$PERF_DIGEST  final-perf-evidence.zip" | sha256sum -c -
+          python3 - <<'PY'
+          import pathlib as P,zipfile,hashlib,json,os
+          sha=lambda b: hashlib.sha256(b).hexdigest()
+          with zipfile.ZipFile('final-perf-evidence.zip') as z:
+              assert z.testzip() is None
+              r=json.loads(z.read('perf/performance-summary.json'))
+              assert r['ok'] is False and r['physical_windows_tested'] is False and len(r['failures'])==5
+              assert set(r['failures'])=={'normal classic: one-core CPU mean increased','normal enhanced: one-core CPU mean increased','active60: FPS regression','baked-warm: CPU mean increased','idle: CPU mean increased'}
+              assert r['plan']['candidate_sha']=='2d8622230f7236e822c63463a9a4de3d5f54e5aaa488cb9013e160afcc74af37'
+              assert r['plan']['source']==os.environ['PRODUCT']
+              P.Path('performance-summary.json').write_bytes(z.read('perf/performance-summary.json'))
+          names={f'ChasePaw-v1.1.0-Windows-{a}{s}' for a in ('x64','arm64') for s in ('.exe','.zip','-Setup.exe')}
+          names|={f'CatCursor-Rust-v1.1.0-Windows-{a}.exe' for a in ('x64','arm64')}
+          names|={'THIRD-PARTY-LICENSES-x64.txt','THIRD-PARTY-LICENSES-arm64.txt','build-manifest.json','SHA256SUMS.txt'}
+          with zipfile.ZipFile('exact-candidate.zip') as z:
+              assert z.testzip() is None and len(z.namelist())==len(names)==12 and set(z.namelist())==names
+              assert sha(z.read('build-manifest.json'))=='d33b0c0456fe047068984583964042fca723786ee7af9cf8bc1bb96b117cc9f3'
+              m=json.loads(z.read('build-manifest.json'))
+              assert m['version']=='1.1.0' and m['source_commit']==m['release_commit']==os.environ['PRODUCT']
+              assert m['candidate_only'] is True and m['published'] is False and m['physical_windows_tested'] is False
+              assert m['workflow_run']==int(os.environ['FINAL_RUN'])
+              want={'x64':('2d8622230f7236e822c63463a9a4de3d5f54e5aaa488cb9013e160afcc74af37',5463552),
+                    'arm64':('87989d98acda690f6eeae08d0202ab79eca1e21b878b9a0225903c9cec641497',5041152)}
+              for arch,(digest,size) in want.items():
+                  a=m['architectures'][arch]
+                  assert a['exe']['sha256']==a['display_exe']['sha256']==digest and a['exe']['bytes']==a['display_exe']['bytes']==size
+                  assert sha(z.read(a['exe']['name']))==digest and z.read(a['exe']['name'])==z.read(a['display_exe']['name'])
+                  assert a['native_tests_passed']==237 and a['native_build']['source_commit']==os.environ['PRODUCT']
+                  assert a['setup_test']['installed_sha256']==digest and a['setup_test']['wrong_arch_rejected'] is True
+              z.extractall('release-assets')
+          PY
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+          python qa/release/assemble.py --verify --out release-assets --source "$PRODUCT"
+          cat release-assets/SHA256SUMS.txt
+          # No package, alias, license, manifest or checksum is modified.
+      - name: Create draft and verify all actual release bytes before public promotion
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Recheck source and collision guard immediately before tagging/draft.
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e '.tag_name=="v1.0.1" and .draft==false and .prerelease==false'
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s -e 'flatten | map(select(.tag_name=="v1.1.0")) | length==0'
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v1.1.0" > current-tags.json
+          jq -e --arg h "$PRODUCT" 'map(select(.ref=="refs/tags/v1.1.0")) | ((length==0) or (length==1 and .[0].object.type=="commit" and .[0].object.sha==$h))' current-tags.json
+          if jq -e 'map(select(.ref=="refs/tags/v1.1.0")) | length==0' current-tags.json; then
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref='refs/tags/v1.1.0' -f sha="$PRODUCT" | jq -e --arg h "$PRODUCT" '.ref=="refs/tags/v1.1.0" and .object.type=="commit" and .object.sha==$h'
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v1.1.0" | jq -e --arg h "$PRODUCT" '.object.type=="commit" and .object.sha==$h'
+          git fetch origin refs/tags/v1.1.0:refs/tags/v1.1.0
+          test "$(git rev-parse 'refs/tags/v1.1.0^{commit}')" = "$PRODUCT"
+          git rev-parse 'refs/tags/v1.1.0^{commit}' | tee tag-sha.txt
+          gh release create v1.1.0 release-assets/* --verify-tag --repo "$GITHUB_REPOSITORY" --title 'ChasePaw v1.1.0 — Enhanced interactions' --draft --latest=false --notes-file release-notes.md
+          mkdir roundtrip public-downloads
+          gh release download v1.1.0 --repo "$GITHUB_REPOSITORY" --dir roundtrip
+          for f in release-assets/*; do cmp "$f" "roundtrip/$(basename "$f")"; done
+          (cd roundtrip && sha256sum -c SHA256SUMS.txt)
+          gh release edit v1.1.0 --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v1.1.0" > public-release.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e '.tag_name=="v1.0.1"'
+          python3 - <<'PY'
+          import pathlib as P,json,hashlib
+          r=json.load(open('public-release.json'))
+          assert r['tag_name']=='v1.1.0' and r['draft'] is False and r['prerelease'] is False
+          assert len(r['assets'])==12
+          expected={p.name:p for p in P.Path('release-assets').iterdir()}
+          for a in r['assets']:
+              p=expected.pop(a['name']); b=p.read_bytes()
+              assert a['state']=='uploaded' and a['size']==len(b) and a['digest']=='sha256:'+hashlib.sha256(b).hexdigest()
+              assert a['browser_download_url']=='https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.1.0/'+a['name']
+          assert not expected
+          PY
+          for path in release-assets/*; do
+            name=$(basename "$path")
+            curl --retry 3 -fLsS "https://github.com/$GITHUB_REPOSITORY/releases/download/v1.1.0/$name" -o "public-downloads/$name"
+            cmp "$path" "public-downloads/$name"
+          done
+          (cd public-downloads && sha256sum -c SHA256SUMS.txt)
+          git fetch origin refs/tags/v1.1.0:refs/tags/v1.1.0
+          test "$(git rev-parse 'refs/tags/v1.1.0^{commit}')" = "$PRODUCT"
+          # Actual public API and same-byte manifest, sums and EXE on frozen v1.0.1 parser.
+          # This is only the old updater test, not a new candidate build or performance test.
+          mkdir public-fixture
+          cp public-release.json public-fixture/api.json
+          cp public-downloads/build-manifest.json public-downloads/SHA256SUMS.txt public-fixture/
+          for arch in x64 arm64; do
+            cp "public-downloads/ChasePaw-v1.1.0-Windows-$arch.exe" "public-downloads/CatCursor-Rust-v1.1.0-Windows-$arch.exe" public-fixture/
+          done
+          OLD=aa30219070d7bbafbfde1538c5f12e438d423ff0
+          test "$(git rev-parse 'v1.0.1^{commit}')" = "$OLD"
+          git worktree add --detach frozen-updater "$OLD"
+          mkdir -p frozen-updater/qa/release
+          cp qa/release/legacy_bridge.rs frozen-updater/qa/release/
+          sed -i 's/(synthetic API envelope; no public release)/(real public API response and downloads)/' frozen-updater/qa/release/legacy_bridge.rs
+          printf '\n#[cfg(test)]\n#[path = "../qa/release/legacy_bridge.rs"]\nmod candidate_legacy_bridge_qa;\n' >> frozen-updater/src/update_download.rs
+          export CHASEPAW_BRIDGE_FIXTURE_DIR="$PWD/public-fixture"
+          (cd frozen-updater && cargo test --locked --release --bin CatCursorRust candidate_legacy_bridge_qa -- --nocapture --test-threads=1) 2>&1 | tee public-old-parser.log
+          grep -F 'test result: ok. 1 passed; 0 failed' public-old-parser.log
+          grep -F 'CANDIDATE_BYTES_AND_METADATA_VERIFIED (real public API response and downloads)' public-old-parser.log
+          # Only after actual public downloads and frozen-parser compatibility:
+          gh release edit v1.1.0 --repo "$GITHUB_REPOSITORY" --latest
+          for i in {1..12}; do
+            gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+            if jq -e '.tag_name=="v1.1.0" and .draft==false and .prerelease==false' latest.json; then break; fi
+            if [ "$i" -eq 12 ]; then exit 1; fi
+            sleep 3
+          done
+          jq -S '[.assets[]|{id,name,size,digest}]|sort_by(.id)' public-release.json > before-assets.json
+          jq -S '[.assets[]|{id,name,size,digest}]|sort_by(.id)' latest.json > latest-assets.json
+          cmp before-assets.json latest-assets.json
+          curl -fLsS -o /dev/null -w '%{url_effective}\n' "https://github.com/$GITHUB_REPOSITORY/releases/latest" | tee public-latest-url.txt
+          grep -Fx "https://github.com/$GITHUB_REPOSITORY/releases/tag/v1.1.0" public-latest-url.txt
+          jq '{tag_name,prerelease,draft,html_url,assets:[.assets[]|{name,size,digest,browser_download_url}]}' latest.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: chasepaw-v110-public-verification
+          path: |
+            main-sha.txt
+            tag-sha.txt
+            main-docs-only.txt
+            release-notes.md
+            release-assets/SHA256SUMS.txt
+            release-assets/build-manifest.json
+            performance-summary.json
+            public-release.json
+            latest.json
+            public-latest-url.txt
+            public-old-parser.log
+          if-no-files-found: warn
