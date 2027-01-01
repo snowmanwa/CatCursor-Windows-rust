@@ -108,14 +108,14 @@ impl Motion{
  pub fn configure(&mut self,coat:u8,mut tight:TightFollow){self.coat=coat;tight.enabled&=rest::supports(coat);self.tight=tight;}
  pub(crate) fn placement_screen_point(&mut self,p:(i32,i32),t:f64,size:u16,target:Screen)->(i32,i32){
    self.note_target_screen(target,t);
-   if rest::supports(self.coat)&&self.rendered_coat==Some(self.coat){self.prepare_rest_screen(p,t,size);}
-   if self.screen.is_some()&&(self.crossing||self.holds_position(t)){return (self.x.round()as i32,self.y.round()as i32);}
+   let rest=rest::supports(self.coat)&&self.rendered_coat==Some(self.coat);if rest{self.prepare_rest_screen(p,t,size);}
+   if self.screen.is_some()&&(self.crossing||rest&&self.holds_position(t)){return (self.x.round()as i32,self.y.round()as i32);}
    p
   }
   fn note_target_screen(&mut self,target:Screen,_t:f64){
    if let Some(previous)=self.target_screen{if previous!=target{
     self.crossing=true;self.continuity=true;if self.enhanced{self.reset_enhanced();}
-    self.reset_gesture();self.rest_anchor=None;self.pointer_samples=0;
+    self.reset_gesture();self.clear_orbit_turns();self.rest_anchor=None;self.pointer_samples=0;
    }}
    self.target_screen=Some(target);
   }
@@ -137,6 +137,8 @@ impl Motion{
    self.contextual_reach=true;self.released=-10.;self.vx=0.;self.vy=0.;self.state.push_speed=0.;self.state.push_phase=0.;
   }}
   fn ball_drag(&self)->bool{self.drag&&!self.contextual_reach}
+  #[cfg(test)] pub(crate) fn contextual_reach_for_test(&self)->bool{self.contextual_reach}
+  pub(crate) fn world_anchor(&self)->Option<(f64,f64)>{self.screen.map(|_|(self.x,self.y))}
  pub fn reset_screen(&mut self){if self.enhanced{self.reset_enhanced();}self.screen=None;self.target_screen=None;self.crossing=false;self.continuity=false;self.follow_velocity=(0.,0.);self.contextual_reach=false;self.mix=rest::GaitMix::default();self.reset_gesture();self.released=-10.;self.wake=-10.;self.wake_full=false;self.rest_anchor=None;self.pointer_samples=0;}
  pub fn screen_key(&self)->Option<usize>{self.screen.map(|s|s.key)}
  pub fn set_cap_hz(&mut self,hz:u32){self.cap_hz=f64::from(hz.clamp(30,120));}
@@ -163,7 +165,7 @@ impl Motion{
    self.tick_with_frames(p,t,dt,screen,coat,size,opacity,voice,&mut PlainFrames(frame))
  }
  pub(crate) fn tick_with_frames<F:MotionFrames>(&mut self,p:(i32,i32),t:f64,dt:f64,screen:Screen,coat:u8,size:u16,opacity:u8,voice:bool,frame:&mut F)->Result<Step,String>{
-   self.tick_with_screens(p,t,dt,screen,screen,coat,size,opacity,voice,frame)
+   let step=self.tick_with_screens(p,t,dt,screen,screen,coat,size,opacity,voice,frame)?;self.confirm_presented();Ok(step)
   }
   pub(crate) fn tick_with_screens<F:MotionFrames>(&mut self,p:(i32,i32),t:f64,dt:f64,screen:Screen,target:Screen,coat:u8,size:u16,opacity:u8,voice:bool,frame:&mut F)->Result<Step,String>{
   if !t.is_finite()||!dt.is_finite()||!screen.dpi.is_finite()||screen.dpi<=0.||coat>=15||!matches!(size,55|78|116){return Err("invalid animation clock, screen or settings".into());}
@@ -217,7 +219,7 @@ impl Motion{
    if self.wake_active(t){self.last_move=t;if self.wake_full&&(disp>RUN_WAKE_PX||(pointer_velocity>RUN_WAKE_SPEED&&disp>WAKE_PX+8.)){let progress=self.wake_progress(t);self.wake=t-(progress/WAKE_RISE)*FAST_WAKE;self.wake_full=false;self.continuity=true;}gestures=true;}
    else if !self.drag&&quiet_before>=SLEEP_AFTER&&disp<=WAKE_PX&&!self.crossing{ignored_asleep_move=true;}
    else{if !self.drag&&quiet_before>=SLEEP_AFTER{let fast=self.crossing||disp>RUN_WAKE_PX||pointer_velocity>RUN_WAKE_SPEED;self.wake=t;self.wake_full=!fast&&!(self.tight.enabled&&self.tight.wake);if fast{self.continuity=true;}self.last_move=t;}else{self.last_move=t;self.rest_anchor=Some((lx,ly));}gestures=true;}
-   if gestures&&(!self.enhanced||!self.orbit_recovery.active()){if self.drag{self.shake.reset();self.gesture=None;}else{
+   if gestures&&!self.crossing&&(!self.enhanced||!self.orbit_recovery.active()){if self.drag{self.shake.reset();self.gesture=None;}else{
     let ms=t*1000.;if let Some((gx,gy,gt))=self.gesture{if (lx-gx).hypot(ly-gy)>150.&&ms-gt>70.{self.shake.reset();}}
     self.gesture=Some((lx,ly,ms));if self.shake.add(lx,ly,ms){let kind=self.shake.read(ms);let spinning=active(self.action,t)&&self.action.is_some_and(|a|a.clip==Clip::SpinFall);let purring=active(self.action,t)&&self.action.is_some_and(|a|a.clip==Clip::Purr360);
      if kind!=Kind::None&&t>=self.gesture_ready&&!spinning&&!(kind==Kind::Soft&&purring){self.gesture_ready=t+1.2;match kind{Kind::Hard=>{let c=self.play(Clip::SpinFall,2.2,t);cues.stop_happy|=c.stop_happy},Kind::Soft=>{let c=self.play(Clip::Purr360,2.6,t);cues.stop_happy|=c.stop_happy;if voice{self.turn_sound=true;cues.start_happy=true}},Kind::None=>{}}self.shake.reset();self.gesture=None;}

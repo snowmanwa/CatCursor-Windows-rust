@@ -125,7 +125,8 @@ impl Motion{
   r.rest_clip=None;r.rise_lead_in=None;r.breed_follow_clip=None;r.last_action_time=-10.;r.prepared_at=None;r.accepted_pointer=None;r.landing_pending=false;r.landing_presented=false;r.pending_stop=false;
   self.action=None;self.last_move=t;self.vx=0.;self.vy=0.;self.released=-10.;self.wake=-10.;self.wake_full=false;self.rest_anchor=None;self.pointer_samples=0;self.screen=None;
  }
- pub(super) fn holds_position(&self,t:f64)->bool{self.state.rejoining&&(t<self.state.follow_after||self.state.landing_pending&&!self.state.landing_presented)}
+ pub(crate) fn confirm_presented(&mut self){if self.state.landing_pending{self.state.landing_presented=true;}}
+  pub(super) fn holds_position(&self,t:f64)->bool{self.state.rejoining&&(t<self.state.follow_after||self.state.landing_pending&&!self.state.landing_presented)}
  fn tracks_during(&self,clip:Clip)->bool{clip==NkRoll||(clip==NkSpinFall&&self.tight.enabled&&self.tight.dizzy)}
  fn skip_rest_recovery(&self)->bool{
    let r=&self.state;if r.sleeping{return self.tight.enabled&&self.tight.wake}if r.seated{return self.tight.enabled&&self.tight.sit}r.lying_down&&self.tight.enabled&&self.tight.prone
@@ -367,7 +368,7 @@ impl Motion {
   let mut cues=SoundCue{stop_happy:self.state.pending_stop,start_happy:false};self.state.pending_stop=false;
   if dx!=0.||dy!=0.{
    self.last_move=t;
-   if self.enhanced&&(self.orbit_tracking||self.orbit_recovery.active()){self.clear_orbit_turns();}
+   if self.crossing||(self.enhanced&&(self.orbit_tracking||self.orbit_recovery.active())){self.clear_orbit_turns();}
     else if !self.drag&&!self.holds_position(t)&&dx.abs()>360.*self.dpi*dt{
     let sign=if dx>0.{1}else{-1};
     if sign!=self.state.direction{
@@ -375,7 +376,7 @@ impl Motion {
       if self.state.turns>=6&&t-self.state.last_action_time>2.{cues.stop_happy|=self.play(NkSpinFall,2.2,t).stop_happy;self.state.turns=0;}
     }
    }
-   if !self.drag&&(!self.enhanced||!self.orbit_recovery.active()){
+   if !self.drag&&!self.crossing&&(!self.enhanced||!self.orbit_recovery.active()){
     let(lx,ly,ms)=(px/self.dpi,py/self.dpi,t*1000.);
     if let Some((gx,gy,gt))=self.gesture{if (lx-gx).hypot(ly-gy)>150.&&ms-gt>70.{self.shake.reset();}}
     self.gesture=Some((lx,ly,ms));if self.shake.add(lx,ly,ms){
@@ -403,7 +404,7 @@ impl Motion {
     if self.state.landing_pending{progress=1.;}
    }
   }else if !self.drag&&!self.state.rejoining&&!active(self.action,t)&&quiet>=REST_DELAY&&(self.state.rest_start>=0.||self.state.travel_speed<STOP_SPEED){
-   self.follow_velocity=(0.,0.);let home=self.rest_home(accepted,s,screen);(clip,progress,hz)=self.rest_pose(t,s,home,screen);
+   let home=self.rest_home(accepted,s,screen);(clip,progress,hz)=self.rest_pose(t,s,home,screen);self.follow_velocity=((self.x-pre_x)/dt,(self.y-pre_y)/dt);
   }else{
    self.state.rest_start=-1.;follow_branch=true;let(ax,ay)=(px-self.x,py-self.y);
    if (dx!=0.||dy!=0.||self.drag||self.state.rejoining)&&ax.hypot(ay)>6.*s&&(!self.state.step_into_follow||t-self.state.follow_after>=1./60.){
@@ -441,7 +442,6 @@ impl Motion {
   if !is_available(self.coat,clip){return Err(format!("upstream-selected absent clip {:?} for coat {}",clip,self.coat));}
   let id=render::sprite_id(self.coat,clip,self.angle,progress);
   let(f,transient)=self.mix.present(clip,id,interactive,scale,t,dt,frames)?;
-  if self.state.landing_pending{self.state.landing_presented=true;}
   let(show_x,show_y)=self.display_position(clip,&f,interactive,screen,(px,py),scale);
   let alpha=((u32::from(opacity.clamp(10,100))*255+50)/100)as u8;let cat=Draw{id,scale,frame:f,x:show_x,y:show_y,alpha,transient};
   let r=&mut self.state;
