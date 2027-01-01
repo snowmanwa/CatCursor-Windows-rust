@@ -25,10 +25,13 @@ jobs:
           cargo test --release --locked --bin CatCursorRust fun_pose::tests:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compose preview images
+        if: always()
         shell: pwsh
         run: |
-          python -m pip install pillow
-          python qa/v14_action_preview.py
+          if (Test-Path 'native-action-frames/manifest.json') {
+            python -m pip install pillow
+            python qa/v14_action_preview.py
+          }
       - name: Focused new settings and geometry tests
         shell: pwsh
         run: |
@@ -37,7 +40,7 @@ jobs:
           $version = $rc.Directory.Parent.Name
           $env:CATCURSOR_RC = $rc.FullName
           $env:INCLUDE = "$sdk\Include\$version\um;$sdk\Include\$version\shared;$sdk\Include\$version\ucrt;" + $env:INCLUDE
-          foreach($filter in @('v14_preferences_tests','v14_apply_tests','fun_features::tests','fun_native::tests','settings_v13_sections::tests')) {
+          foreach($filter in @('v14_preferences_tests','v14_apply_tests','fun_features::tests','fun_native::tests','settings_v13_sections::tests','native_four_pages_keep_settings_protocol_and_scroll')) {
             cargo test --release --locked --bin CatCursorRust $filter -- --nocapture
             if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
           }
