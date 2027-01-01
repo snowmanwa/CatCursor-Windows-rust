@@ -69,6 +69,7 @@ impl Layer{
  fn reset(&mut self){self.frame=None;self.last=None;self.base_alpha=None;self.shown_crop=None;}
 }
 impl Drop for Layer{fn drop(&mut self){self.hide();self.clear_bitmap();unsafe{DeleteDC(self.dc);}}}
+pub(crate) fn outer_wall_side(p:(i32,i32),sc:Screen)->Option<i8>{if p.0<sc.left||p.0>=sc.right||p.1<sc.top||p.1>=sc.bottom{return None}let d0=f64::from(p.0-sc.left);let d1=f64::from(sc.right-1-p.0);let (d,side,x)=if d0<=d1{(d0,-1,sc.left.saturating_sub(1))}else{(d1,1,sc.right)};if d>22.*sc.dpi{return None}if unsafe{MonitorFromPoint(Point{x,y:p.1},0)}.is_null(){Some(side)}else{None}}
 pub(crate) fn screen(p:(i32,i32))->Screen{unsafe{let monitor=MonitorFromPoint(Point{x:p.0,y:p.1},2);let mut info=MonitorInfo{size:size_of::<MonitorInfo>() as u32,monitor:Rect::default(),work:Rect::default(),flags:0};let (left,top,right,bottom)=if !monitor.is_null()&&GetMonitorInfoW(monitor,&mut info)!=0{(info.monitor.left,info.monitor.top,info.monitor.right,info.monitor.bottom)}else{(0,0,GetSystemMetrics(0).max(1),GetSystemMetrics(1).max(1))};let(mut x,mut y)=(96u32,96u32);let dpi=if !monitor.is_null()&&GetDpiForMonitor(monitor,0,&mut x,&mut y)>=0{f64::from(x)/96.}else{1.};Screen{key:monitor as usize,left,top,right,bottom,dpi}}}
 impl MotionFrames for FrameCache{
  fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{FrameCache::frame(self,id,scale)}
@@ -101,6 +102,9 @@ impl Pet{
    self.cat.reset();self.yarn.reset();
   }
   if motion_changed{self.motion.configure(s.coat,TightFollow{enabled:s.tight_follow_enabled(),sit:s.tight_sit,prone:s.tight_prone,wake:s.tight_wake,rest:s.tight_rest,dizzy:s.tight_dizzy,board:s.tight_board});}
+  if old.fun_actions!=s.fun_actions{self.motion.set_fun_actions(s.fun_actions);}
+  if target_changed{self.motion.cancel_fun_action();self.fun_frame=None;}
+  if !s.cat_wand||target_changed{self.motion.set_lure_target(None);}
   self.cache.set_baked(s.baked);
   if old.size!=s.size&&s.baked{self.cache.defer_cold_bake();}
   self.settings=*s;
@@ -137,13 +141,13 @@ impl Pet{
  pub fn screen_key(&self)->Option<usize>{self.motion.screen_key()}
  pub fn play(&mut self,action:i32,t:f64){if let Some(cue)=self.motion.trigger(action,t){self.cue(cue);}}
  pub fn drag(&mut self,d:bool,t:f64){self.motion.set_drag(d,t);}
- pub fn reset(&mut self){self.fun_frame=None;self.fade.reset();self.fade_deadline=None;self.last_role_sample=None;self.fade_suspended_no_dib=false;self.settled=None;self.cache.set_sleep_cache(false);self.cache.end_gait_transition();self.motion.reset_screen();self.cat.reset();self.yarn.hide();self.yarn.reset();}
+ pub fn reset(&mut self){self.fun_frame=None;self.motion.cancel_fun_action();self.motion.set_lure_target(None);self.fade.reset();self.fade_deadline=None;self.last_role_sample=None;self.fade_suspended_no_dib=false;self.settled=None;self.cache.set_sleep_cache(false);self.cache.end_gait_transition();self.motion.reset_screen();self.cat.reset();self.yarn.hide();self.yarn.reset();}
  // Retain exactly the displayed immutable legacy sleep frame and its DIB
  // within a 1 MiB combined cap; discard the rest of the realtime LRU.
  pub fn settle_static_sleep(&mut self)->bool{self.cache.end_gait_transition();self.cache.clear();if self.settled.is_none(){self.cat.clear_bitmap();}self.yarn.clear_bitmap();!self.settled_reused}
  pub fn clear(&mut self){self.settled=None;self.cache.end_gait_transition();self.cache.clear();self.cat.clear_bitmap();self.yarn.clear_bitmap();}
  pub fn release_render_resources(&mut self){self.cache.end_gait_transition();self.cache.release_native();}
- pub fn hide(&mut self){self.fun_frame=None;self.fade.reset();self.fade_deadline=None;self.last_role_sample=None;self.fade_suspended_no_dib=false;self.cat.hide();self.yarn.hide();}
+ pub fn hide(&mut self){self.fun_frame=None;self.motion.cancel_fun_action();self.motion.set_lure_target(None);self.fade.reset();self.fade_deadline=None;self.last_role_sample=None;self.fade_suspended_no_dib=false;self.cat.hide();self.yarn.hide();}
  pub fn stop(&mut self){self.audio.reset_device();self.motion.stop_happy();}
  pub fn cancel_bake(&mut self){self.cache.cancel();}
  pub fn poll_bake(&mut self)->BakeStatus{self.cache.poll()}
@@ -152,6 +156,12 @@ impl Pet{
  pub fn deep_sleep(&self)->bool{self.motion.deep_sleep()}
  pub fn diagnostic_cache(&self)->(usize,usize){self.cache.diagnostic_cache()}
  pub fn fun_frame(&self)->Option<crate::fun_features::FunFrame>{self.fun_frame}
+ pub(crate) fn world_anchor(&self)->Option<(f64,f64)>{self.motion.world_anchor()}
+ pub(crate) fn request_fun_action_at(&mut self,a:crate::fun_pose::Action,t:f64,p:(i32,i32))->bool{self.motion.request_fun_action_at(a,t,p)}
+ pub(crate) fn request_wall_action_at(&mut self,t:f64,p:(i32,i32),side:i8)->bool{self.motion.request_wall_action_at(t,p,side)}
+ pub(crate) fn set_lure_target(&mut self,p:Option<(f64,f64)>){self.motion.set_lure_target(p);}
+ pub(crate) fn cancel_fun_action(&mut self){self.motion.cancel_fun_action();}
+ pub(crate) fn fun_text_safe(&self)->bool{self.fade.factor_byte()==255&&matches!(sample_cursor_role(),CursorTextRole::Other)}
  pub fn state(&self)->PetState{PetState{x:self.motion.last.0,y:self.motion.last.1,drag:self.motion.drag as i32,dpi:self.motion.dpi}}
  pub fn set_audible(&mut self,value:bool){if self.audible&&!value{self.stop();}self.audible=value;}
  pub fn preview_sound(&mut self,coat:u8,t:f64){if coat<15&&self.settings.sounds&&self.audible{self.audio.call(coat,true,t,true);}}
