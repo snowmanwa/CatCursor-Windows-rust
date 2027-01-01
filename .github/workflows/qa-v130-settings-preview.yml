@@ -1,0 +1,77 @@
+name: v1.3 isolated settings cursor preview native QA (never publish)
+on:
+  push:
+    branches: ['qa/v1.3-settings-preview']
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, target: x86_64-pc-windows-msvc, os_arch: X64, runner: windows-2025}
+          - {arch: arm64, target: aarch64-pc-windows-msvc, os_arch: Arm64, runner: windows-11-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      NATIVE_OS_ARCH: ${{ matrix.os_arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile and test only the new preview module through native HDCs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:NATIVE_OS_ARCH){throw 'Wrong native OS architecture'}
+          ./qa/v092/init-msvc.ps1 -TargetArch $env:ARCH
+          $toolchain="1.101.0-$env:TARGET"
+          rustup toolchain install $toolchain --profile minimal
+          if($LASTEXITCODE -ne 0){throw 'Toolchain unavailable'}
+          New-Item -ItemType Directory proof|Out-Null
+          rustc "+$toolchain" -vV | Tee-Object proof/toolchain.txt
+          if($LASTEXITCODE -ne 0){throw 'Compiler unavailable'}
+          $sources=@(
+            @{name='src/settings_v13_previews.rs';blob='de9e0b92372fa5efe498dc8d65a17a8180d854b5';sha='adade57bfd07ad8af6ecc2e1def3aeafa248935d803e691e4905a5b8c1d916b7'},
+            @{name='src/cursor_theme_art.rs';blob='e46c71c1377a3b42f3c746253077b23bdaacee92';sha='b13034e0dd66fc224faf327cb6d6b5b46498a1d74fd0d83e542500bb9e74dd7b'}
+          )
+          foreach($source in $sources){
+            $blob=(git rev-parse "HEAD:$($source.name)").Trim()
+            if($LASTEXITCODE -ne 0 -or $blob -ne $source.blob){throw "Unexpected source blob: $($source.name)"}
+            # Git for Windows may checkout text as CRLF. Normalize only the
+            # already verified immutable Git blob to exact canonical LF.
+            $path=(Resolve-Path $source.name).Path
+            $text=[IO.File]::ReadAllText($path,[Text.Encoding]::UTF8)
+            [IO.File]::WriteAllText($path,$text.Replace("`r`n","`n"),[Text.UTF8Encoding]::new($false))
+            $actual=(Get-FileHash $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            if($actual -ne $source.sha){throw "SHA mismatch: $($source.name)"}
+            Write-Host "$($source.name) blob=$blob SHA256=$actual"
+          }
+          @'
+          #[path="../src/cursor_theme_art.rs"] mod cursor_theme_art;
+          #[path="../src/settings_v13_previews.rs"] mod settings_v13_previews;
+          '@ | Set-Content -Encoding utf8NoBOM proof/harness.rs
+          rustc "+$toolchain" --edition 2021 -A dead_code --target $env:TARGET -O --test proof/harness.rs -o proof/preview-tests.exe
+          if($LASTEXITCODE -ne 0){throw 'Native preview module compile failed'}
+          ./proof/preview-tests.exe settings_v13_previews::tests --test-threads=1 --nocapture | Tee-Object proof/tests.log
+          if($LASTEXITCODE -ne 0){throw 'Native preview module tests failed'}
+          $log=Get-Content proof/tests.log -Raw
+          if($log -notmatch '7 passed; 0 failed'){throw 'Native suite count differs'}
+          if($log -notmatch '155 native GDI BGRA images and 155 true-alpha masks exact'){throw 'Missing direct raw BGRA/mask proof'}
+          if($log -notmatch 'GetGuiResources GDI before=(\d+) after=(\d+)'){throw 'Missing GDI lifetime evidence'}
+          $before=[int]$Matches[1];$after=[int]$Matches[2]
+          if($before -le 0 -or $after -gt $before){throw "GDI object count not verified or increased $before->$after"}
+          Write-Host "Native test-process GDI count $before->$after after 12 isolated settings preview lifecycles"
+          [ordered]@{arch=$env:ARCH;raw_exact=155;mask_exact=155;gdi_before=$before;gdi_after=$after;lifecycles=12;source_dib_per_lifecycle=1;scope='isolated native GDI proof, not Windows desktop screenshot'}|ConvertTo-Json|Set-Content proof/summary.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v130-settings-preview-${{ matrix.arch }}
+          path: |
+            proof/*.txt
+            proof/*.log
+            proof/*.json
+          retention-days: 7
