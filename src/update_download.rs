@@ -6,12 +6,13 @@
 use std::{fs::File, io::{Read, Seek, SeekFrom}, path::Path};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use crate::updates::{self, RepoSlug};
 
 const MAX_META: usize = 512 * 1024;
 const MAX_EXE: u64 = 32 * 1024 * 1024;
 const MIN_EXE: u64 = 512;
 const MAX_NOTES: usize = 8_000;
-const REPO: &str = "snowmanwa/CatCursor-Windows-rust";
+const REPO: &str = updates::REPO;
 const API_HOST: &str = "api.github.com";
 const GITHUB_HOST: &str = "github.com";
 
@@ -63,11 +64,26 @@ compile_error!("CatCursor supports only x64 and ARM64 targets");
 pub(crate) const PE_MACHINE:u16=TARGET_ARCH.machine();
 fn asset_name_for(tag:&str,arch:TargetArch)->String {format!("CatCursor-Rust-{tag}-Windows-{}.exe",arch.label())}
 fn asset_name(tag:&str)->String {asset_name_for(tag,TARGET_ARCH)}
-fn asset_path_for(tag:&str,arch:TargetArch)->String {format!("/{REPO}/releases/download/{tag}/{}",asset_name_for(tag,arch))}
-fn asset_path(tag:&str)->String {asset_path_for(tag,TARGET_ARCH)}
-fn asset_url_for(tag:&str,arch:TargetArch)->String {format!("https://{GITHUB_HOST}{}",asset_path_for(tag,arch))}
+fn asset_path_for_repo(repo:RepoSlug,tag:&str,arch:TargetArch)->String{repo.asset(tag,&asset_name_for(tag,arch))}
+fn asset_path_for(tag:&str,arch:TargetArch)->String {asset_path_for_repo(RepoSlug::Old,tag,arch)}
+fn asset_url_for_repo(repo:RepoSlug,tag:&str,arch:TargetArch)->String{format!("https://{GITHUB_HOST}{}",asset_path_for_repo(repo,tag,arch))}
+fn asset_url_for(tag:&str,arch:TargetArch)->String {asset_url_for_repo(RepoSlug::Old,tag,arch)}
 fn asset_url(tag:&str)->String {asset_url_for(tag,TARGET_ARCH)}
-fn api_path(tag: &str) -> String { format!("/repos/{REPO}/releases/tags/{tag}") }
+fn api_path_for(repo:RepoSlug,tag:&str)->String{format!("/repos/{}/releases/tags/{tag}",repo.full())}
+fn api_path(tag:&str)->String{api_path_for(RepoSlug::Old,tag)}
+fn identity_path()->String{format!("/repositories/{}",updates::REPO_ID)}
+fn numeric_release_path(tag:&str)->String{format!("{}/releases/tags/{tag}",identity_path())}
+fn identity_from_metadata(bytes:&[u8])->Result<RepoSlug,String>{
+    if bytes.len()>MAX_META{return Err("Official repository metadata exceeds safety limit".into())}
+    let root:Value=serde_json::from_slice(bytes).map_err(|_|"Invalid official repository metadata")?;
+    let repo=root.get("full_name").and_then(Value::as_str).and_then(RepoSlug::from_full).ok_or("Unknown official repository name")?;
+    if root.get("id").and_then(Value::as_u64)!=updates::REPO_ID.parse::<u64>().ok()
+        ||root.get("html_url").and_then(Value::as_str)!=Some(format!("https://github.com/{}",repo.full()).as_str())
+        ||root.get("url").and_then(Value::as_str)!=Some(format!("https://api.github.com/repos/{}",repo.full()).as_str()){
+        return Err("Official repository identity mismatch".into())
+    }
+    Ok(repo)
+}
 fn digest(s: &str) -> Option<[u8;32]> {
     let hex = s.strip_prefix("sha256:")?;
     if hex.len()!=64 || !hex.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f')) { return None; }
@@ -86,8 +102,18 @@ fn plain_notes(s: &str) -> String {
     }
     notes
 }
-pub fn parse_release_metadata(bytes: &[u8], expected_tag: &str, installed: &str) -> Result<Asset,String> {parse_release_metadata_for(bytes,expected_tag,installed,TARGET_ARCH)}
+pub fn parse_release_metadata(bytes:&[u8],expected_tag:&str,installed:&str)->Result<Asset,String>{
+    parse_release_metadata_for(bytes,expected_tag,installed,TARGET_ARCH)
+}
+// Offline fixture parser accepts either exact name, never a third path.
+// Production requires the separately ID-verified canonical name.
 fn parse_release_metadata_for(bytes:&[u8],expected_tag:&str,installed:&str,arch:TargetArch)->Result<Asset,String>{
+    for repo in RepoSlug::BOTH{
+        if let Ok(asset)=parse_release_metadata_for_repo(bytes,expected_tag,installed,arch,repo){return Ok(asset)}
+    }
+    Err("Invalid release metadata or unexpected official asset URL".into())
+}
+fn parse_release_metadata_for_repo(bytes:&[u8],expected_tag:&str,installed:&str,arch:TargetArch,repo:RepoSlug)->Result<Asset,String>{
     if bytes.len() > MAX_META || !newer(expected_tag,installed) {
         return Err("Invalid or non-newer release version".into());
     }
@@ -97,9 +123,13 @@ fn parse_release_metadata_for(bytes:&[u8],expected_tag:&str,installed:&str,arch:
         || root.get("prerelease").and_then(Value::as_bool)!=Some(false) {
         return Err("Release is not the expected stable version".into());
     }
+    if let Some(html)=root.get("html_url"){
+        let exact=format!("https://github.com{}",repo.tag_path(expected_tag));
+        if html.as_str()!=Some(exact.as_str()){return Err("Unexpected release page URL".into())}
+    }
     let assets=root.get("assets").and_then(Value::as_array).ok_or("Missing release assets")?;
     let name=asset_name_for(expected_tag,arch);
-    let url=asset_url_for(expected_tag,arch);
+    let url=asset_url_for_repo(repo,expected_tag,arch);
     let mut matches=assets.iter().filter(|a| a.get("name").and_then(Value::as_str)==Some(name.as_str()));
     let a=matches.next().ok_or_else(||format!("Official standalone {} EXE is unavailable",arch.label()))?;
     if matches.next().is_some() { return Err("Ambiguous release asset".into()); }
@@ -117,8 +147,7 @@ fn parse_release_metadata_for(bytes:&[u8],expected_tag:&str,installed:&str,arch:
 
 
 const MAX_SUMS:usize=64*1024;
-const REPO_ID:&str="1516715242";
-fn manifest_path(tag:&str,name:&str)->String{format!("/{REPO}/releases/download/{tag}/{name}")}
+fn manifest_path(tag:&str,name:&str)->String{RepoSlug::Old.asset(tag,name)}
 fn latest_matches(selected:&str,actual:&str)->bool{stable_version(selected,true).is_some()&&selected==actual}
 fn valid_commit(s:&str)->bool{s.len()==40&&s.bytes().all(|b|matches!(b,b'0'..=b'9'|b'a'..=b'f'))}
 fn raw_sha256(s:&str)->Option<[u8;32]>{digest(&format!("sha256:{s}"))}
@@ -153,12 +182,21 @@ fn parse_manifest_for(bytes:&[u8],sums:&[u8],expected_tag:&str,installed:&str,ar
     Ok(Asset{tag:expected_tag.to_owned(),size,sha256,notes:String::new()})
 }
 
-enum ApiReply{Body(Vec<u8>),Restricted(u32)}
+enum ApiReply{Body(Vec<u8>),VerifiedBody(RepoSlug,Vec<u8>),Restricted(u32)}
 fn resolve_metadata<F>(reply:Result<ApiReply,String>,tag:&str,installed:&str,fallback:F)->Result<Asset,String>
 where F:FnOnce()->Result<Asset,String>{
     if !newer(tag,installed){return Err("Invalid or non-newer release version".into());}
     match reply?{
         ApiReply::Body(bytes)=>parse_release_metadata(&bytes,tag,installed),
+        ApiReply::VerifiedBody(repo,bytes)=>{
+            // A real GitHub release response has a canonical html_url; its
+            // exact slug/tag and selected asset URL must agree with the
+            // repository identity validated before the API request.
+            let root:Value=serde_json::from_slice(&bytes).map_err(|_|"Invalid GitHub release metadata")?;
+            let exact=format!("https://github.com{}",repo.tag_path(tag));
+            if root.get("html_url").and_then(Value::as_str)!=Some(exact.as_str()){return Err("Official release page identity mismatch".into())}
+            parse_release_metadata_for_repo(&bytes,tag,installed,TARGET_ARCH,repo)
+        },
         ApiReply::Restricted(code @ (403|429))=>fallback().map_err(|e|format!("Official GitHub API unavailable (HTTP {code}); official release fallback failed: {e}")),
         ApiReply::Restricted(code)=>Err(format!("Unexpected metadata response (HTTP {code})")),
     }
@@ -169,31 +207,71 @@ where F:FnOnce()->Result<Asset,String>{
 // is forwarded verbatim to the CDN only, never logged or shown in an error.
 #[derive(Debug,PartialEq,Eq)]
 struct Endpoint { host:String, path:String }
-fn cdn_redirect(location: &str) -> Option<Endpoint> {
-    if location.is_empty() || location.len() > 8192
-        || !location.bytes().all(|b| (0x21..=0x7e).contains(&b))
-        || location.contains(['#','\\']) { return None; }
-    let tail=location.strip_prefix("https://")?;
-    let slash=tail.find('/')?;
-    let host=&tail[..slash];
-    if !matches!(host, "release-assets.githubusercontent.com"|"objects.githubusercontent.com") { return None; }
-    let full=&tail[slash..];
-    let path=full.split_once('?').map_or(full,|(p,_)| p);
-    let mut segments=path.strip_prefix('/')?.split('/');
-    let kind=segments.next()?;
-    // GitHub currently emits both the unsuffixed and regional/bucket-suffixed
-    // release-asset routes. The unsuffixed route is verified on the existing
-    // official v0.9.1 EXE (2026-12-31, GET returned 302).
-    if kind!="github-production-release-asset" {
-        let suffix=kind.strip_prefix("github-production-release-asset-")?;
-        if suffix.is_empty() || suffix.len()>64 || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {return None;}
+fn cdn_redirect(location:&str)->Option<Endpoint>{
+    let (host,path)=updates::pinned_cdn_location(location)?;
+    Some(Endpoint{host:host.to_owned(),path:path.to_owned()})
+}
+
+// API may redirect a repo ID endpoint to either exact named identity path,
+// and a canonical named release request to that *same numeric repository*.
+// A switch of named paths requires fresh identity authorization, not merely
+// matching an allowlist. Never forward arbitrary Location strings.
+#[derive(Debug,PartialEq,Eq)]
+enum ApiTransport { Body(Vec<u8>), Restricted(u32), Redirect(String) }
+
+fn identity_redirect(location:&str)->Option<RepoSlug>{
+    let p=updates::trusted_path(location,API_HOST,1024)?;
+    RepoSlug::from_full(p.strip_prefix("/repos/")?)
+}
+
+fn canonical_identity<F>(query:&mut F)->Result<Result<RepoSlug,u32>,String>
+where F:FnMut(&str)->Result<ApiTransport,String>{
+    let path=identity_path();
+    match query(&path)?{
+        ApiTransport::Body(bytes)=>Ok(Ok(identity_from_metadata(&bytes)?)),
+        ApiTransport::Restricted(code @ (403|429))=>Ok(Err(code)),
+        ApiTransport::Redirect(location)=>{
+            let repo=identity_redirect(&location).ok_or("Untrusted official repository redirect")?;
+            let named=format!("/repos/{}",repo.full());
+            match query(&named)?{
+                ApiTransport::Body(bytes) if identity_from_metadata(&bytes)?==repo=>Ok(Ok(repo)),
+                ApiTransport::Restricted(code @ (403|429))=>Ok(Err(code)),
+                _=>Err("Official repository identity redirect failed".into())
+            }
+        }
+        _=>Err("Unexpected official repository response".into())
     }
-    let repo=segments.next()?;
-    let blob=segments.next()?;
-    if repo!=REPO_ID
-        || blob.is_empty() || blob.len()>128 || !blob.bytes().all(|b| b.is_ascii_hexdigit() || b==b'-')
-        || segments.next().is_some() { return None; }
-    Some(Endpoint{host:host.to_owned(),path:full.to_owned()})
+}
+
+fn canonical_metadata<F>(tag:&str,query:&mut F)->Result<ApiReply,String>
+where F:FnMut(&str)->Result<ApiTransport,String>{
+    let mut repo=match canonical_identity(query)?{Ok(repo)=>repo,Err(code)=>return Ok(ApiReply::Restricted(code))};
+    let mut path=api_path_for(repo,tag);
+    let mut visited=Vec::new();
+    for _ in 0..3{
+        if visited.iter().any(|p|p==&path){return Err("Official metadata redirect loop".into())}
+        visited.push(path.clone());
+        match query(&path)?{
+            ApiTransport::Body(bytes)=>return Ok(ApiReply::VerifiedBody(repo,bytes)),
+            ApiTransport::Restricted(code @ (403|429))=>return Ok(ApiReply::Restricted(code)),
+            ApiTransport::Redirect(location)=>{
+                let target=updates::trusted_path(&location,API_HOST,1024).ok_or("Untrusted official metadata redirect")?;
+                if target==numeric_release_path(tag){
+                    // Numeric identity is fixed. Recheck canonical name in
+                    // case the repository was renamed during this request.
+                    repo=match canonical_identity(query)?{Ok(repo)=>repo,Err(code)=>return Ok(ApiReply::Restricted(code))};
+                    path=target.to_owned();
+                }else{
+                    let new=RepoSlug::New;
+                    if repo!=RepoSlug::Old||target!=api_path_for(new,tag){return Err("Untrusted official metadata redirect".into())}
+                    repo=match canonical_identity(query)?{Ok(r) if r==new=>r,Ok(_)=>return Err("Official migrated repository identity mismatch".into()),Err(code)=>return Ok(ApiReply::Restricted(code))};
+                    path=target.to_owned();
+                }
+            }
+            _=>return Err("Unexpected official metadata response".into())
+        }
+    }
+    Err("Too many official metadata redirects".into())
 }
 
 // Inspect the downloaded PE without loading it. Check a complete DOS header,
@@ -335,13 +413,16 @@ mod win {
         if units.contains(&0){return Err("Invalid release redirect".into());}
         String::from_utf16(units).map_err(|_|"Invalid release redirect".into())
     }
-    #[derive(Clone,Copy)] enum Mode{Api,Cdn,Latest}
-    enum Response{Done,Redirect(Endpoint),Latest(String),Restricted(u32)}
+    #[derive(Clone,Copy)] enum Mode{Api,Cdn,Probe}
+    enum Response{Done,Redirect(Endpoint),ApiRedirect(String),Probe(u32,String),Restricted(u32)}
     // All network endpoints originate from fixed repo paths or validated CDN
     // redirects. Never attach credentials/cookies or follow OS redirects.
     fn request<F>(s:&Internet<'_>,ep:&Endpoint,headers:&str,mode:Mode,budget:&Budget<'_>,mut body:F)->Result<Response,String>
         where F:FnMut(&[u8])->Result<(),String> {
         budget.check()?;let api=s.api;
+        if matches!(mode,Mode::Cdn)&&updates::pinned_cdn_location(&format!("https://{}{}",ep.host,ep.path)).is_none(){
+            return Err("Unverified release CDN endpoint".into())
+        }
         let server=wide(&ep.host);let connection=Internet::from(api,unsafe{(api.connect)(s.handle,server.as_ptr(),443,0)})?;
         budget.check()?;
         let verb=wide("GET");let path=wide(&ep.path);
@@ -352,15 +433,18 @@ mod win {
         budget.check()?;
         if unsafe{(api.receive_response)(r.handle,null_mut())}==0{return Err("HTTPS response failed".into());}
         budget.check()?;let code=status(&r)?;
+        if matches!(mode,Mode::Probe){
+            let l=if updates::redirect_status(code){location_raw(&r)?}else{String::new()};
+            return Ok(Response::Probe(code,l)); // header-only; never read source body
+        }
         if matches!(mode,Mode::Api)&&matches!(code,403|429){return Ok(Response::Restricted(code));}
-        if matches!(code,301|302|303|307|308){
+        if updates::redirect_status(code){
             match mode{
                 Mode::Cdn=>return cdn_redirect(&location_raw(&r)?).map(Response::Redirect).ok_or_else(||"Untrusted release download redirect".into()),
-                Mode::Latest=>return crate::updates::release_from_redirect(code,&location_raw(&r)?).map(|r|Response::Latest(r.tag().to_owned())).ok_or_else(||"Untrusted latest stable release redirect".into()),
-                Mode::Api=>return Err("Unexpected metadata redirect".into())
+                Mode::Api=>return Ok(Response::ApiRedirect(location_raw(&r)?)),
+                Mode::Probe=>unreachable!()
             }
         }
-        if matches!(mode,Mode::Latest){return Err(format!("Official latest stable release did not redirect (HTTP {code})"));}
         if code!=200{return Err(format!("Official GitHub request failed (HTTP {code})"));}
         let mut buffer=[0u8;65536];
         loop {
@@ -371,15 +455,27 @@ mod win {
         Ok(Response::Done)
     }
 
-    fn release_bytes(s:&Internet<'_>,tag:&str,name:&str,max:usize,budget:&Budget<'_>)->Result<Vec<u8>,String>{
+    fn web_headers(s:&Internet<'_>,path:&str,budget:&Budget<'_>)->Option<(u32,String)>{
+        let ep=Endpoint{host:GITHUB_HOST.to_owned(),path:path.to_owned()};
+        match request(s,&ep,"Accept: text/html\r\nAccept-Encoding: identity\r\n",Mode::Probe,budget,|_|Err("Unexpected release probe body".into())).ok()?{
+            Response::Probe(code,l)=>Some((code,l)),_=>None
+        }
+    }
+    fn asset_endpoint(s:&Internet<'_>,repo:RepoSlug,tag:&str,name:&str,budget:&Budget<'_>)->Result<Endpoint,String>{
+        let proof=updates::probe_official_asset(repo,tag,name,&mut |p|web_headers(s,p,budget));
+        budget.check()?;
+        proof.and_then(|(_,l)|cdn_redirect(&l)).ok_or_else(||"Official release asset repository identity could not be verified".into())
+    }
+    fn release_bytes(s:&Internet<'_>,repo:RepoSlug,tag:&str,name:&str,max:usize,budget:&Budget<'_>)->Result<Vec<u8>,String>{
         if !matches!(name,"build-manifest.json"|"SHA256SUMS.txt"){return Err("Unknown official metadata filename".into());}
-        let mut ep=Endpoint{host:GITHUB_HOST.to_owned(),path:manifest_path(tag,name)};let mut bytes=Vec::new();
-        for hops in 0..=3{
+        let mut ep=asset_endpoint(s,repo,tag,name,budget)?;
+        let mut bytes=Vec::new();
+        for hops in 0..=2{
             match request(s,&ep,"Accept: application/octet-stream\r\nAccept-Encoding: identity\r\n",Mode::Cdn,budget,|chunk|{
                 if bytes.len().checked_add(chunk.len()).map_or(true,|n|n>max){return Err("Official release metadata exceeds safety limit".into());}
                 bytes.extend_from_slice(chunk);Ok(())
             })?{
-                Response::Redirect(next)=>{if hops==3||!bytes.is_empty(){return Err("Too many release metadata redirects".into());}ep=next;}
+                Response::Redirect(next)=>{if hops==2||!bytes.is_empty(){return Err("Too many release metadata redirects".into());}ep=next;}
                 Response::Done=>return Ok(bytes),
                 _=>return Err("Unexpected official release metadata response".into())
             }
@@ -387,32 +483,43 @@ mod win {
         Err("Official release metadata did not finish".into())
     }
     fn manifest_fallback(s:&Internet<'_>,tag:&str,installed:&str,budget:&Budget<'_>)->Result<Asset,String>{
-        // The exact latest redirect proves this is GitHub's published stable
-        // release, not an arbitrary tag, draft, prerelease, or changed target.
-        let latest=Endpoint{host:GITHUB_HOST.to_owned(),path:crate::updates::RELEASE_LATEST.to_owned()};
-        match request(s,&latest,"Accept: text/html\r\nAccept-Encoding: identity\r\n",Mode::Latest,budget,|_|Err("Expected latest stable release redirect".into()))?{
-            Response::Latest(v) if latest_matches(tag,&v)=>{},
-            _=>return Err("Official latest stable release no longer matches the selected version".into())
-        };
-        let manifest=release_bytes(s,tag,"build-manifest.json",MAX_META,budget)?;
-        let sums=release_bytes(s,tag,"SHA256SUMS.txt",MAX_SUMS,budget)?;
+        // Latest must still be the selected tag, and its executable must
+        // first prove the pinned numerical repo ID without downloading it.
+        let latest=updates::resolve_latest(|p|web_headers(s,p,budget));
+        budget.check()?;
+        let release=latest.filter(|r|latest_matches(tag,r.tag())).ok_or("Official latest stable release no longer matches the selected version or repository identity")?;
+        let repo=release.repo();
+        let manifest=release_bytes(s,repo,tag,"build-manifest.json",MAX_META,budget)?;
+        let sums=release_bytes(s,repo,tag,"SHA256SUMS.txt",MAX_SUMS,budget)?;
         budget.check()?;parse_manifest_for(&manifest,&sums,tag,installed,TARGET_ARCH)
+    }
+    fn api_query(s:&Internet<'_>,path:&str,budget:&Budget<'_>)->Result<ApiTransport,String>{
+        let ep=Endpoint{host:API_HOST.to_owned(),path:path.to_owned()};
+        let mut bytes=Vec::new();
+        request(s,&ep,"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nAccept-Encoding: identity\r\n",Mode::Api,budget,|chunk|{
+            if bytes.len().checked_add(chunk.len()).map_or(true,|n|n>MAX_META){return Err("Release metadata exceeds safety limit".into());}
+            bytes.extend_from_slice(chunk);Ok(())
+        }).and_then(|r|match r{
+            Response::Done=>Ok(ApiTransport::Body(bytes)),
+            Response::Restricted(code)=>Ok(ApiTransport::Restricted(code)),
+            Response::ApiRedirect(l)=>Ok(ApiTransport::Redirect(l)),
+            _=>Err("Unexpected metadata redirect".into())
+        })
     }
     pub(super) fn fetch_asset_for(tag:&str,installed:&str,active:&dyn Fn()->bool)->Result<Asset,String>{
         if !newer(tag,installed){return Err("Invalid or non-newer release version".into());}
         let budget=Budget{active,start:Instant::now(),limit:Duration::from_secs(40)};
         budget.check()?;let api=Api::load()?;let s=session(&api)?;
-        let ep=Endpoint{host:API_HOST.to_owned(),path:api_path(tag)};
-        let mut bytes=Vec::new();
-        let reply=request(&s,&ep,"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\nAccept-Encoding: identity\r\n",Mode::Api,&budget,|chunk|{
-            if bytes.len().checked_add(chunk.len()).map_or(true,|n|n>MAX_META){return Err("Release metadata exceeds safety limit".into());}
-            bytes.extend_from_slice(chunk);Ok(())
-        }).and_then(|r|match r{
-            Response::Done=>Ok(ApiReply::Body(bytes)),
-            Response::Restricted(code)=>Ok(ApiReply::Restricted(code)),
-            _=>Err("Unexpected metadata redirect".into())
-        });
-        budget.check()?;resolve_metadata(reply,tag,installed,||manifest_fallback(&s,tag,installed,&budget))
+        let reply=canonical_metadata(tag,&mut |p|api_query(&s,p,&budget));
+        budget.check()?;
+        // Both the ID endpoint and the exact canonical release metadata are
+        // checked above; independently prove the real asset CDN before using
+        // the API-provided digest/size/notes. Bad 200/redirect/ID never falls
+        // back to unauthenticated metadata.
+        let repo=match &reply{Ok(ApiReply::VerifiedBody(repo,_))=>Some(*repo),_=>None};
+        let asset=resolve_metadata(reply,tag,installed,||manifest_fallback(&s,tag,installed,&budget))?;
+        if let Some(repo)=repo{let _=asset_endpoint(&s,repo,tag,&asset_name(tag),&budget)?;}
+        Ok(asset)
     }
     #[cfg(test)]
     pub(super) fn qa_force_api_restriction(tag:&str,installed:&str,code:u32)->Result<Asset,String>{
@@ -428,15 +535,21 @@ mod win {
         // remove a file actually created by THIS call on a failure path.
         let mut file=OpenOptions::new().write(true).read(true).create_new(true).open(path).map_err(|_|"Cannot create update staging file")?;
         let result=(||{
-            let api=Api::load()?;let s=session(&api)?;let mut ep=Endpoint{host:GITHUB_HOST.to_owned(),path:asset_path(&asset.tag)};
+            let api=Api::load()?;let s=session(&api)?;
+            // Re-prove the same fixed repo ID in the actual download, even
+            // if the old slug was reclaimed or the name changed since metadata.
+            let name=asset_name(&asset.tag);
+            let mut ep=match asset_endpoint(&s,RepoSlug::Old,&asset.tag,&name,&budget){
+                Ok(v)=>v,Err(_)=>{budget.check()?;asset_endpoint(&s,RepoSlug::New,&asset.tag,&name,&budget)?}
+            };
             let mut count=0u64;let mut hash=Sha256::new();progress(0,asset.size);
-            for hops in 0..=3 {
+            for hops in 0..=2 {
                 match request(&s,&ep,"Accept: application/octet-stream\r\nAccept-Encoding: identity\r\n",Mode::Cdn,&budget,|chunk|{
                     let next=count.checked_add(chunk.len()as u64).ok_or("Download size overflow")?;
                     if next>asset.size{return Err("Release download exceeds expected size".into());}
                     file.write_all(chunk).map_err(|_|"Cannot write update staging file")?;hash.update(chunk);count=next;progress(count,asset.size);Ok(())
                 })? {
-                    Response::Redirect(next)=>{if hops==3||count!=0{return Err("Too many release redirects".into());}ep=next;}
+                    Response::Redirect(next)=>{if hops==2||count!=0{return Err("Too many release redirects".into());}ep=next;}
                     Response::Done=>{
                         budget.check()?;let actual:[u8;32]=hash.finalize().into();
                         if count!=asset.size||actual!=asset.sha256{return Err("Release download size or SHA-256 mismatch".into());}
@@ -478,6 +591,108 @@ mod tests {
          format!("{}  {}\n{}  {}\n{}  CatCursor-Rust-v0.9.4-Windows-x64-Setup.exe\n","86".repeat(32),asset_name_for(tag,TargetArch::X64),"aa".repeat(32),asset_name_for(tag,TargetArch::Arm64),"55".repeat(32)))
     }
     fn parse_manifest(j:&Value,s:&str,arch:TargetArch)->Result<Asset,String>{parse_manifest_for(&serde_json::to_vec(j).unwrap(),s.as_bytes(),"v0.9.4","0.9.3",arch)}
+    fn identity_fixture(repo:RepoSlug,id:u64)->Vec<u8>{
+        serde_json::to_vec(&json!({"id":id,"full_name":repo.full(),
+            "html_url":format!("https://github.com/{}",repo.full()),
+            "url":format!("https://api.github.com/repos/{}",repo.full())})).unwrap()
+    }
+    fn meta_fixture(repo:RepoSlug)->Vec<u8>{
+        let mut v=valid();let tag="v0.9.3";
+        v["html_url"]=json!(format!("https://github.com{}",repo.tag_path(tag)));
+        v["assets"][0]["browser_download_url"]=json!(asset_url_for_repo(repo,tag,TARGET_ARCH));
+        serde_json::to_vec(&v).unwrap()
+    }
+    #[test] fn stable_numeric_identity_before_and_after_rename(){
+        for repo in RepoSlug::BOTH{
+            let mut asked=Vec::new();
+            let reply=canonical_metadata("v0.9.3",&mut |p|{asked.push(p.to_owned());
+                if p==identity_path(){Ok(ApiTransport::Body(identity_fixture(repo,1516715242)))}
+                else if p==api_path_for(repo,"v0.9.3"){Ok(ApiTransport::Body(meta_fixture(repo)))}
+                else{panic!("unexpected metadata route")}
+            });
+            let asset=resolve_metadata(reply,"v0.9.3","0.9.2",||panic!("must not fall back")).unwrap();
+            assert_eq!(asset.sha256,[1;32]);
+            assert_eq!(asked,[identity_path(),api_path_for(repo,"v0.9.3")]);
+        }
+        for repo in RepoSlug::BOTH{
+            let mut n=0;
+            let reply=canonical_metadata("v0.9.3",&mut |_|{n+=1;Ok(ApiTransport::Body(identity_fixture(repo,123)))});
+            assert!(reply.is_err());assert_eq!(n,1,"reused slug must not request release metadata");
+        }
+        let wrong=serde_json::to_vec(&json!({"id":1516715242u64,"full_name":"snowmanwa/AnotherRepo","html_url":"https://github.com/snowmanwa/AnotherRepo","url":"https://api.github.com/repos/snowmanwa/AnotherRepo"})).unwrap();
+        assert!(identity_from_metadata(&wrong).is_err());
+    }
+    #[test] fn api_identity_and_metadata_redirects_are_bounded_and_revalidated(){
+        let tag="v0.9.3";
+        // A direct numeric redirect across the rename: recheck ID canonical name,
+        // then read the exact same tag from the stable numeric endpoint.
+        for redirect in [numeric_release_path(tag),api_path_for(RepoSlug::New,tag)]{
+            let mut calls=0;
+            let reply=canonical_metadata(tag,&mut |p|{
+                calls+=1;match calls{
+                    1=>{assert_eq!(p,identity_path());Ok(ApiTransport::Body(identity_fixture(RepoSlug::Old,1516715242)))},
+                    2=>{assert_eq!(p,api_path_for(RepoSlug::Old,tag));Ok(ApiTransport::Redirect(format!("https://api.github.com{redirect}")))},
+                    3=>{assert_eq!(p,identity_path());Ok(ApiTransport::Body(identity_fixture(RepoSlug::New,1516715242)))},
+                    4=>{assert_eq!(p,redirect);Ok(ApiTransport::Body(meta_fixture(RepoSlug::New)))},
+                    _=>panic!("unbounded route")
+                }
+            });
+            assert_eq!(resolve_metadata(reply,tag,"0.9.2",||panic!("fallback")).unwrap().sha256,[1;32]);
+            assert_eq!(calls,4);
+        }
+        for l in [
+            "https://api.github.com.evil.test/repos/snowmanwa/ChasePaw/releases/tags/v0.9.3".into(),
+            "http://api.github.com/repos/snowmanwa/ChasePaw/releases/tags/v0.9.3".into(),
+            "/repositories/900001/releases/tags/v0.9.3".into(),
+            numeric_release_path("v0.9.4"),
+            format!("{}?x=1",numeric_release_path(tag)),
+            format!("{}#frag",numeric_release_path(tag)),
+            api_path_for(RepoSlug::Old,tag),
+        ]{
+            let mut n=0;
+            let reply=canonical_metadata(tag,&mut |_|{n+=1;if n==1{Ok(ApiTransport::Body(identity_fixture(RepoSlug::Old,1516715242)))}else{Ok(ApiTransport::Redirect(l.clone()))}});
+            assert!(reply.is_err());assert_eq!(n,2);
+        }
+        // A forged old->new redirection while the new name is wrong-ID.
+        let mut n=0;let reply=canonical_metadata(tag,&mut |_|{n+=1;match n{
+            1=>Ok(ApiTransport::Body(identity_fixture(RepoSlug::Old,1516715242))),
+            2=>Ok(ApiTransport::Redirect(api_path_for(RepoSlug::New,tag))),
+            3=>Ok(ApiTransport::Body(identity_fixture(RepoSlug::New,9123))),
+            _=>panic!("followed unverified redirect"),
+        }});
+        assert!(reply.is_err());
+        // Identity API named redirect permits only the two names and checks
+        // the exact returned numeric ID, even if the slug was reused.
+        for repo in RepoSlug::BOTH{
+            let mut n=0;let result=canonical_identity(&mut |p|{n+=1;match n{
+                1=>{assert_eq!(p,identity_path());Ok(ApiTransport::Redirect(format!("https://api.github.com/repos/{}",repo.full())))},
+                2=>{assert_eq!(p,format!("/repos/{}",repo.full()));Ok(ApiTransport::Body(identity_fixture(repo,1516715242)))},
+                _=>panic!("identity loop"),
+            }});
+            assert_eq!(result.unwrap(),Ok(repo));
+        }
+        let mut n=0;assert!(canonical_identity(&mut |_|{n+=1;Ok(ApiTransport::Redirect(format!("/repos/{}",RepoSlug::New.full())))}).is_err());assert_eq!(n,2);
+    }
+    #[test] fn verified_metadata_rejects_mixed_slug_and_only_api_restriction_can_fall_back(){
+        let tag="v0.9.3";
+        for repo in RepoSlug::BOTH{
+            let other=if repo==RepoSlug::Old{RepoSlug::New}else{RepoSlug::Old};
+            assert!(resolve_metadata(Ok(ApiReply::VerifiedBody(repo,meta_fixture(other))),tag,"0.9.2",||panic!("untrusted 200 fallback")).is_err());
+            let mut metadata:Value=serde_json::from_slice(&meta_fixture(repo)).unwrap();
+            metadata["assets"][0]["browser_download_url"]=json!(asset_url_for_repo(other,tag,TARGET_ARCH));
+            assert!(resolve_metadata(Ok(ApiReply::VerifiedBody(repo,serde_json::to_vec(&metadata).unwrap())),tag,"0.9.2",||panic!("mixed slug fallback")).is_err());
+        }
+        for code in [403,429]{
+            for restricted_at in [1,2]{
+                let mut n=0;
+                let result=canonical_metadata(tag,&mut |_|{n+=1;if n==restricted_at{
+                    Ok(ApiTransport::Restricted(code))
+                }else{Ok(ApiTransport::Body(identity_fixture(RepoSlug::New,1516715242)))}});
+                assert!(matches!(result,Ok(ApiReply::Restricted(c)) if c==code));
+            }
+        }
+        let mut n=0;assert!(canonical_metadata(tag,&mut |_|{n+=1;Ok(ApiTransport::Restricted(404))}).is_err());assert_eq!(n,1);
+    }
     #[test] fn fallback_manifest_exact_per_architecture(){
         let(j,s)=manifest_fixture();
         let a=parse_manifest(&j,&s,TargetArch::X64).unwrap();assert_eq!((a.tag,a.size,a.sha256),("v0.9.4".to_owned(),5293568,[0x86;32]));
@@ -539,6 +754,32 @@ mod tests {
         let _=std::fs::remove_file(&path);let _=std::fs::remove_dir(&scratch);
         result.expect("official fallback download verification failed");
         println!("NATIVE_FALLBACK_EXACT: {} {} bytes sha256:{}; 403/429 fallback verified, no install",TARGET_ARCH.label(),want.1,want.0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore="explicit official migration read-only network QA: no execution or installation"]
+    fn native_repo_migration_current_official(){
+        let tag="v1.2.0";let installed="1.1.0";
+        let latest=updates::fetch_latest_now(&||true).expect("official latest identity proof failed");
+        assert_eq!(latest.tag(),tag,"public latest changed during migration QA");
+        let a=win::qa_force_api_restriction(tag,installed,403).expect("official 403 fallback failed");
+        let b=win::qa_force_api_restriction(tag,installed,429).expect("official 429 fallback failed");
+        let actual=win::fetch_asset_for(tag,installed,&||true).expect("official pinned canonical metadata failed");
+        assert_eq!((a.tag.as_str(),a.size,a.sha256),(tag,b.size,b.sha256));
+        assert_eq!((a.tag.as_str(),a.size,a.sha256),(actual.tag.as_str(),actual.size,actual.sha256));
+        // Independently read the published release's asset digest and size
+        // before this test was created; comparison is not self-referential.
+        let want=if TARGET_ARCH==TargetArch::X64{("5d069520d5706a189d349ce7ea3905307a17c218748b5135b9bbe1d475fd6250",5645312)}
+                 else{("993c3fb68eda6b7eb9d300866ff7374877bb46b19cc70c2f2e0dd5ea397a52f7",5202432)};
+        assert_eq!((actual.sha256,actual.size),(raw_sha256(want.0).unwrap(),want.1));
+        let scratch=std::env::temp_dir().join(format!("cc-migration-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&scratch).unwrap();let path=scratch.join("official.exe");
+        let result=win::download_to_for(&actual,installed,&path,&||true,&|_,_|{}).and_then(|_|verify_downloaded_file(&actual,&path));
+        let _=std::fs::remove_file(&path);let _=std::fs::remove_dir(&scratch);
+        result.expect("official migration download failed");
+        let hash=actual.sha256.iter().map(|b|format!("{b:02x}")).collect::<String>();
+        println!("NATIVE_MIGRATION_EXACT: {} {} {} bytes sha256:{} canonical={} repository_id={} API+403+429",tag,TARGET_ARCH.label(),actual.size,hash,latest.repo().full(),updates::REPO_ID);
     }
 
     fn pe_for(machine:u16)->Vec<u8>{let mut b=vec![0u8;1024];b[0..2].copy_from_slice(b"MZ");b[0x3c..0x40].copy_from_slice(&128u32.to_le_bytes());let p=128;b[p..p+4].copy_from_slice(b"PE\0\0");b[p+4..p+6].copy_from_slice(&machine.to_le_bytes());b[p+6..p+8].copy_from_slice(&1u16.to_le_bytes());b[p+20..p+22].copy_from_slice(&240u16.to_le_bytes());b[p+22..p+24].copy_from_slice(&2u16.to_le_bytes());b[p+24..p+26].copy_from_slice(&0x20bu16.to_le_bytes());b}
