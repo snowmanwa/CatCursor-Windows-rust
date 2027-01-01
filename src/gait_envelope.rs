@@ -1,4 +1,8 @@
 //! Generated from libook/CatCursor-Windows bd5ee05331306d9ee756cff795179d7a9453f1e2 src/rig/gait_envelope_gen.h via literal conversion. MIT.
+//! Existing exact envelope math is unchanged; optional bounded placement is separate.
+#[path="gait_placement.rs"] mod placement;
+pub(super) use placement::{Footprint,Placement,resolve_bounded};
+use super::Screen;
 const HULLS: [&[f32];15] = [
 &[-161.00f32,-91.00f32,-159.00f32,-101.00f32,-157.00f32,-107.00f32,-153.00f32,-117.00f32,-149.00f32,-123.00f32,-135.00f32,-139.00f32,-127.00f32,-147.00f32,-123.00f32,-149.00f32,-65.00f32,-177.00f32,-59.00f32,-179.00f32,-37.00f32,-185.00f32,-11.00f32,-187.00f32,5.00f32,-187.00f32,35.00f32,-185.00f32,51.00f32,-181.00f32,63.00f32,-177.00f32,113.00f32,-155.00f32,117.00f32,-153.00f32,143.00f32,-133.00f32,147.00f32,-127.00f32,149.00f32,-123.00f32,161.00f32,-93.00f32,175.00f32,-1.00f32,175.00f32,3.00f32,165.00f32,23.00f32,163.00f32,25.00f32,133.00f32,43.00f32,129.00f32,45.00f32,81.00f32,57.00f32,29.00f32,61.00f32,13.00f32,61.00f32,-35.00f32,59.00f32,-89.00f32,47.00f32,-125.00f32,29.00f32,-129.00f32,25.00f32,-141.00f32,5.00f32,-161.00f32,-77.00f32],
 &[-161.00f32,-91.00f32,-159.00f32,-101.00f32,-157.00f32,-107.00f32,-153.00f32,-117.00f32,-149.00f32,-123.00f32,-135.00f32,-139.00f32,-127.00f32,-147.00f32,-123.00f32,-149.00f32,-65.00f32,-177.00f32,-59.00f32,-179.00f32,-37.00f32,-185.00f32,-11.00f32,-187.00f32,5.00f32,-187.00f32,35.00f32,-185.00f32,51.00f32,-181.00f32,63.00f32,-177.00f32,113.00f32,-155.00f32,117.00f32,-153.00f32,143.00f32,-133.00f32,147.00f32,-127.00f32,149.00f32,-123.00f32,161.00f32,-93.00f32,175.00f32,-1.00f32,175.00f32,3.00f32,165.00f32,23.00f32,163.00f32,25.00f32,133.00f32,43.00f32,129.00f32,45.00f32,81.00f32,57.00f32,29.00f32,61.00f32,13.00f32,61.00f32,-35.00f32,59.00f32,-89.00f32,47.00f32,-125.00f32,29.00f32,-129.00f32,25.00f32,-141.00f32,5.00f32,-161.00f32,-77.00f32],
@@ -17,15 +21,15 @@ const HULLS: [&[f32];15] = [
 &[-171.00f32,-83.00f32,-169.00f32,-93.00f32,-165.00f32,-105.00f32,-159.00f32,-117.00f32,-155.00f32,-123.00f32,-143.00f32,-137.00f32,-131.00f32,-149.00f32,-127.00f32,-151.00f32,-69.00f32,-177.00f32,-63.00f32,-179.00f32,-39.00f32,-185.00f32,-17.00f32,-187.00f32,13.00f32,-187.00f32,37.00f32,-185.00f32,55.00f32,-181.00f32,67.00f32,-177.00f32,115.00f32,-157.00f32,119.00f32,-155.00f32,149.00f32,-133.00f32,155.00f32,-125.00f32,171.00f32,-85.00f32,185.00f32,-1.00f32,185.00f32,3.00f32,175.00f32,25.00f32,173.00f32,27.00f32,141.00f32,45.00f32,137.00f32,47.00f32,85.00f32,61.00f32,31.00f32,65.00f32,11.00f32,65.00f32,-49.00f32,61.00f32,-91.00f32,51.00f32,-99.00f32,49.00f32,-103.00f32,47.00f32,-137.00f32,29.00f32,-139.00f32,27.00f32,-151.00f32,7.00f32,-171.00f32,-71.00f32]
 ];
 const TOP: [f32;15]=[-187.00f32,-187.00f32,-185.00f32,-189.00f32,-167.00f32,-183.00f32,-165.00f32,-147.00f32,-153.00f32,-169.00f32,-125.00f32,-175.00f32,-193.00f32,-207.00f32,-187.00f32];
-#[derive(Default)] pub(super) struct Envelope { coat: Option<u8>, scale: f64, edge: Vec<(f32,f32)>, top: f32 }
+#[derive(Default)] pub(super) struct Envelope { coat: Option<u8>, scale: f64, edge: Vec<(f32,f32)>, top: f32, footprint: Option<Footprint> }
 impl Envelope {
  pub(super) fn update(&mut self,coat:u8,scale:f64){
   if self.coat==Some(coat)&&(self.scale-scale).abs()<=1e-9{return}
-  self.coat=Some(coat);self.scale=scale;self.edge.clear();
+  self.coat=Some(coat);self.scale=scale;self.edge.clear();self.footprint=None;
   let Some(points)=HULLS.get(coat as usize) else{return};
   self.top=((TOP[coat as usize]-4.0) as f64*scale)as f32;
   let count=points.len()/2;
-  for i in 0..count {let j=(i+1)%count;let (x0,y0)=(points[2*i],points[2*i+1]);let(dx,dy)=(points[2*j]-x0,points[2*j+1]-y0);let len=dx.hypot(dy)as f64;let steps=(len.ceil()as i32).max(1);for k in 0..steps{let t=k as f32/steps as f32;let(px,py)=(x0+dx*t,y0+dy*t);let r=px.hypot(py)as f64;let grow=if r>1e-3{((r+4.)/r)as f32}else{1.};self.edge.push((px*grow*scale as f32,py*grow*scale as f32));}}
+  for i in 0..count {let j=(i+1)%count;let (x0,y0)=(points[2*i],points[2*i+1]);let(dx,dy)=(points[2*j]-x0,points[2*j+1]-y0);let len=dx.hypot(dy)as f64;let steps=(len.ceil()as i32).max(1);for k in 0..steps{let t=k as f32/steps as f32;let(px,py)=(x0+dx*t,y0+dy*t);let r=px.hypot(py)as f64;let grow=if r>1e-3{((r+4.)/r)as f32}else{1.};let q=(px*grow*scale as f32,py*grow*scale as f32);self.edge.push(q);if let Some(f)=&mut self.footprint{f.include(q.0,q.1);}else{self.footprint=Some(Footprint::from_point(q.0,q.1));}}}
  }
  pub(super) fn place(&self,p:(f64,f64),a:(f64,f64),radius:f64,min_top:f64)->Option<(f64,f64)>{
   if self.edge.is_empty(){return None}
@@ -34,5 +38,77 @@ impl Envelope {
   x=px+ux*lam;y=py+uy*lam;
   if y+(self.top as f64)<min_top{y=min_top-self.top as f64;let sy=y-py;let side=if x-px>=0.{1.}else{-1.};let mut need=(x-px).abs();for &(qx,qy) in &self.edge {let qx=qx as f64;let yy=sy+qy as f64;let rem=r2-yy*yy;if rem>0.{let r=rem.sqrt();need=need.max(if side>0.{-qx+r}else{qx+r});}}x=px+side*need;}
   Some((x,y))
+ }
+ pub(super) fn place_bounded(&self,p:(f64,f64),a:(f64,f64),radius:f64,min_top:f64,screen:Screen,prior:Option<(i8,i8)>)->Option<Placement>{
+  let legacy=self.place(p,a,radius,min_top)?;
+  Some(resolve_bounded(&self.edge,self.footprint?,f64::from(self.top),p,legacy,radius,min_top,screen,prior))
+ }
+}
+
+#[cfg(test)]
+mod bounded_entry_tests{
+ use super::*;
+ fn sc(left:i32,top:i32,dpi:f64)->Screen{Screen{key:1,left,top,right:left+1920,bottom:top+1080,dpi}}
+ fn bits(p:(f64,f64))->(u64,u64){(p.0.to_bits(),p.1.to_bits())}
+ fn real_target(p:(f64,f64),screen:Screen,s:f64,angle:f64)->(f64,f64){
+  ((p.0-36.*s*angle.sin()).clamp(f64::from(screen.left)+32.*s,f64::from(screen.right)-32.*s),
+   (p.1-36.*s*0.42*angle.cos()).clamp(f64::from(screen.top)+80.*s,f64::from(screen.bottom)-12.*s))
+ }
+ fn check(e:&Envelope,p:(f64,f64),q:Placement,screen:Screen,radius:f64,top:f64){
+  assert!(q.fully_visible,"no feasible full-footprint candidate at {p:?}: {q:?}");
+  let a=(q.anchor.0.round(),q.anchor.1.round());let f=e.footprint.unwrap();
+  assert!(a.0+f.left>=f64::from(screen.left)&&a.0+f.right<=f64::from(screen.right),"horizontal clipping {p:?} {q:?} {f:?}");
+  assert!(a.1+f.top>=f64::from(screen.top)&&a.1+f.bottom<=f64::from(screen.bottom),"vertical clipping {p:?} {q:?} {f:?}");
+  assert!(a.1+f64::from(e.top)>=top,"top fence {p:?} {q:?}");
+  // Original placement is exact in the interior: it computes the clearance
+  // before native rounding; its historical <= sqrt(0.5²+0.5²) tolerance is
+  // preserved. New fallback positions themselves are integer and guarded.
+  let min=e.edge.iter().map(|&(x,y)|(a.0+f64::from(x)-p.0).hypot(a.1+f64::from(y)-p.1)).fold(f64::INFINITY,f64::min);
+  assert!(min>=radius-0.707107-1e-8,"cursor clearance {min} at {p:?} {q:?}");
+ }
+ #[test]
+ fn bounded_real_right_edge_counterexample(){
+  let screen=sc(0,0,1.);let mut e=Envelope::default();e.update(0,0.39);let p=(1885.,300.);
+  let a=real_target(p,screen,0.78,-std::f64::consts::FRAC_PI_4);
+  let old=e.place(p,a,12.5,44.).unwrap();
+  assert!(old.0>1920.,"original bug reproduction changed: {old:?}");
+  let q=e.place_bounded(p,a,12.5,44.,screen,None).unwrap();
+  check(&e,p,q,screen,12.5,44.);
+  println!("real black hull counterexample: historical anchor {old:?}; bounded anchor {:?}, full footprint true",q.anchor);
+ }
+ #[test]
+ fn bounded_real_interior_exact_all_coats_sizes_dpis(){
+  let mut e=Envelope::default();let mut n=0;
+  for coat in 0..15u8{for size in [55u16,78,116]{for dpi in [1.,1.25,1.5,1.75,2.]{
+   let screen=Screen{key:1,left:-1920,top:-1080,right:3840,bottom:2160,dpi};
+   let s=dpi*f64::from(size)/100.;let p=(950.,590.);e.update(coat,s/2.);
+   for k in 0..8{let a=real_target(p,screen,s,f64::from(k)*std::f64::consts::FRAC_PI_4);
+    let r=12.*dpi+0.5;let top=f64::from(screen.top)+44.*dpi;let old=e.place(p,a,r,top).unwrap();
+    let q=e.place_bounded(p,a,r,top,screen,Some((-1,1))).unwrap();
+    assert_eq!(bits(q.anchor),bits(old),"ordinary anchor changed coat {coat} size {size} dpi {dpi} angle {k}");
+    check(&e,p,q,screen,r,top);n+=1;
+   }
+  }}}
+  assert_eq!(n,1800);
+  println!("bounded interior {n} bitwise exact historical anchors");
+ }
+ #[test]
+ fn bounded_real_edge_negative_monitor_all_coats_sizes_dpis(){
+  let mut e=Envelope::default();let mut n=0;
+  for coat in 0..15u8{for size in [55u16,78,116]{for dpi in [1.,1.25,1.5,1.75,2.]{
+   let screen=sc(-1920,-1080,dpi);let s=dpi*f64::from(size)/100.;e.update(coat,s/2.);
+   let l=f64::from(screen.left);let r=f64::from(screen.right);let t=f64::from(screen.top);let b=f64::from(screen.bottom);
+   let pset=[(l+1.,t+1.),(r-2.,t+1.),(l+1.,b-2.),(r-2.,b-2.),(l+20.,t+540.),(r-20.,t+540.),(l+960.,t+20.),(l+960.,b-20.)];
+   for p in pset{for k in 0..8{
+    let a=real_target(p,screen,s,f64::from(k)*std::f64::consts::FRAC_PI_4);
+    let radius=12.*dpi+0.5;let top=t+44.*dpi;
+    let q=e.place_bounded(p,a,radius,top,screen,None).unwrap();
+    check(&e,p,q,screen,radius,top);
+    let q2=e.place_bounded(p,a,radius,top,screen,Some(q.side)).unwrap();
+    check(&e,p,q2,screen,radius,top);n+=1;
+   }}
+  }}}
+  assert_eq!(n,14400);
+  println!("bounded edge {n} real hull scenarios with two passes (including negative-origin display)");
  }
 }
