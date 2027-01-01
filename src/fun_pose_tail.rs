@@ -37,18 +37,23 @@ fn body(base:&[f64;70],spec:&AnimalSpec,path:&FunTrajectory,u:f64)->[f64;70]{
  let mut q=neutral(base,path,u);let s=f64::from(path.turn_sign);
  let engaged=smooth(u/0.055)*smooth((1.-u)/0.09);
  let curve=smooth(u/0.16)*smooth((1.-u)/0.09);
+ let preturn=smooth(u/0.055)*smooth((0.195-u)/0.085);
  let held=smooth((u-0.70)/0.10)*smooth((0.99-u)/0.08);
  let look=smooth(u/0.045)*smooth((1.-u)/0.09);
  // Eyes and neck lead the physical turn. Chest and pelvis flex toward
- // opposite sides, in a low crouch with all feet supported independently.
- q[8]-=5.*s*curve;q[9]-=9.5*engaged;q[10]+=5.*curve;q[11]-=0.05*s*curve;
- q[12]+=5.*s*curve;q[13]-=10.5*engaged+2.*held;q[14]-=4.*curve;q[15]+=0.06*s*curve;
- q[16]+=7.*s*look;q[17]-=12.*engaged+12.*held;q[18]-=5.*curve;
- q[19]+=1.10*s*look;q[20]+=0.12*engaged+0.38*held;q[21]-=0.10*s*look;q[50]+=0.28*s*look;
+ // opposite sides, crouching only for the actual preturn and tail press.
+ // During the chase the shoulders and hips stay high enough to read the legs.
+ q[8]-=5.*s*curve;q[9]-=3.5*engaged+6.0*preturn+3.0*held;q[10]+=3.*curve;q[11]-=0.05*s*curve;
+ q[12]+=5.*s*curve;q[13]-=4.0*engaged+6.5*preturn+3.8*held;q[14]-=2.5*curve;q[15]+=0.06*s*curve;
+ q[16]+=7.*s*look;q[17]-=6.*engaged+4.5*preturn+12.*held;q[18]-=3.5*curve;
+ q[19]+=1.10*s*look;q[20]+=0.08*engaged+0.25*held;q[21]-=0.10*s*look;q[50]+=0.28*s*look;
  // A hooked tail arcs after (not in advance of) the head. Wind down the
  // moving wave before contact and keep the real terminal sphere near floor.
- let curl=smooth(u/0.18)*smooth((1.-u)/0.09);
- let tail=[-0.50,1.671*s,-0.215,1.649*s,0.,0.,1.];
+ let curl=smooth(u/0.20)*smooth((1.-u)/0.09);
+ // Keep the actual tail outline out in the air while chasing. The tail
+ // direction lags the analytic world turn, before the final hook closes.
+ let lag=path.path_at(u).yaw-path.path_at((u-0.065).max(0.)).yaw;
+ let tail=[0.12,1.22*s+0.55*lag,-0.32,1.05*s,0.,0.,1.];
  for (i,target) in tail.into_iter().enumerate(){q[42+i]+=(target-q[42+i])*curl;}
  let flick=(TAU*2.8*u).sin()*(1.-held)*curl;q[43]+=0.18*s*flick;q[46]+=0.12*flick;q[47]+=TAU*2.8*u*(1.-held)*curl;
  // Real black-cat 52-unit tail length, chosen by independent native rig
@@ -58,8 +63,9 @@ fn body(base:&[f64;70],spec:&AnimalSpec,path:&FunTrajectory,u:f64)->[f64;70]{
  let sk=re::solveSkeleton(&as_pose(&q),spec,None);
  let tip=sk.tail[(spec.tailN.round()as usize).clamp(1,12)];
  let toward=inverse_vector(&sk.F,tip-sk.head);
- q[19]+=(toward.x.atan2(toward.z).clamp(-1.95,1.95)-q[19])*held;
- q[20]+=((-toward.y).atan2(toward.x.hypot(toward.z)).clamp(-0.35,0.78)-q[20])*held;
+ let aim=0.60*smooth((u-0.10)/0.10)*smooth((1.-u)/0.09);let aim=aim+(1.-aim)*held;
+ q[19]+=(s*toward.x.abs().atan2(toward.z).min(1.95)-q[19])*aim;
+ q[20]+=((-toward.y).atan2(toward.x.hypot(toward.z)).clamp(-0.35,0.58)-q[20])*aim;
  q
 }
 fn arc_units(path:&FunTrajectory,u:f64,total:f64)->f64{
@@ -122,11 +128,11 @@ fn targets(q:&[f64;70],spec:&AnimalSpec,path:&FunTrajectory,u:f64,r:&[RefFoot;4]
    FootPhase::Stance{..}=>a,
    FootPhase::Swing{u,..}|FootPhase::Airborne{u,..}=>{
     let h=(PI*u).sin().powi(2);curl+=0.12*h;
-    mix3(a,b,smooth(u))+UP*(4.0*h)
+    mix3(a,b,smooth(u))+UP*(5.0*h)
    },
    FootPhase::Free{u,..}=>{
     curl+=0.08*(PI*u).sin().powi(2);
-    if u<CATCH_BEGIN{let z=u/CATCH_BEGIN;mix3(a,dest,smooth(z))+UP*(4.0*(PI*z).sin().powi(2))}
+    if u<CATCH_BEGIN{let z=u/CATCH_BEGIN;mix3(a,dest,smooth(z))+UP*(1.5*(PI*z).sin().powi(2))}
     else if u<CATCH_END{dest}
     else{
      let z=(u-CATCH_END)/(1.-CATCH_END);
@@ -192,6 +198,22 @@ fn build_pose(base:&[f64;70],spec:&AnimalSpec,path:&FunTrajectory,u:f64)->Result
   g=targets(&q,spec,path,u,&r,capture);
  }
  apply_targets(&mut q,spec,&g)?;
+ // The review showed the first low crouch hid all four feet. Keep the
+ // proper running shoulder and pelvic heights and only lower a specific
+ // joint pair if an actual supported leg is nearing its anatomical limit.
+ // This changes the body, never the world plant or root/floor.
+ for _ in 0..4{
+  let sk=re::solveSkeleton(&as_pose(&q),spec,None);let mut again=false;
+  for group in 0..2{
+   let mut worst=0f64;
+   for i in group*2..group*2+2{
+    if g[i].phase.grounded()||matches!(g[i].phase,FootPhase::Free{..}){worst=worst.max(ratio(&sk,spec,i));}
+   }
+   let down=((worst-0.97)*11.).clamp(0.,1.4);
+   if down>0.005{let j=if group==0{13}else{9};q[j]-=down;if group==0{q[17]-=down*0.65;}again=true;}
+  }
+  if !again{break;}g=targets(&q,spec,path,u,&r,capture);apply_targets(&mut q,spec,&g)?;
+ }
  // Occasionally a very tight arc makes the nominal airborne foot sweep
  // longer than that leg. Shorten only its unsupported horizontal swing
  // toward the real hip; fixed ground plants and the real tail contact are
