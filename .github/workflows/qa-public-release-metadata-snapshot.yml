@@ -1,0 +1,108 @@
+name: Read-only public release metadata and refs snapshot (no asset download)
+on:
+  push:
+    branches: ['qa/public-release-metadata-snapshot']
+    paths: ['.github/workflows/qa-public-release-metadata-snapshot.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  EXPECTED_REPO: snowmanwa/CatCursor-Windows-rust
+  REPO_ID: '1516715242'
+  EXPECTED_MAIN: 2cd1e142b0ecf3cacb202555eea689774c7f95eb
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Inventory all published releases and every attached asset first
+        id: inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "$EXPECTED_REPO"
+          test "$GITHUB_REPOSITORY_ID" = "$REPO_ID"
+          mkdir inventory
+          python - <<'PY'
+          import concurrent.futures as C, datetime as D, hashlib,json,os,pathlib as P, subprocess as S
+          repo=os.environ['EXPECTED_REPO'];rid=int(os.environ['REPO_ID']);out=P.Path('inventory')
+          def gh(path,pag=False):
+              opts=['gh','api']+(['--paginate','--slurp'] if pag else [])+[path]
+              data=json.loads(S.check_output(opts))
+              return [v for page in data for v in page] if pag else data
+          def save(name,x):
+              (out/name).write_text(json.dumps(x,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
+          ident=gh(f'repos/{repo}')
+          assert ident['id']==rid and ident['full_name']==repo and not ident['private']
+          snapshot={k:ident.get(k) for k in ('id','node_id','full_name','html_url','clone_url','fork','visibility','default_branch','created_at','updated_at','pushed_at','stargazers_count','watchers_count','subscribers_count','open_issues_count','forks_count')}
+          snapshot['owner']={k:ident['owner'].get(k) for k in ('id','login','type')}
+          for k in ('parent','source'):
+              if k in ident:snapshot[k]={n:ident[k].get(n) for n in ('id','full_name','html_url')}
+          snapshot['snapshot_utc']=D.datetime.now(D.timezone.utc).isoformat()
+          save('repository-snapshot.json',snapshot)
+          main=gh(f'repos/{repo}/git/ref/heads/main')
+          assert main['object']['sha']==os.environ['EXPECTED_MAIN'],'main changed since owner-authorized snapshot'
+          save('main-ref.json',main)
+          save('main-commit.json',gh(f'repos/{repo}/git/commits/{main["object"]["sha"]}'))
+          # The authenticated list may include drafts. Filter immediately and
+          # never persist or inspect their body/attachments.
+          listed=gh(f'repos/{repo}/releases?per_page=100',True)
+          public=[r for r in listed if r.get('draft') is False]
+          del listed
+          assert public,'No public releases returned'
+          assert len({r['id'] for r in public})==len(public)
+          def load(r):
+              ident=r['id'];details=gh(f'repos/{repo}/releases/{ident}')
+              assert details['id']==ident and details['draft'] is False and details['tag_name']==r['tag_name']
+              assets=gh(f'repos/{repo}/releases/{ident}/assets?per_page=100',True)
+              assert len({a['id'] for a in assets})==len(assets)
+              return details,assets
+          releases={};assets={}
+          with C.ThreadPoolExecutor(max_workers=5) as pool:
+              for rel,aa in pool.map(load,public):
+                  i=str(rel['id']);releases[i]={'release':rel,'assets':aa}
+                  for a in aa:
+                      aid=str(a['id'])
+                      assert aid not in assets and isinstance(a['size'],int) and a['size']>=0
+                      assets[aid]={'release_id':i,'asset':a}
+          save('all-public-release-metadata.json',releases)
+          save('public-asset-index.json',assets)
+          # Group uploaded assets by byte budget. Never exclude a release or
+          # rename an original asset. One large asset gets its own group.
+          groups=[];items=[];size=0;cap=80*1024*1024
+          for aid,v in sorted(assets.items(),key=lambda kv:(int(kv[1]['release_id']),int(kv[0]))):
+              a=v['asset']
+              if a.get('state')!='uploaded':continue
+              n=a['size']
+              if items and size+n>cap:
+                  groups.append({'part':len(groups),'asset_ids':items,'bytes':size});items=[];size=0
+              items.append(aid);size+=n
+          if items:groups.append({'part':len(groups),'asset_ids':items,'bytes':size})
+          if not groups:groups=[{'part':0,'asset_ids':[],'bytes':0}]
+          assert len(groups)<=256,'Too many shards; inventory retained, require staged follow-up'
+          uploaded=sum(len(g['asset_ids']) for g in groups);tot=sum(g['bytes'] for g in groups)
+          summary={'repository_id':rid,'public_releases':len(releases),'assets_total':len(assets),'uploaded_assets':uploaded,
+                   'non_uploaded_asset_ids':[aid for aid,x in assets.items() if x['asset'].get('state')!='uploaded'],
+                   'all_reported_asset_bytes':sum(v['asset']['size'] for v in assets.values()),
+                   'uploaded_bytes':tot,'groups':len(groups),'max_group_bytes':max(g['bytes'] for g in groups),
+                   'release_tags':sorted(r['release']['tag_name'] for r in releases.values()),'snapshot_utc':snapshot['snapshot_utc'],
+                   'main':main['object']['sha'],'fork':snapshot['fork']}
+          save('inventory-summary.json',summary)
+          save('groups.json',groups)
+          print('BACKUP_INVENTORY',json.dumps(summary,ensure_ascii=False))
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              f.write('matrix='+json.dumps({'part':[g['part'] for g in groups]},separators=(',',':'))+'\n')
+          PY
+      - name: Record exact advertised public refs and HEAD without fetching objects
+        run: |
+          set -euo pipefail
+          git ls-remote --symref "https://github.com/$EXPECTED_REPO.git" > inventory/all-advertised-refs.txt
+          (cd inventory && sha256sum * > METADATA_SHA256SUMS.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: public-release-metadata-only-snapshot
+          path: inventory/
+          retention-days: 14
+          if-no-files-found: error
