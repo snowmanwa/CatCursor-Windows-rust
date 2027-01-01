@@ -54,15 +54,17 @@ fn body(base:&[f64;70],path:&FunTrajectory,u:f64)->[f64;70]{
  let mut q=neutral(base,path,u);
  let s=(path.body_length_ground/70.).clamp(0.80,1.20);
  let charge=smooth((u-0.055)/0.105)*smooth((0.40-u)/0.11);
- let drive=bell(u,0.29,0.38,0.52);
  let flight=bell(u,0.33,0.49,0.69);
+ // The last rear toe remains planted to u=.39. Do not lift the hips
+ // early: native proof exposed actual overreach on that support.
+ let rear_flight=bell(u,0.393,0.515,0.69);
  let extension=bell(u,0.30,0.49,0.78);
  let fore_land=smooth((u-0.51)/0.075)*smooth((0.84-u)/0.17);
  let hind_land=bell(u,0.65,0.73,0.91);
  // The shoulders press low while the pelvis stays loaded above them,
  // then hips push through, with a controlled horizontal back-line stretch.
  // Root y/pitch/roll/squash are untouched: ground never moves with the cat.
- q[9]+=s*(-7.0*charge+8.0*flight+2.0*drive-4.0*hind_land);
+ q[9]+=s*(-7.0*charge+8.0*rear_flight-4.0*hind_land);
  q[10]+=s*(-2.8*charge-4.0*extension+2.0*hind_land);
  q[13]+=s*(-14.0*charge+7.0*flight-13.0*fore_land);
  q[14]+=s*(2.7*charge+6.3*extension+5.2*fore_land);
@@ -99,15 +101,19 @@ fn apply_floor_target(p:&mut Pose,spec:&AnimalSpec,i:usize,target:Vec3,curl:f64)
  }
  Ok(())
 }
-pub(super) fn pose_with_trajectory(base:&[f64;70],coat:u8,path:&FunTrajectory,u:f64)->Result<[f64;70],String>{
+fn build_pose(base:&[f64;70],coat:u8,path:&FunTrajectory,u:f64)->Result<[f64;70],String>{
  if coat!=0||path.kind!=PathKind::Pounce||!u.is_finite()||!base.iter().all(|v|v.is_finite()){return Err("pounce research unsupported rig/trajectory".into())}
  let u=u.clamp(0.,1.);if u==0.||u==1.{return Ok(neutral(base,path,u))}
  let spec=crate::animals_gen::skin_at(0).ok_or("pounce skin unavailable")?.spec;
  let q=body(base,path,u);let mut p=as_pose(&q);
  let goals=targets(base,path,&spec,u);
  for (i,(target,curl)) in goals.into_iter().enumerate(){apply_floor_target(&mut p,&spec,i,target,curl)?;}
- let sk=re::solveSkeleton(&p,&spec,None);
- let sample=path.sample(u);
+ Ok(pose::pose_to_array(&p))
+}
+pub(super) fn pose_with_trajectory(base:&[f64;70],coat:u8,path:&FunTrajectory,u:f64)->Result<[f64;70],String>{
+ let q=build_pose(base,coat,path,u)?;let u=u.clamp(0.,1.);if u==0.||u==1.{return Ok(q)}
+ let spec=crate::animals_gen::skin_at(0).ok_or("pounce skin unavailable")?.spec;
+ let sk=re::solveSkeleton(&as_pose(&q),&spec,None);let goals=targets(base,path,&spec,u);let sample=path.sample(u);
  for (i,(target,_)) in goals.into_iter().enumerate(){
   let actual=bottom(&sk,&spec,i);
   let e=len3(actual-target);let reach=ratio(&sk,&spec,i);
@@ -115,8 +121,12 @@ pub(super) fn pose_with_trajectory(base:&[f64;70],coat:u8,path:&FunTrajectory,u:
    return Err(format!("pounce anatomical plant unreachable: progress={u:.5} leg={i} {:?}; error={e:.4}, reach={reach:.4}, foot_y={:.4}, goal={target:?}, actual={actual:?}",sample.feet[i],actual.y));
   }
  }
- Ok(pose::pose_to_array(&p))
+ Ok(q)
 }
+// Only test builds may inspect failures. The production provider cannot
+// use this ungated geometry and no failing frame is rendered by the QA.
+#[cfg(test)]
+pub(super) fn diagnostic_pose(base:&[f64;70],path:&FunTrajectory,u:f64)->Result<[f64;70],String>{build_pose(base,0,path,u)}
 #[cfg(test)]
 pub(super) fn proof(base:&[f64;70],actual:&[f64;70],spec:&AnimalSpec,path:&FunTrajectory,u:f64)->serde_json::Value{
  let sk=re::solveSkeleton(&as_pose(actual),spec,None);let s=path.sample(u);let g=targets(base,path,spec,u);let sh=shift(path,u);

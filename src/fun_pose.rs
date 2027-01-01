@@ -47,6 +47,8 @@ pub(crate) fn pose_with_trajectory(base:&[f64;70],coat:u8,path:&crate::motion::F
  }
 }
 #[cfg(test)]
+pub(crate) fn pounce_diagnostic_pose(base:&[f64;70],path:&crate::motion::FunTrajectory,u:f64)->Result<[f64;70],String>{pounce::diagnostic_pose(base,path,u)}
+#[cfg(test)]
 pub(crate) fn pounce_proof(base:&[f64;70],actual:&[f64;70],spec:&crate::rig_engine::AnimalSpec,path:&crate::motion::FunTrajectory,u:f64)->serde_json::Value{
  pounce::proof(base,actual,spec,path,u)
 }

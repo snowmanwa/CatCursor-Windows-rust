@@ -62,25 +62,33 @@ fn pounce_geometry_samples(){
   let id=crate::clip_index::sprite_id(0,Clip::NkIdle,heading,0.5);let base=LiveRig::gait_pose(id).unwrap();
   let (_,_,_,k)=LiveRig::draw_params(id,scale).unwrap();let body=m.research_body_length(&base).unwrap();
   let path=FunTrajectory::pounce((550.,600.),target,base[3],body,k,crate::rig_engine::SE,duration,16,0.76).unwrap();
-  let mut err=None;let mut max_reach=0f64;let mut max_error=0f64;let mut max_floor=0f64;let mut air_verified=false;
+  let mut err=None;let mut count_errors=0usize;let mut max_reach=0f64;let mut max_error=0f64;let mut max_floor=0f64;let mut air_verified=false;
+  let mut reach_by_leg=[(0f64,0f64);4];let mut error_by_leg=[(0f64,0f64);4];
   let mut phases=(0..=120).map(|i|i as f64/120.).collect::<Vec<_>>();
   phases.extend([0.16,0.29,0.32,0.37,0.39,0.58,0.61,0.68,0.72,0.75,0.95]);phases.sort_by(|a,b|a.total_cmp(b));
   for u in phases{
-   let q=match fun_pose::pose_with_trajectory(&base,0,&path,u){Ok(v)=>v,Err(e)=>{err=Some(e);break}};
+   let q=match fun_pose::pose_with_trajectory(&base,0,&path,u){Ok(v)=>v,Err(e)=>{
+    if err.is_none(){err=Some(e)}count_errors+=1;
+    // Only numeric QA: inspect the failed actual solver's geometry so a
+    // subsequent failure doesn't hide later states. Never render it.
+    fun_pose::pounce_diagnostic_pose(&base,&path,u).unwrap()
+   }};
    let actual=crate::m2::eval::production_smoothed_from_index(id,&caps,&q).unwrap();
    let q=crate::pose::pose_to_array(&actual.raw_pose);
    let proof=fun_pose::pounce_proof(&base,&q,&spec,&path,u);
    assert_eq!(q[1].to_bits(),base[1].to_bits());assert_eq!(q[7].to_bits(),base[7].to_bits());
    let mut min_air=f64::INFINITY;let mut n_ground=0;
-   for f in proof["feet"].as_array().unwrap(){
+   for (leg,f) in proof["feet"].as_array().unwrap().iter().enumerate(){
     let e=f["error"].as_f64().unwrap();let ratio=f["reach"].as_f64().unwrap();let y=f["world_contact"][1].as_f64().unwrap();
     max_error=max_error.max(e);max_reach=max_reach.max(ratio);
+    if ratio>reach_by_leg[leg].0{reach_by_leg[leg]=(ratio,u);}
+    if e>error_by_leg[leg].0{error_by_leg[leg]=(e,u);}
     if f["grounded"].as_bool()==Some(true){n_ground+=1;max_floor=max_floor.max(y.abs());}
     else{min_air=min_air.min(y);}
    }
    if (0.43..=0.51).contains(&u)&&n_ground==0&&min_air>=2.0{air_verified=true;}
   }
-  println!("POUNCE_GEOMETRY {name} fraction=.76 body={body:.3} k={k:.3} max_reach={max_reach:.4} max_actual_error={max_error:.4} floor={max_floor:.4} real_four_air={air_verified} first_error={err:?}");
+  println!("POUNCE_GEOMETRY {name} fraction=.76 body={body:.3} k={k:.3} max_reach={max_reach:.4} max_actual_error={max_error:.4} floor={max_floor:.4} real_four_air={air_verified} errors={count_errors} reach_max_phase_by_leg={reach_by_leg:?} foot_error_max_phase_by_leg={error_by_leg:?} first_error={err:?}");
   if err.is_none()&&max_error<0.14&&max_floor<0.30&&air_verified{successes+=1;}
  }
  assert_eq!(successes,5,"real native pounce anatomy failed; no pose or visual approval");
@@ -102,7 +110,12 @@ fn pounce_real_world_native_preview(){
  let base=LiveRig::gait_pose(base_id).unwrap();let yaw=base[3];
  // The actual pointer is moved far along the cat's existing perspective
  // heading. The subsequent short leap has its own bounded landing target.
- let (sn,cs)=yaw.sin_cos();let p=( (a.0+600.*sn).round()as i32,(a.1+600.*crate::rig_engine::SE*cs).round()as i32);
+ println!("POUNCE_PREPARED actual_motion_angle={} stable_base_yaw={yaw} initial_anchor={a:?}",m.angle);
+ // Choose a genuine reachable pointer jump no more than 45 degrees away
+ // from the actual pre-move heading, with enough horizontal component that
+ // the physical leap can be reviewed in the fixed-world recording.
+ let target_yaw=if yaw.sin().abs()>=0.60{yaw}else if yaw.cos()>=0.{yaw+PI/4.}else{yaw-PI/4.};
+ let (sn,cs)=target_yaw.sin_cos();let p=( (a.0+600.*sn).round()as i32,(a.1+600.*crate::rig_engine::SE*cs).round()as i32);
  assert!(sc().contains(p));
  assert!(m.fun_base_ready(FunAction::Pounce),"didn't settle to real stable stance");
  assert!(!m.request_fun_action_at(FunAction::Pounce,start,p),"default disabled");
