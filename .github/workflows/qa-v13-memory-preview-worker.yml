@@ -28,6 +28,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
+          git fetch --no-tags --depth=1 origin $env:PRODUCT
+          if($LASTEXITCODE){throw 'fetch frozen product failed'}
           git diff --exit-code $env:PRODUCT HEAD -- src/ Cargo.toml Cargo.lock build.rs resources/ assets/
           if($LASTEXITCODE){throw 'source differs from frozen product'}
           rustup toolchain install "stable-$env:TARGET" --profile minimal
