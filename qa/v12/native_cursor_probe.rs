@@ -318,4 +318,152 @@ fn run()->Result<(),String>{
  if !changed.is_empty(){return Err(format!("original system cursor restore mismatch {changed:?}"))}
  Ok(())
 }
-fn main(){if let Err(e)=run(){eprintln!("cursor native proof failed: {e}");std::process::exit(1);}}
+
+fn read_le(data:&[u8],at:usize)->Option<u32>{let a=data.get(at..at.checked_add(4)?)?;Some(u32::from_le_bytes([a[0],a[1],a[2],a[3]]))}
+fn summarize_system_ani(data:&[u8])->String{
+ if data.get(0..4)!=Some(b"RIFF")||data.get(8..12)!=Some(b"ACON"){return "not a RIFF ACON".into()}
+ let mut at=12usize;let mut tags=Vec::new();let mut hdr=Vec::new();let mut first_icon=String::new();
+ while at+8<=data.len(){
+  let Some(len)=read_le(data,at+4).map(|x|x as usize)else{break};let Some(end)=(at+8).checked_add(len)else{break};
+  let Some(body)=data.get(at+8..end)else{break};
+  let tag=&data[at..at+4];tags.push(format!("{}:{len}",String::from_utf8_lossy(tag)));
+  if tag==b"anih"{hdr=(0..(body.len()/4).min(9)).filter_map(|i|read_le(body,i*4)).collect::<Vec<_>>();}
+  if tag==b"LIST"&&body.get(0..4)==Some(b"fram")&&body.get(4..8)==Some(b"icon"){
+   if let Some(cur)=body.get(12..){if cur.len()>=22{
+    let count=u16::from_le_bytes([cur[4],cur[5]]);
+    let off=read_le(cur,18).unwrap_or(0) as usize;
+    let dib=(0..7).filter_map(|i|read_le(cur,off+i*4)).collect::<Vec<_>>();
+    first_icon=format!("type={} images={} first={}x{} image_off={off} dib_words={dib:?}",u16::from_le_bytes([cur[2],cur[3]]),count,cur[6],cur[7]);
+   }}
+  }
+  at=end+(len&1);
+ }
+ format!("len={} tags={tags:?} header={hdr:?} first_icon={first_icon}",data.len())
+}
+fn chunk(out:&mut Vec<u8>,tag:&[u8;4],body:&[u8]){
+ out.extend_from_slice(tag);out.extend_from_slice(&(body.len()as u32).to_le_bytes());out.extend_from_slice(body);if body.len()&1!=0{out.push(0);}
+}
+fn variant(original:&[u8],rate:bool,seq:bool)->Vec<u8>{
+ // Input is the strictly validated canonical production ACON. Insert
+ // only documented optional chunks, no malformed input reaches Win32.
+ validate_ani(original).unwrap();
+ let mut out=b"RIFF\0\0\0\0ACON".to_vec();
+ let mut hdr=original[20..56].to_vec();
+ if seq{hdr[32..36].copy_from_slice(&3u32.to_le_bytes());}
+ chunk(&mut out,b"anih",&hdr);
+ if rate{let mut body=Vec::new();for _ in 0..ANIMATION_FRAMES{body.extend_from_slice(&DEFAULT_JIF_RATE.to_le_bytes());}chunk(&mut out,b"rate",&body);}
+ if seq{let mut body=Vec::new();for i in 0..ANIMATION_FRAMES{body.extend_from_slice(&(i as u32).to_le_bytes());}chunk(&mut out,b"seq ",&body);}
+ out.extend_from_slice(&original[56..]);
+ let len=(out.len()-8)as u32;out[4..8].copy_from_slice(&len.to_le_bytes());out
+}
+fn load_existing_owned(p:&Path,n:i32,flag:u32)->Result<Owned,String>{
+ unsafe{SetLastError(0);}
+ Owned::new(unsafe{LoadImageW(null_mut(),wide(p).as_ptr(),IMAGE_CURSOR,n,n,LR_LOADFROMFILE|flag)},"LoadImageW")
+}
+fn native_animation_on_path(p:&Path,n:i32,flags:u32,role:Option<usize>,expected_n:i32)->Result<(usize,bool),String>{
+ let h=load_existing_owned(p,n,flags)?;
+ let d=dimensions(h.0)?;
+ let actual_n=d.width;
+ if actual_n<=0||actual_n>256||actual_n!=d.height{return Err(format!("native dimensions {d:?}"))}
+ let count=ANIMATION_FRAMES;
+ let rendered=frames(h.0,actual_n,count)?;
+ let uniq=distinct(&rendered);
+ let mut exact=false;
+ if let Some(role)=role{
+  let(x,y)=cursor_theme_art::hotspot(role,expected_n);
+  exact=d==(Dimensions{width:expected_n,height:expected_n,x,y});
+  if exact{
+   let mut p=vec![0u32;(actual_n*actual_n)as usize];
+   for i in 0..count{
+    cursor_theme_art::rasterize(role,actual_n,i,&mut p)?;
+    let native=frame(h.0,actual_n,i,false)?;
+    exact&=compare_pixels(&p,&native,false).0==0;
+   }
+  }
+ }
+ println!("  LoadImageW flags={flags:#x} request={n} native={d:?} distinct={uniq} original_exact={exact}");
+ Ok((uniq,exact))
+}
+fn diagnose()->Result<(),String>{
+ if std::env::var("GITHUB_ACTIONS").ok().as_deref()!=Some("true"){return Err("hosted Windows runner required".into())}
+ let root=PathBuf::from(std::env::args_os().nth(2).ok_or("proof path required")?);
+ fs::create_dir_all(&root).map_err(io)?;let temp=TempDir::new()?;
+ let sys=unsafe{GetSystemMetrics(13)};
+ let mut report=String::new();
+ // Positive controls: inspect system-provided ANI metadata and native
+ // handles; do not export or incorporate the OS's own assets.
+ let cur_dir=PathBuf::from(std::env::var_os("WINDIR").ok_or("WINDIR missing")?).join("Cursors");
+ let mut control_paths=fs::read_dir(cur_dir).map_err(io)?.filter_map(Result::ok).map(|x|x.path()).filter(|p|p.extension().is_some_and(|e|e.eq_ignore_ascii_case("ani"))).collect::<Vec<_>>();
+ control_paths.sort();
+ let mut positive=0;
+ for p in control_paths.iter().take(8){
+  let name=p.file_name().unwrap_or_default().to_string_lossy();
+  let data=fs::read(p).map_err(io)?;let meta=summarize_system_ani(&data);
+  println!("system ANI {name} {meta}");report+=&format!("system control {name} {meta}\n");
+  let shared=unsafe{LoadCursorFromFileW(wide(p).as_ptr())};
+  println!("system control shared success={}",!shared.is_null());
+  let v=native_animation_on_path(p,sys,0,None,sys);
+  if matches!(v,Ok((n,_)) if n>1){positive+=1;}
+  println!("system control owned {v:?}");report+=&format!("control owned {v:?}\n");
+ }
+ println!("system positive control animated native handle {positive}/{}",control_paths.len().min(8));
+ report+=&format!("positive_controls={positive}\n");
+ let mut best=None::<(Vec<i32>,bool,bool)>;
+ let size_sets:Vec<Vec<i32>>=vec![vec![sys],vec![16],vec![32,48],vec![32,48,64,96],vec![16,24,32,48,64,96,128]];
+ for sizes in &size_sets{
+  let expected_size=if sizes.contains(&sys){sys}else{sizes[0]};
+  let base=encode_ani(2,sizes,DEFAULT_JIF_RATE)?;
+  for (rate,seq) in [(false,false),(true,false),(true,true),(false,true)]{
+   let data=variant(&base,rate,seq);
+   let mut t=TempFile::new(&temp,"ani",&data)?;
+   let label=format!("sizes={sizes:?} rate={rate} seq={seq} len={}",data.len());
+   println!("generated {label} {}",summarize_system_ani(&data));
+   let shared=unsafe{LoadCursorFromFileW(wide(&t.p).as_ptr())};
+   let mut result=Vec::new();
+   for (n,flags) in [(expected_size,0),(0,0),(0,0x40)]{
+    let v=native_animation_on_path(&t.p,n,flags,Some(2),expected_size);
+    if let Ok((8,true))=v{if n==expected_size&&flags==0&&sizes.contains(&sys){
+     let wins=best.as_ref().is_none_or(|(old,_,_)|sizes.len()>old.len());
+     if wins{best=Some((sizes.clone(),rate,seq));}
+    }}
+    result.push(format!("request={n}/flags={flags:#x}:{v:?}"));
+   }
+   println!("generated {label} shared_ok={} {result:?}",!shared.is_null());
+   report+=&format!("{label} shared_ok={} {result:?}\n",!shared.is_null());
+   t.remove()?;
+  }
+ }
+ if let Some((sizes,rate,seq))=best{
+  report+=&format!("best sizes={sizes:?} rate={rate} seq={seq}\n");
+  let baseline=[2usize,3].map(|r|system_cursor(role_id(r)).and_then(|h|frame(h,sys,0,false).ok().map(|p|rgb(&p))));
+  let mut guard=Restore::new();
+  let mut both=true;
+  for role in [2,3]{
+   let data=variant(&encode_ani(role,&sizes,DEFAULT_JIF_RATE)?,rate,seq);
+   let h=owned_load(&temp,"ani",&data,sys)?;
+   let d=dimensions(h.0)?;let original=frames(h.0,sys,ANIMATION_FRAMES)?;
+   let mut artwork=vec![0u32;(sys*sys)as usize];let mut painted_ok=true;
+   for i in 0..ANIMATION_FRAMES{cursor_theme_art::rasterize(role,sys,i,&mut artwork)?;
+     painted_ok&=compare_pixels(&artwork,&frame(h.0,sys,i,false)?,false).0==0;
+   }
+   test_copy(h.0,sys,&original);
+   let(ok,err,live)=install_owned(h,role_id(role))?;
+   let post=if ok{system_cursor(role_id(role)).and_then(|h|dimensions(h).ok().zip(frames(h,sys,ANIMATION_FRAMES).ok()))}else{None};
+   let exact=painted_ok&&distinct(&original)==ANIMATION_FRAMES&&post.as_ref().is_some_and(|(p,f)|*p==d&&f==&original);
+   println!("diagnostic installed role={role} ok={ok} error={err} failure_live={live} exact_animation={exact}");
+   report+=&format!("installed role={role} ok={ok} error={err} failure_live={live} exact_animation={exact}\n");
+   both&=exact;
+   write(root.join(format!("variant-role{role}.ani")),&data)?;
+  }
+  guard.restore()?;
+  let post=[2usize,3].map(|r|system_cursor(role_id(r)).and_then(|h|frame(h,sys,0,false).ok().map(|p|rgb(&p))));
+  if post!=baseline{return Err("failed to restore original animated-system slots".into())}
+  report+=&format!("both_original_native_animations_installed={both}\nrestored_ani_slots=true\n");
+ }else{report+="No generated valid variant passed native original size and eight-frame loading; static fallback required.\n";}
+ report+=&format!("temp_empty={}\nphysical_timer_cadence_tested=false\n",temp.empty()?);
+ println!("{report}");
+ write(root.join("ani-diagnosis.txt"),report.as_bytes())?;
+ if !temp.empty()?{return Err("temporary files remain".into())}
+ Ok(())
+}
+fn main(){let diagnosis=std::env::args().nth(1).as_deref()==Some("--diagnose");let r=if diagnosis{diagnose()}else{run()};if let Err(e)=r{eprintln!("cursor native proof failed: {e}");std::process::exit(1);}}

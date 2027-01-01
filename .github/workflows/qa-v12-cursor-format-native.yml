@@ -1,48 +1,30 @@
-name: v1.2 original CUR ANI binary and native cursor proof (QA only)
+name: v1.2 bounded ANI structure diagnosis (QA only)
 on:
   push:
     branches: [qa/v12-cursor-format-native]
 permissions:
   contents: read
 jobs:
-  binary-logic:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Test exact original source without third-party dependencies
-        run: |
-          rustc --version --verbose
-          git rev-parse HEAD:src/cursor_theme_art.rs
-          git rev-parse HEAD:src/cursor_theme_format.rs
-          rustc --edition 2021 -O --test qa/v12/format_tests.rs -o /tmp/format-tests
-          /tmp/format-tests --nocapture
-  native-cursors:
+  native-ani-diagnosis:
     runs-on: windows-latest
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Compile and check exact product format and art modules
+      - name: Compile isolated ANI diagnosis without dependencies
         shell: pwsh
         run: |
           rustc --version --verbose
           git rev-parse HEAD:src/cursor_theme_art.rs
           git rev-parse HEAD:src/cursor_theme_format.rs
-          rustc --edition 2021 -O --test qa/v12/format_tests.rs -o format-tests.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\format-tests.exe --nocapture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustc --edition 2021 -O qa/v12/native_cursor_probe.rs -o native-cursor-probe.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Real Win32 cursor resource and restoration proof
+      - name: Bounded native system control, valid single/multi-image and optional RIFF chunk variants
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          New-Item -ItemType Directory -Path cursor-format-proof -Force | Out-Null
+          New-Item -ItemType Directory -Path ani-diagnosis -Force | Out-Null
           Add-Type @'
           using System;
           using System.Runtime.InteropServices;
@@ -53,36 +35,28 @@ jobs:
           '@
           $exitCode=1
           try {
-            .\native-cursor-probe.exe cursor-format-proof
+            .\native-cursor-probe.exe --diagnose ani-diagnosis
             $exitCode=$LASTEXITCODE
           } finally {
-            # Last-resort restore even if the QA process aborts. No registry edits.
-            if (-not [V12Restore]::SystemParametersInfo(0x57,0,[IntPtr]::Zero,0)) {
-              Write-Warning 'Last-resort SPI_SETCURSORS restore did not report success'
-              $exitCode=1
-            }
+            if (-not [V12Restore]::SystemParametersInfo(0x57,0,[IntPtr]::Zero,0)) {$exitCode=1}
             $tmp=@(Get-ChildItem $env:RUNNER_TEMP -Directory -Filter 'chasepaw-v12-cursor-*')
             Write-Host "Remaining probe temp directories after exit: $($tmp.Count)"
-            if ($tmp.Count -ne 0) {
-              $tmp | Remove-Item -Recurse -Force
-              $exitCode=1
-            }
+            if ($tmp.Count -ne 0) {$tmp|Remove-Item -Recurse -Force;$exitCode=1}
           }
           exit $exitCode
-      - name: Evidence digests
+      - name: Evidence digest
         if: always()
         shell: pwsh
         run: |
-          if (Test-Path cursor-format-proof) {
-            Get-ChildItem cursor-format-proof -File | Sort-Object Name | ForEach-Object {
+          if(Test-Path ani-diagnosis){
+            Get-ChildItem ani-diagnosis -File|Sort-Object Name|ForEach-Object{
               $h=(Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
               "$h  $($_.Name)"
-            } | Set-Content cursor-format-proof/SHA256SUMS.txt
-            if (Test-Path cursor-format-proof/summary.txt) {Get-Content cursor-format-proof/summary.txt}
+            }|Set-Content ani-diagnosis/SHA256SUMS.txt
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: v12-native-cursor-format-proof
-          path: cursor-format-proof/
+          name: v12-ani-diagnosis
+          path: ani-diagnosis/
           if-no-files-found: warn
