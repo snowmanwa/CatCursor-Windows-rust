@@ -2,8 +2,6 @@
 //! Top-down rows of 0xAARRGGBB words with premultiplied channels (BGRA bytes on Windows).
 //! Drawn on a 32-unit vector canvas with 4x area sampling at the requested resolution.
 //! The transparent margin and light keyline keep every silhouette usable on dark desktops.
-use std::f64::consts::TAU;
-
 pub const ROLE_COUNT: usize = 17;
 pub const ANIMATION_FRAMES: usize = 8;
 const MIN_SIZE: i32 = 16;
@@ -185,19 +183,91 @@ fn cat(c: &mut Canvas, center: Pt, r: f64) {
     }
     c.ellipse((center.0,center.1+r*0.40),r*0.10,r*0.06,PEACH);
 }
-fn spinner(c: &mut Canvas, center: Pt, radius: f64, width: f64, frame: usize) {
-    // Eight bounded segments. The moving three-color highlight is deliberately
-    // asymmetric, so rotation is still legible at 16 logical pixels.
-    for i in 0..ANIMATION_FRAMES {
-        let a=TAU*i as f64/8.-TAU/4.;
-        let p: Vec<Pt> = (0..=5).map(|j|{
-            let t=a+(j as f64/5.-0.5)*TAU*0.065;
-            (center.0+radius*t.cos(),center.1+radius*t.sin())
-        }).collect();
-        let age=(i+8-frame)%8;
-        let col=match age {0|1=>GOLD,7=>CORAL,_=>PALE_GOLD};
-        c.colored_line(&p,width,col);
+fn smooth(t: f64) -> f64 { let t=t.clamp(0.,1.); t*t*(3.-2.*t) }
+fn mix_opaque(a:u32,b:u32,t:f64)->u32 {
+    let t=t.clamp(0.,1.);
+    [0,8,16].iter().fold(0xff000000,|v,&s|{
+        let x=((a>>s)&255) as f64;
+        let y=((b>>s)&255) as f64;
+        v|(((x+(y-x)*t).round() as u32)<<s)
+    })
+}
+fn spinner(c: &mut Canvas, (cx,cy): Pt, radius: f64, width: f64, frame: usize) {
+    // A continuous, softly beveled gold annulus. Its light is a single moving
+    // rounded sweep with a short leading cap and a long fading tail, never
+    // outlined black links. The opacity/geometry stays fixed in all 8 frames.
+    const K:f64=std::f64::consts::FRAC_1_SQRT_2;
+    const HEAD:[Pt;8]=[(0.,-1.),(K,-K),(1.,0.),(K,K),(0.,1.),(-K,K),(-1.,0.),(-K,-K)];
+    let (hx,hy)=HEAD[frame%8];
+    let half=width*0.5;
+    let extent=radius+half+0.30;
+    #[cfg(test)]
+    assert!(cx-extent+c.shift.0>=0. && cx+extent+c.shift.0<=32.
+        && cy-extent+c.shift.1>=0. && cy+extent+c.shift.1<=32.,
+        "spinner vector clipped");
+    let s=c.scale;
+    for y in c.index(cy-extent,c.shift.1)..c.index(cy+extent,c.shift.1) {
+        let dy=(y as f64+0.5)/s-c.shift.1-cy;
+        for x in c.index(cx-extent,c.shift.0)..c.index(cx+extent,c.shift.0) {
+            let dx=(x as f64+0.5)/s-c.shift.0-cx;
+            let d=(dx*dx+dy*dy).sqrt();
+            let delta=(d-radius).abs();
+            if delta>half+0.30 { continue; }
+            let color=if delta>half {
+                HALO
+            } else {
+                let r=delta/half;
+                let bevel=smooth((r-0.38)/0.62)*0.82;
+                let track=mix_opaque(PALE_GOLD,0xffbc923d,bevel);
+                let gold=mix_opaque(0xffffad08,0xffb97910,bevel);
+                // Dot and signed perpendicular product give an angular taper
+                // with no trigonometric evaluation or hard sector boundaries.
+                let dot=((dx*hx+dy*hy)/d).clamp(-1.,1.);
+                let cross=hx*dy-hy*dx;
+                let lead=0.88+0.065*r*r;
+                let light=if cross>0. {smooth((dot-lead)/(1.-lead))}
+                    else {smooth((dot+0.76)/1.76)};
+                mix_opaque(track,gold,light)
+            };
+            c.samples[y*c.side+x]=color;
+        }
     }
+}
+
+fn cubic(pts:&mut Vec<Pt>, b:Pt, c:Pt, d:Pt) {
+    let a=*pts.last().unwrap();
+    for k in 1..=8 {
+        let t=k as f64/8.;
+        let s=1.-t;
+        pts.push((s*s*s*a.0+3.*s*s*t*b.0+3.*s*t*t*c.0+t*t*t*d.0,
+                  s*s*s*a.1+3.*s*s*t*b.1+3.*s*t*t*c.1+t*t*t*d.1));
+    }
+}
+fn busy_cat(c:&mut Canvas, center:Pt, r:f64) {
+    // A smaller curved face, leaving negative space between ears and gold ring.
+    // Separate from the normal pointer's existing cat so that role is unchanged.
+    let mut p=vec![(-0.98,0.06)];
+    cubic(&mut p,(-1.02,-0.22),(-0.93,-0.43),(-0.88,-0.60));
+    cubic(&mut p,(-0.84,-0.81),(-0.82,-1.00),(-0.67,-0.98));
+    cubic(&mut p,(-0.53,-0.98),(-0.44,-0.74),(-0.28,-0.66));
+    cubic(&mut p,(-0.08,-0.71),(0.08,-0.71),(0.28,-0.66));
+    cubic(&mut p,(0.44,-0.74),(0.53,-0.98),(0.67,-0.98));
+    cubic(&mut p,(0.82,-1.00),(0.84,-0.81),(0.88,-0.60));
+    cubic(&mut p,(0.93,-0.43),(1.02,-0.22),(0.98,0.06));
+    cubic(&mut p,(0.98,0.47),(0.80,0.70),(0.46,0.79));
+    cubic(&mut p,(0.18,0.89),(-0.18,0.89),(-0.46,0.79));
+    cubic(&mut p,(-0.80,0.70),(-0.98,0.47),(-0.98,0.06));
+    let p=offset_scaled(&p,center,r);
+    c.poly(&p,INK);
+    c.stroke(&p,0.62,HALO,true);
+    c.stroke(&p,0.21,INK,true);
+    for side in [-1.,1.] {
+        c.poly(&offset_scaled(&[(side*0.65,-0.82),(side*0.45,-0.58),(side*0.74,-0.51)],center,r),0xffc58368);
+        let eye=(center.0+side*r*0.40,center.1+r*0.10);
+        c.ellipse(eye,r*0.235,r*0.25,GOLD);
+        c.ellipse(eye,r*0.118,r*0.14,INK);
+    }
+    c.ellipse((center.0,center.1+r*0.44),r*0.09,r*0.05,PEACH);
 }
 fn hand(c: &mut Canvas) {
     let points=[
@@ -317,8 +387,8 @@ pub fn rasterize(role: usize, n: i32, frame: usize, pixels: &mut [u32]) -> Resul
     match role {
         0 => { arrow(&mut c,HOT[role],1.); cat(&mut c,(23.15,24.7),6.45); }
         1 => hand(&mut c),
-        2 => { spinner(&mut c,(16.,16.),11.9,2.25,frame); cat(&mut c,(16.,16.6),7.0); }
-        3 => { arrow(&mut c,HOT[role],1.); spinner(&mut c,(23.4,24.3),5.35,1.48,frame); }
+        2 => { spinner(&mut c,(16.,16.),12.0,2.55,frame); busy_cat(&mut c,(16.,16.5),6.25); }
+        3 => { arrow(&mut c,HOT[role],1.); spinner(&mut c,(23.4,24.3),5.50,2.03,frame); }
         4 => { arrow(&mut c,HOT[role],1.); no_badge(&mut c); }
         5 => crosshair(&mut c),
         6 => ibeam(&mut c),
