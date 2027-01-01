@@ -76,9 +76,9 @@ impl MotionFrames for FrameCache{
  fn smoothed_frame(&mut self,id:u32,pose:&[f64;70],scale:f64)->Result<Rc<Frame>,String>{FrameCache::smoothed_frame(self,id,pose,scale)}
  fn end_transition(&mut self){self.end_gait_transition();}
 }
-pub struct Pet{motion:Motion,cache:FrameCache,audio:AudioPlayer,cat:Layer,yarn:Layer,settings:Settings,audible:bool,settled:Option<SettledFrame>,settled_reused:bool,fade:TextFade,fade_deadline:Option<f64>,last_role_sample:Option<f64>,fade_suspended_no_dib:bool}
+pub struct Pet{motion:Motion,cache:FrameCache,audio:AudioPlayer,cat:Layer,yarn:Layer,settings:Settings,audible:bool,settled:Option<SettledFrame>,settled_reused:bool,fade:TextFade,fade_deadline:Option<f64>,last_role_sample:Option<f64>,fade_suspended_no_dib:bool,fun_frame:Option<crate::fun_features::FunFrame>}
 impl Pet{
- pub fn new(cat:H,yarn:H)->Result<Self,String>{Ok(Self{motion:Motion::default(),cache:FrameCache::new(),audio:AudioPlayer::new(),cat:Layer::new(cat)?,yarn:Layer::new(yarn)?,settings:Settings::default(),audible:false,settled:None,settled_reused:false,fade:TextFade::default(),fade_deadline:None,last_role_sample:None,fade_suspended_no_dib:false})}
+ pub fn new(cat:H,yarn:H)->Result<Self,String>{Ok(Self{motion:Motion::default(),cache:FrameCache::new(),audio:AudioPlayer::new(),cat:Layer::new(cat)?,yarn:Layer::new(yarn)?,settings:Settings::default(),audible:false,settled:None,settled_reused:false,fade:TextFade::default(),fade_deadline:None,last_role_sample:None,fade_suspended_no_dib:false,fun_frame:None})}
  /// Pure presentation change. Next scheduled render applies the new alpha;
  /// neither the active animation nor exact frame/bake identities depend on it.
  pub fn set_opacity_live(&mut self,opacity:u8)->Result<(),String>{
@@ -108,7 +108,7 @@ impl Pet{
   Ok(())
  }
  fn cue(&mut self,s:SoundCue){if s.stop_happy{self.audio.stop_happy();}if s.start_happy&&self.settings.sounds&&self.audible{self.audio.turn(self.settings.coat,2.6);}}
- pub fn render(&mut self,p:(i32,i32),t:f64,dt:f64)->Result<f64,String>{let sc=screen(self.motion.placement_screen_point(p,t,self.settings.size));if self.settings.baked{self.cache.set_target(self.settings.coat,sc.scale(self.settings.size));}let settings=self.settings;let cache=&mut self.cache;let step=self.motion.tick_with_frames(p,t,dt,sc,settings.coat,settings.size,settings.opacity,settings.sounds&&self.audible,&mut ReuseSettled{supply:&mut *cache,settled:self.settled.as_ref()})?;self.settled_reused=self.settled.as_ref().is_some_and(|s|s.same_draw(&step.cat));self.settled=if step.period==0.&&step.yarn.is_none(){SettledFrame::from_draw(&step.cat)}else{None};cache.set_sleep_cache(self.motion.deep_sleep());self.cue(step.cues);self.prepare_fade_for_draw(step.period);self.present_cat(&step.cat,step.period==0.)?;if let Some(yarn)=step.yarn{let was_hidden=!self.yarn.shown;if settings.enhanced_interaction&&!self.fade_suspended_no_dib{self.yarn.show_alpha(&yarn,false,self.fade.alpha(yarn.alpha))?;}else{self.yarn.show(&yarn,false)?;}if was_hidden{unsafe{SetWindowPos(self.cat.hwnd,-1isize as H,0,0,0,0,0x1|0x2|0x10|0x200);}}}else{self.yarn.hide();}Ok(step.period)}
+ pub fn render(&mut self,p:(i32,i32),t:f64,dt:f64)->Result<f64,String>{let sc=screen(self.motion.placement_screen_point(p,t,self.settings.size));if self.settings.baked{self.cache.set_target(self.settings.coat,sc.scale(self.settings.size));}let settings=self.settings;let cache=&mut self.cache;let step=self.motion.tick_with_frames(p,t,dt,sc,settings.coat,settings.size,settings.opacity,settings.sounds&&self.audible,&mut ReuseSettled{supply:&mut *cache,settled:self.settled.as_ref()})?;self.settled_reused=self.settled.as_ref().is_some_and(|s|s.same_draw(&step.cat));self.settled=if step.period==0.&&step.yarn.is_none(){SettledFrame::from_draw(&step.cat)}else{None};cache.set_sleep_cache(self.motion.deep_sleep());self.cue(step.cues);self.prepare_fade_for_draw(step.period);self.present_cat(&step.cat,step.period==0.)?;if settings.pawprints||settings.fun_actions{self.fun_frame=Some(crate::fun_features::FunFrame{id:step.cat.id,scale:step.cat.scale,x:step.cat.x,y:step.cat.y,transient:step.cat.transient});}else{self.fun_frame=None;}if let Some(yarn)=step.yarn{let was_hidden=!self.yarn.shown;if settings.enhanced_interaction&&!self.fade_suspended_no_dib{self.yarn.show_alpha(&yarn,false,self.fade.alpha(yarn.alpha))?;}else{self.yarn.show(&yarn,false)?;}if was_hidden{unsafe{SetWindowPos(self.cat.hwnd,-1isize as H,0,0,0,0,0x1|0x2|0x10|0x200);}}}else{self.yarn.hide();}Ok(step.period)}
  // Legacy zero-period sleep may deliberately discard an oversized frame
  // and DIB. Present undecayed user alpha BEFORE release; if the backing
  // pixels are no longer available, a stationary text role must not dim it.
@@ -137,13 +137,13 @@ impl Pet{
  pub fn screen_key(&self)->Option<usize>{self.motion.screen_key()}
  pub fn play(&mut self,action:i32,t:f64){if let Some(cue)=self.motion.trigger(action,t){self.cue(cue);}}
  pub fn drag(&mut self,d:bool,t:f64){self.motion.set_drag(d,t);}
- pub fn reset(&mut self){self.fade.reset();self.fade_deadline=None;self.last_role_sample=None;self.fade_suspended_no_dib=false;self.settled=None;self.cache.set_sleep_cache(false);self.cache.end_gait_transition();self.motion.reset_screen();self.cat.reset();self.yarn.hide();self.yarn.reset();}
+ pub fn reset(&mut self){self.fun_frame=None;self.fade.reset();self.fade_deadline=None;self.last_role_sample=None;self.fade_suspended_no_dib=false;self.settled=None;self.cache.set_sleep_cache(false);self.cache.end_gait_transition();self.motion.reset_screen();self.cat.reset();self.yarn.hide();self.yarn.reset();}
  // Retain exactly the displayed immutable legacy sleep frame and its DIB
  // within a 1 MiB combined cap; discard the rest of the realtime LRU.
  pub fn settle_static_sleep(&mut self)->bool{self.cache.end_gait_transition();self.cache.clear();if self.settled.is_none(){self.cat.clear_bitmap();}self.yarn.clear_bitmap();!self.settled_reused}
  pub fn clear(&mut self){self.settled=None;self.cache.end_gait_transition();self.cache.clear();self.cat.clear_bitmap();self.yarn.clear_bitmap();}
  pub fn release_render_resources(&mut self){self.cache.end_gait_transition();self.cache.release_native();}
- pub fn hide(&mut self){self.fade.reset();self.fade_deadline=None;self.last_role_sample=None;self.fade_suspended_no_dib=false;self.cat.hide();self.yarn.hide();}
+ pub fn hide(&mut self){self.fun_frame=None;self.fade.reset();self.fade_deadline=None;self.last_role_sample=None;self.fade_suspended_no_dib=false;self.cat.hide();self.yarn.hide();}
  pub fn stop(&mut self){self.audio.reset_device();self.motion.stop_happy();}
  pub fn cancel_bake(&mut self){self.cache.cancel();}
  pub fn poll_bake(&mut self)->BakeStatus{self.cache.poll()}
@@ -151,6 +151,7 @@ impl Pet{
  pub fn rest_observed(&self)->bool{self.motion.rest_observed()}
  pub fn deep_sleep(&self)->bool{self.motion.deep_sleep()}
  pub fn diagnostic_cache(&self)->(usize,usize){self.cache.diagnostic_cache()}
+ pub fn fun_frame(&self)->Option<crate::fun_features::FunFrame>{self.fun_frame}
  pub fn state(&self)->PetState{PetState{x:self.motion.last.0,y:self.motion.last.1,drag:self.motion.drag as i32,dpi:self.motion.dpi}}
  pub fn set_audible(&mut self,value:bool){if self.audible&&!value{self.stop();}self.audible=value;}
  pub fn preview_sound(&mut self,coat:u8,t:f64){if coat<15&&self.settings.sounds&&self.audible{self.audio.call(coat,true,t,true);}}
