@@ -35,7 +35,6 @@ const LOCAL_APPDATA:Guid=Guid{data1:0xf1b32785,data2:0x6fba,data3:0x4fcf,data4:[
  fn GetProcessTimes(h:H,created:*mut FileTime,exited:*mut FileTime,kernel:*mut FileTime,user:*mut FileTime)->i32;
  fn ProcessIdToSessionId(pid:u32,session:*mut u32)->i32;
  fn OpenProcess(access:u32,inherit:i32,pid:u32)->H;
- fn CreateMutexW(sec:H,owner:i32,name:*const u16)->H;
  fn WaitForSingleObject(h:H,ms:u32)->u32;fn ReleaseMutex(h:H)->i32;
  fn MoveFileExW(src:*const u16,dst:*const u16,flags:u32)->i32;
  fn LocalFree(h:H)->H;fn GetDriveTypeW(path:*const u16)->u32;
@@ -43,7 +42,7 @@ const LOCAL_APPDATA:Guid=Guid{data1:0xf1b32785,data2:0x6fba,data3:0x4fcf,data4:[
 }
 #[link(name="advapi32")]extern "system"{
  fn OpenProcessToken(p:H,access:u32,t:*mut H)->i32;
- fn GetTokenInformation(t:H,class:i32,data:H,len:u32,needed:*mut u32)->i32;
+ fn GetTokenInformation(t:H,class:u32,data:H,len:u32,needed:*mut u32)->i32;
  fn IsValidSid(s:H)->i32;fn GetLengthSid(s:H)->u32;
  fn RegOpenKeyExW(key:H,name:*const u16,options:u32,access:u32,out:*mut H)->i32;
  fn RegCloseKey(key:H)->i32;
@@ -81,8 +80,8 @@ enum Phase{Captured,Conflict,RestoreIntent(Snapshot),RecoveredNeedsConfirm}
 struct Journal{sid:Vec<u8>,owner:Owner,saved:Snapshot,phase:Phase}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum RestoreChoice{KeepCurrent,RestoreOriginal}
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(crate) enum Outcome{NoRecord,Cleared,RecoveredNeedsConfirm,Conflict}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub(crate) enum Outcome{NoRecord,Cleared,RecoveredNeedsConfirm,Conflict,ConflictUnrestored(String)}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum Purpose{Normal,Interrupted,Explicit,Uninstall}
 #[derive(Clone,Copy)]
@@ -139,8 +138,8 @@ fn authorized(j:&Journal,sid:&[u8],me:Owner,actor:Actor,allow_cross_session:bool
 }
 struct JournalGate(Handle);
 impl JournalGate{fn enter(sid:&[u8])->Result<Self,String>{unsafe{
- let key=host::wide(&format!("Global\\ChasePaw.CursorThemeJournal.v2.{}",sid_string(sid)?));
- let h=CreateMutexW(null_mut(),0,key.as_ptr());if h.is_null(){return Err(fail("cursor recovery journal lock"))}let h=Handle(h);
+ let key=format!("Global\\ChasePaw.CursorThemeJournal.v2.{}",sid_string(sid)?);
+ let h=Handle(crate::cursor::create_recovery_mutex(&key)?);
  if !matches!(WaitForSingleObject(h.0,5000),WAIT_OBJECT_0|WAIT_ABANDONED){return Err("cursor recovery journal is busy".into())}
  Ok(Self(h))
 }}}
@@ -449,7 +448,7 @@ pub(crate) fn recover(actor:Actor,purpose:Purpose,choice:Option<RestoreChoice>)-
   if j.phase!=Phase::Conflict{let mut next=j.clone();next.phase=Phase::Conflict;store(&path,&next,Some(&j))?;}
   // Reload the currently selected Windows scheme, never overwrite it.
   // A failed/unsafe reload does not clear the recovery journal.
-  reload_exact(&current)?;
+  if let Err(e)=reload_exact(&current){return Ok(Outcome::ConflictUnrestored(e))}
   return Ok(Outcome::Conflict)
  }
  reload_exact(&j.saved)?;complete(&path,&j,purpose)
