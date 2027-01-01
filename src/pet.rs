@@ -146,6 +146,7 @@ impl Pet{
  pub fn play(&mut self,action:i32,t:f64){if let Some(cue)=self.motion.trigger(action,t){self.cue(cue);}}
  pub fn drag(&mut self,d:bool,t:f64){self.motion.set_drag(d,t);}
  pub(crate) fn set_contextual_drag(&mut self,reach:bool){self.motion.set_contextual_drag(reach);}
+ #[cfg(test)]pub(crate) fn contextual_reach_for_test(&self)->bool{self.motion.contextual_reach_for_test()}
  /// Geometry of only our displayed layers; no foreign window contents are inspected.
  pub(crate) fn visible_context_bounds(&self)->Option<ScreenRect>{
   fn bounds(layer:&Layer)->Option<ScreenRect>{if !layer.shown{return None;}let(x,y,_)=layer.last?;let(w,h)=layer.shown_crop?;Some(ScreenRect{left:x,top:y,right:x.saturating_add(w as i32),bottom:y.saturating_add(h as i32)})}
@@ -216,6 +217,23 @@ mod dib_native_tests{
   fade.update(false,CursorTextRole::Unavailable,0.6);layer.recompose(&fade).unwrap();d.alpha=91;let _=actual_visible_sha(&layer,&d);
   assert_eq!(layer.allocations,alloc);assert_eq!(layer.bits,ptr);
   layer.hide();layer.recompose(&fade).unwrap();assert!(!layer.shown);assert!(layer.last.is_none());
+ }
+ #[test]
+ fn native_advanced_candidate_context_presents_and_restores_same_dib(){
+  let host=host::Host::new(true).unwrap();let mut pet=Pet::new(host.cat,host.yarn).unwrap();
+  let mut s=Settings::default();s.advanced_text_avoidance=true;s.enhanced_interaction=false;pet.config(&s).unwrap();
+  let d=Draw{id:17,scale:0.78,frame:Rc::new(Frame::from_pixels(40,32,-20,-16,vec![12;40*32*4]).unwrap()),x:400.,y:380.,alpha:177,transient:false};
+  pet.prepare_fade_for_draw(1./60.);pet.present_cat(&d,true).unwrap();
+  let bounds=pet.visible_context_bounds().expect("visible crop metadata");
+  assert_eq!((bounds.left,bounds.top,bounds.right,bounds.bottom),(380,364,420,396));
+  let ptr=pet.cat.bits;let alloc=pet.cat.allocations;
+  for frame in 0..=80{pet.observe_text_context(frame as f64/120.,true,CursorTextRole::CandidateOverlap).unwrap();}
+  assert_eq!(pet.fade.factor_byte(),30);assert_eq!(pet.cat.last.unwrap().2,pet.fade.alpha(177));assert_eq!(pet.cat.base_alpha,Some(177));
+  // Turning off this independent option, without enhanced text mode, must
+  // restore the original alpha on the real native DIB immediately.
+  s.advanced_text_avoidance=false;pet.config(&s).unwrap();assert_eq!(pet.cat.last.unwrap().2,177);
+  assert_eq!(pet.cat.bits,ptr);assert_eq!(pet.cat.allocations,alloc);
+  println!("NATIVE_CANDIDATE_PRESENTATION alpha 30/255, original alpha restored, same native DIB and allocation count");
  }
  #[test]
  fn native_oversized_static_sleep_restores_original_alpha_before_dib_reclaim(){

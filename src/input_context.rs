@@ -109,6 +109,8 @@ impl ContextTracker {
         self.press=false; self.file_origin=false; self.drag=DragContext::Ball; self.next_drag=0.;
     }
     pub fn drag_context(&self)->DragContext { self.drag }
+    #[cfg(test)]
+    pub(crate) fn confirm_drag_for_test(&mut self,kind:DragContext){assert!(self.press);self.drag=kind;}
     fn configure(&mut self,t:f64,options:ContextOptions)->bool {
         if !t.is_finite()||t<0.||!options.enabled() { self.reset();return false; }
         if self.options!=Some(options)||self.last_t.is_some_and(|last|t<last) {

@@ -768,6 +768,40 @@ pub fn entry()->i32{
    let peak=drop_ms.iter().copied().fold(0f64,f64::max);
    println!("THEME_DRAG_NATIVE: cached preference ON; actual App input effects 12 start/drop pairs (classic/enhanced); zero theme preparations or restores across edges; 31 exact native signatures, same guard/journal; former native restore_ms={former_drag_ms:.3} reinstall_ms={former_drop_ms:.3}, new start_ms={drag_ms:?} drop_ms={drop_ms:?} max_drop_ms={peak:.3}; pause restored; no bake or physical input injection");
  }
+ #[test]
+ fn native_contextual_drag_app_input_edges_and_motion_handoff(){
+   // Real App/Pet/Host with the production raw-input handler and no actual
+   // installed cursor, input injection, network, sound or user prefs. The
+   // contextual observation is an explicit fixture (native OS adapters
+   // separately test real HCURSOR/candidate windows). Do not call it a
+   // physical OLE drag/Excel/IME test.
+   let mut app=App::new(Mode::Bench,StartupRecovery{state:ThemeRecoveryState::Off,recovered_interrupted:false,detail:None}).unwrap();
+   app.settings.enhanced_interaction=true;app.settings.contextual_drag=true;app.settings.cursor_theme=true;
+   app.pet.config(&app.settings).unwrap();app.input.set_enhanced(true);
+   let p=(300,300);
+   let primary=primary_swap();
+   let(down,up)=if primary{(InputEvent::RightDown,InputEvent::RightUp)}else{(InputEvent::LeftDown,InputEvent::LeftUp)};
+   for(i,kind)in [DragContext::Ball,DragContext::TextSelection,DragContext::FileDrag,DragContext::Resize,DragContext::Ball].into_iter().enumerate(){
+    let t=1.+i as f64;
+    app.raw_input(down,p,t);assert!(app.input.held);
+    app.input_context.confirm_drag_for_test(kind);
+    let dpi=app.input_screen.unwrap().dpi;
+    let e=app.input.sample_with_context((p.0+20,p.1),t+0.2,dpi,Some(true));assert!(e.actions.contains(&InputAction::DragStart));
+    app.effects(e,t+0.2);
+    assert!(app.input.dragging&&app.pet.state().drag==1);
+    assert_eq!(app.pet.contextual_reach_for_test(),kind!=DragContext::Ball);
+    assert!(app.cursor.guard_handle().is_none(),"context must not create cursor transaction");
+    app.raw_input(up,(p.0+20,p.1),t+0.4);
+    assert!(!app.input.held&&!app.input.dragging&&app.pet.state().drag==0);
+    assert!(!app.pet.contextual_reach_for_test());
+    assert_eq!(app.input_context.drag_context(),DragContext::Ball);
+   }
+   app.raw_input(down,p,7.);app.input_context.confirm_drag_for_test(DragContext::TextSelection);
+   app.cancel_enhanced_input(7.1);
+   assert!(!app.input.held&&!app.pet.contextual_reach_for_test());
+   assert_eq!(app.input_context.drag_context(),DragContext::Ball);
+   println!("NATIVE_APP_CONTEXT production App raw_input/effects/motion handoff: Ball/Text/File/Resize/Ball and cancel; synthetic context evidence, no OS cursor mutation");
+ }
  #[test]fn only_four_appearance_actions(){
   assert!(appearance_action(SettingAction::Coat(0)));assert!(appearance_action(SettingAction::Size(55)));
   assert!(appearance_action(SettingAction::Opacity(50)));assert!(appearance_action(SettingAction::Pointer(PointerMode::System)));
