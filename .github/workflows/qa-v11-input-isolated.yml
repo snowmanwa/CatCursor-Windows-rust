@@ -1,0 +1,52 @@
+name: V1.1 isolated primary input verification
+on:
+  push:
+    branches: [qa/v11-input-isolated]
+permissions:
+  contents: read
+jobs:
+  linux-logic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile exact product input module and test original and enhanced behavior
+        run: |
+          git log -1 --format='%H %s' -- src/input.rs
+          sha256sum src/input.rs
+          rustc --version --verbose
+          rustc --edition 2021 --test src/input.rs -o /tmp/v11-input-test
+          /tmp/v11-input-test --nocapture
+  native-win:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile Win32 module using exactly the product dependencies and exercise simulated input
+        shell: pwsh
+        run: |
+          git log -1 --format='%H %s' -- src/input.rs
+          (Get-FileHash src/input.rs -Algorithm SHA256).Hash
+          rustc --version --verbose
+          cargo --version
+          $harness = Join-Path $env:RUNNER_TEMP v11-input-harness
+          New-Item -ItemType Directory -Path "$harness/src" -Force | Out-Null
+          $manifest = Get-Content Cargo.toml -Raw
+          $manifest = $manifest -replace '(?m)^build = .*\r?\n','' -replace '(?m)^default-run = .*\r?\n',''
+          $manifest = $manifest -replace '(?ms)^\[\[bin\]\]\r?\n.*?(?=^\[dependencies\])',''
+          Set-Content "$harness/Cargo.toml" $manifest -Encoding utf8
+          Copy-Item Cargo.lock "$harness/Cargo.lock"
+          Copy-Item src/input.rs "$harness/src/input.rs"
+          @'
+          pub mod host {
+              #[link(name="user32")]
+              extern "system" { pub fn GetAsyncKeyState(key:i32)->i16; }
+          }
+          mod input;
+          '@ | Set-Content "$harness/src/lib.rs" -Encoding utf8
+          cargo test --locked --manifest-path "$harness/Cargo.toml" -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
