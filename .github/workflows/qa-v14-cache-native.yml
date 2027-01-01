@@ -1,0 +1,112 @@
+name: v1.4 exact on-demand cache native acceptance
+on:
+  push:
+    branches: ['qa/v14-cache-native']
+    paths: ['.github/workflows/qa-v14-cache-native.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, target: x86_64-pc-windows-msvc, os: X64, runner: windows-2025}
+          - {arch: arm64, target: aarch64-pc-windows-msvc, os: Arm64, runner: windows-11-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 24
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      EXPECTED_OS: ${{ matrix.os }}
+      PRODUCT_SOURCE: c70c52aaba81102db37b8c75cbd33c7e823a5469
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Compile exact native test harness and targeted record, cancellation, warm reuse tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_REPOSITORY_ID -ne '1516715242' -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:EXPECTED_OS){throw 'wrong native runner'}
+          ./tools/init-msvc.ps1 -TargetArch $env:ARCH
+          $tc="1.101.0-$env:TARGET"
+          rustup toolchain install $tc --profile minimal
+          if($LASTEXITCODE -ne 0){throw 'toolchain'}
+          New-Item -ItemType Directory proof|Out-Null
+          $env:V140_PROOF_ROOT=(Resolve-Path proof).Path
+          rustc "+$tc" -vV|Tee-Object proof/toolchain.txt
+          cargo "+$tc" test --locked --release --target $env:TARGET --bin CatCursorRust --no-run --message-format=json > proof/build.json
+          if($LASTEXITCODE -ne 0){throw 'native test compile failure'}
+          $rows=@(Get-Content proof/build.json|ForEach-Object{try{$_|ConvertFrom-Json}catch{}}|Where-Object{$_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'CatCursorRust' -and $_.profile.test -eq $true -and $_.executable})
+          if($rows.Count -ne 1){throw 'missing exact native test executable'}
+          $exe=$rows[0].executable
+          $exe|Set-Content proof/test-binary-path.txt
+          & $exe v140_cache_ --nocapture --test-threads=1 *>&1|Tee-Object proof/cache-tests.log
+          if($LASTEXITCODE -ne 0){throw 'targeted actual cache tests failed'}
+          $summary=@(Get-Content proof/cache-tests.log|Where-Object{$_ -match '^test result: ok\. 4 passed; 0 failed; 1 ignored;'})
+          if($summary.Count -ne 1){throw 'targeted outer test summary missing'}
+          Get-Content proof/cache-tests.log|Where-Object{$_ -match 'V140_(RECORD|DEMAND|LEGACY)'}|Set-Content proof/cache-summary.txt
+          Get-Content proof/cache-summary.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v140-v9-black78-cache-${{ matrix.arch }}
+          path: proof/legacy-root/
+          compression-level: 0
+          if-no-files-found: warn
+      - name: Same-machine native App controlled actual renderer benchmark
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $exe=(Get-Content -Raw proof/test-binary-path.txt).Trim()
+          $root=(Resolve-Path proof).Path
+          $oldLocal=$env:LOCALAPPDATA
+          $profile=Join-Path $root 'app-profile'
+          New-Item -ItemType Directory $profile|Out-Null
+          $results=[Collections.Generic.List[object]]::new()
+          try{
+            $env:LOCALAPPDATA=$profile
+            foreach($label in @('off1','cold','warm','off2')){
+              $env:V140_CASE=if($label.StartsWith('off')){'off'}else{$label}
+              $work=Join-Path $root "app-$label";New-Item -ItemType Directory $work|Out-Null
+              $out=Join-Path $work 'stdout.log';$err=Join-Path $work 'stderr.log'
+              $samples=[Collections.Generic.List[object]]::new()
+              $w=[Diagnostics.Stopwatch]::StartNew()
+              $p=Start-Process -FilePath $exe -ArgumentList @('--exact','app::v140_cache_app_native::v140_cache_native_app_perf','--ignored','--nocapture','--test-threads=1') -WorkingDirectory $work -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
+              while(!$p.HasExited){
+                if($w.Elapsed.TotalSeconds -gt 25){Stop-Process -Id $p.Id -Force;throw "native App benchmark timeout $label"}
+                try{$p.Refresh();if(!$p.HasExited){$samples.Add([pscustomobject][ordered]@{seconds=$w.Elapsed.TotalSeconds;private_bytes=$p.PrivateMemorySize64;cpu_seconds=$p.TotalProcessorTime.TotalSeconds})}}catch{}
+                Start-Sleep -Milliseconds 250
+              }
+              $p.WaitForExit();$w.Stop()
+              if($p.ExitCode -ne 0){Get-Content $out,$err;throw "native App benchmark failed $label exit=$($p.ExitCode)"}
+              Get-Content $out
+              if(!(Test-Path (Join-Path $work 'benchmark.txt')) -or @(Get-Content $out|Where-Object{$_ -match 'V140_APP_PERF case='}).Count -ne 1){throw 'actual benchmark proof missing'}
+              $samples|Export-Csv -NoTypeInformation (Join-Path $work 'samples.csv')
+              $active=@($samples|Where-Object{$_.seconds -ge 1 -and $_.seconds -le 9.5})
+              if($active.Count -lt 24){throw "insufficient active native samples $label"}
+              $first=$active[0];$last=$active[-1]
+              $cpu=100*($last.cpu_seconds-$first.cpu_seconds)/($last.seconds-$first.seconds)
+              $avg=($active|Measure-Object private_bytes -Average).Average/1MB
+              $peak=($samples|Measure-Object private_bytes -Maximum).Maximum/1MB
+              $bench=Get-Content -Raw (Join-Path $work 'benchmark.txt')
+              if($bench -notmatch 'fps ([0-9.]+)'){throw 'actual FPS missing'}
+              $fps=[double]$Matches[1]
+              $row=[ordered]@{case=$label;cpu_single_core_pct=$cpu;private_mean_mib=$avg;private_peak_mib=$peak;fps=$fps;wall=$w.Elapsed.TotalSeconds;active_samples=$active.Count}
+              $results.Add([pscustomobject]$row);Write-Host ("V140_APP_PROOF "+($row|ConvertTo-Json -Compress))
+            }
+          }finally{$env:LOCALAPPDATA=$oldLocal}
+          $results|ConvertTo-Json -Depth 5|Set-Content proof/app-performance.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v140-demand-native-evidence-${{ matrix.arch }}
+          path: |
+            proof/*.txt
+            proof/*.json
+            proof/*.log
+            proof/app-*/benchmark.txt
+            proof/app-*/stdout.log
+            proof/app-*/stderr.log
+            proof/app-*/samples.csv
+          if-no-files-found: warn
