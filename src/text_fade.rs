@@ -11,12 +11,18 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CursorTextRole {
     Text,
+    // Opt-in local IME candidate geometry overlaps the displayed pet.
+    CandidateOverlap,
     Other,
     Unavailable,
 }
 
 const FULL: u8 = 255;
 const DIM: u8 = 82; // approximately 32% of the user's chosen presentation alpha.
+const CANDIDATE_DIM: u8 = 30; // approximately 12%, without changing configured opacity.
+impl CursorTextRole {
+    fn target(self)->u8 { match self {Self::Text=>DIM,Self::CandidateOverlap=>CANDIDATE_DIM,_=>FULL} }
+}
 const ENTER_DWELL: f64 = 0.075;
 const LEAVE_DWELL: f64 = 0.170;
 const DIM_TIME: f64 = 0.200;
@@ -49,7 +55,7 @@ pub(crate) struct TextFade {
     candidate: Option<CursorTextRole>,
     candidate_since: f64,
     last_sample: Option<f64>,
-    target_dim: bool,
+    target: u8,
     value: f64,
     quantized: u8,
     ramp: Option<Ramp>,
@@ -60,7 +66,7 @@ impl Default for TextFade {
             candidate: None,
             candidate_since: 0.0,
             last_sample: None,
-            target_dim: false,
+            target: FULL,
             value: f64::from(FULL),
             quantized: FULL,
             ramp: None,
@@ -115,15 +121,16 @@ impl TextFade {
             return before != FULL;
         }
 
-        let wants_dim = role == CursorTextRole::Text;
-        let missing_confirmation = wants_dim != self.target_dim
+        let wanted = role.target();
+        let wants_dim = wanted < self.target;
+        let missing_confirmation = wanted != self.target
             && self.last_sample.is_some_and(|last| now - last > MAX_CONFIRM_GAP);
         if self.candidate != Some(role) || self.last_sample.is_none() || missing_confirmation {
             self.candidate = Some(role);
             self.candidate_since = now;
         }
 
-        if wants_dim != self.target_dim {
+        if wanted != self.target {
             let confirm = self.candidate_since + Self::dwell(wants_dim);
             if now >= confirm {
                 // Anchor the transition at the confirmed deadline rather than
@@ -131,8 +138,8 @@ impl TextFade {
                 // actual value, not at a canned endpoint.
                 let start = confirm.max(self.last_sample.unwrap_or(now)).min(now);
                 self.advance(start);
-                let target = f64::from(if wants_dim { DIM } else { FULL });
-                self.target_dim = wants_dim;
+                let target = f64::from(wanted);
+                self.target = wanted;
                 self.ramp = if (self.value - target).abs() <= f64::EPSILON {
                     None
                 } else {
@@ -163,8 +170,8 @@ impl TextFade {
             return None;
         }
         let confirm = self.candidate.and_then(|role| {
-            let dim = role == CursorTextRole::Text;
-            (dim != self.target_dim).then_some(self.candidate_since + Self::dwell(dim))
+            let wanted = role.target();
+            (wanted != self.target).then_some(self.candidate_since + Self::dwell(wanted < self.target))
         });
         let ramp = self.ramp.map(|ramp| (now + TRANSITION_INTERVAL).min(ramp.until()));
         match (confirm, ramp) {
@@ -259,6 +266,21 @@ mod tests {
             }
             assert_eq!(f.next_deadline(10.0), None);
         }
+    }
+
+    #[test]
+    fn candidate_overlap_ramps_to_twelve_percent_and_restores_standard_text() {
+        let mut f=TextFade::default();
+        drive(&mut f,Text,0.,0.5,120);
+        assert_eq!(f.factor_byte(),DIM);
+        drive(&mut f,CandidateOverlap,0.5,1.,120);
+        assert_eq!(f.factor_byte(),CANDIDATE_DIM);
+        assert_eq!(f.alpha(255),30);
+        drive(&mut f,Text,1.,1.6,120);
+        assert_eq!(f.factor_byte(),DIM);
+        drive(&mut f,Other,1.6,2.2,120);
+        assert_eq!(f.factor_byte(),FULL);
+        assert_eq!(f.next_deadline(2.2),None);
     }
 
     #[test]

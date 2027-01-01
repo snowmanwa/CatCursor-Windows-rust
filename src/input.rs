@@ -186,6 +186,12 @@ impl InputState {
         if !self.enhanced{return self.apply_legacy(event,now,cursor);}
         self.apply_enhanced(event.primary_buttons(swapped),now,cursor,dpi_factor(dpi),double_window(double_click_seconds))
     }
+    /// Opt-in contextual drag honors the logical primary button even when
+    /// legacy click timing is retained. The ordinary/classic path is untouched.
+    pub(crate) fn apply_contextual_legacy_buttons(&mut self,event:InputEvent,now:f64,cursor:(i32,i32),swapped:bool)->InputEffects{
+        debug_assert!(!self.enhanced);
+        self.apply_legacy(event.primary_buttons(swapped),now,cursor)
+    }
     pub fn sample_with_context(&mut self,cursor:(i32,i32),now:f64,dpi:f64,left_pressed:Option<bool>)->InputEffects{
         if !self.enhanced{return self.sample_legacy(cursor,left_pressed);}
         let mut e=InputEffects::default();if self.paused{return e;}

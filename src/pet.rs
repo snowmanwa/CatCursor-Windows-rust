@@ -1,6 +1,6 @@
 //! Pure Rust pet assembly: procedural frames, native GDI DIB presentation, motion and audio.
 //! No C++ handle, C ABI renderer, prebuilt sprite binary, or embedded JavaScript.
-use crate::{audio_native::AudioPlayer,cache::FrameCache,config::Settings,host::{self,H,Point},motion::{Motion,Screen,Draw,SoundCue,TightFollow,MotionFrames,SettledFrame,ReuseSettled},render::{Frame,dib_extent},text_fade::{TextFade,CursorTextRole,sample_cursor_role}};
+use crate::{audio_native::AudioPlayer,cache::FrameCache,config::Settings,host::{self,H,Point},motion::{Motion,Screen,Draw,SoundCue,TightFollow,MotionFrames,SettledFrame,ReuseSettled},render::{Frame,dib_extent},text_fade::{TextFade,CursorTextRole,sample_cursor_role},input_context::ScreenRect};
 pub use crate::cache::BakeStatus;
 use std::{mem::size_of,ptr::{null_mut,copy_nonoverlapping},rc::Rc};
 #[derive(Default,Clone,Copy)] pub struct PetState{pub x:i32,pub y:i32,pub drag:i32,pub dpi:f64}
@@ -90,8 +90,12 @@ impl Pet{
   let old=self.settings;if old==*s{return Ok(())}
   let target_changed=old.coat!=s.coat||old.size!=s.size;
   let motion_changed=old.coat!=s.coat||old.tight_options()!=s.tight_options();
-  if old.enhanced_interaction!=s.enhanced_interaction{if !s.enhanced_interaction{self.clear_text(host::now())?;}else{self.fade.reset();self.fade_deadline=None;self.last_role_sample=None;self.fade_suspended_no_dib=false;}self.motion.set_enhanced(s.enhanced_interaction);}
-  if target_changed&&s.enhanced_interaction{self.motion.reset_enhanced();self.fade.reset();self.fade_deadline=None;self.last_role_sample=None;self.fade_suspended_no_dib=false;}
+  if old.enhanced_interaction!=s.enhanced_interaction||old.advanced_text_avoidance!=s.advanced_text_avoidance{
+   if !(s.enhanced_interaction||s.advanced_text_avoidance)||old.advanced_text_avoidance!=s.advanced_text_avoidance{self.clear_text(host::now())?;}else{self.fade.reset();self.fade_deadline=None;self.last_role_sample=None;self.fade_suspended_no_dib=false;}
+  }
+  if old.enhanced_interaction!=s.enhanced_interaction{self.motion.set_enhanced(s.enhanced_interaction);}
+  if target_changed&&s.enhanced_interaction{self.motion.reset_enhanced();}
+  if target_changed&&(s.enhanced_interaction||s.advanced_text_avoidance){self.fade.reset();self.fade_deadline=None;self.last_role_sample=None;self.fade_suspended_no_dib=false;}
   // Cancel stale work immediately, including settings edits while paused.
   // The next active render requests the real exact DPI/size target. Inactive
   // edits do not create a stale worker for the previous display or animal.
@@ -108,28 +112,32 @@ impl Pet{
   Ok(())
  }
  fn cue(&mut self,s:SoundCue){if s.stop_happy{self.audio.stop_happy();}if s.start_happy&&self.settings.sounds&&self.audible{self.audio.turn(self.settings.coat,2.6);}}
- pub fn render(&mut self,p:(i32,i32),t:f64,dt:f64)->Result<f64,String>{let sc=screen(self.motion.placement_screen_point(p,t,self.settings.size));if self.settings.baked{self.cache.set_target(self.settings.coat,sc.scale(self.settings.size));}let settings=self.settings;let cache=&mut self.cache;let step=self.motion.tick_with_frames(p,t,dt,sc,settings.coat,settings.size,settings.opacity,settings.sounds&&self.audible,&mut ReuseSettled{supply:&mut *cache,settled:self.settled.as_ref()})?;self.settled_reused=self.settled.as_ref().is_some_and(|s|s.same_draw(&step.cat));self.settled=if step.period==0.&&step.yarn.is_none(){SettledFrame::from_draw(&step.cat)}else{None};cache.set_sleep_cache(self.motion.deep_sleep());self.cue(step.cues);self.prepare_fade_for_draw(step.period);self.present_cat(&step.cat,step.period==0.)?;if let Some(yarn)=step.yarn{let was_hidden=!self.yarn.shown;if settings.enhanced_interaction&&!self.fade_suspended_no_dib{self.yarn.show_alpha(&yarn,false,self.fade.alpha(yarn.alpha))?;}else{self.yarn.show(&yarn,false)?;}if was_hidden{unsafe{SetWindowPos(self.cat.hwnd,-1isize as H,0,0,0,0,0x1|0x2|0x10|0x200);}}}else{self.yarn.hide();}Ok(step.period)}
+ pub fn render(&mut self,p:(i32,i32),t:f64,dt:f64)->Result<f64,String>{let sc=screen(self.motion.placement_screen_point(p,t,self.settings.size));if self.settings.baked{self.cache.set_target(self.settings.coat,sc.scale(self.settings.size));}let settings=self.settings;let cache=&mut self.cache;let step=self.motion.tick_with_frames(p,t,dt,sc,settings.coat,settings.size,settings.opacity,settings.sounds&&self.audible,&mut ReuseSettled{supply:&mut *cache,settled:self.settled.as_ref()})?;self.settled_reused=self.settled.as_ref().is_some_and(|s|s.same_draw(&step.cat));self.settled=if step.period==0.&&step.yarn.is_none(){SettledFrame::from_draw(&step.cat)}else{None};cache.set_sleep_cache(self.motion.deep_sleep());self.cue(step.cues);self.prepare_fade_for_draw(step.period);self.present_cat(&step.cat,step.period==0.)?;if let Some(yarn)=step.yarn{let was_hidden=!self.yarn.shown;if (settings.enhanced_interaction||settings.advanced_text_avoidance)&&!self.fade_suspended_no_dib{self.yarn.show_alpha(&yarn,false,self.fade.alpha(yarn.alpha))?;}else{self.yarn.show(&yarn,false)?;}if was_hidden{unsafe{SetWindowPos(self.cat.hwnd,-1isize as H,0,0,0,0,0x1|0x2|0x10|0x200);}}}else{self.yarn.hide();}Ok(step.period)}
  // Legacy zero-period sleep may deliberately discard an oversized frame
  // and DIB. Present undecayed user alpha BEFORE release; if the backing
  // pixels are no longer available, a stationary text role must not dim it.
  fn prepare_fade_for_draw(&mut self,period:f64){
-  if !self.settings.enhanced_interaction{return}
+  if !self.settings.enhanced_interaction&&!self.settings.advanced_text_avoidance{return}
   self.fade_suspended_no_dib=period==0.&&self.settled.is_none();
   if self.fade_suspended_no_dib{self.fade.reset();self.fade_deadline=None;self.last_role_sample=None;self.cat.forget_fade();self.yarn.forget_fade();}
  }
- fn present_cat(&mut self,d:&Draw,exact:bool)->Result<(),String>{if self.settings.enhanced_interaction&&!self.fade_suspended_no_dib{self.cat.show_alpha(d,exact,self.fade.alpha(d.alpha))}else{self.cat.show(d,exact)}}
+ fn present_cat(&mut self,d:&Draw,exact:bool)->Result<(),String>{if (self.settings.enhanced_interaction||self.settings.advanced_text_avoidance)&&!self.fade_suspended_no_dib{self.cat.show_alpha(d,exact,self.fade.alpha(d.alpha))}else{self.cat.show(d,exact)}}
  pub(crate) fn set_orbit_blocked(&mut self,blocked:bool,t:f64){self.motion.set_orbit_blocked(blocked,t);}
  pub(crate) fn cancel_orbit(&mut self,t:f64){self.motion.cancel_orbit(t);}
  pub(crate) fn next_fade_deadline(&self)->Option<f64>{self.fade_deadline}
- pub(crate) fn observe_text(&mut self,t:f64,present:bool)->Result<(),String>{
-  if !self.settings.enhanced_interaction||self.fade_suspended_no_dib{return Ok(())}
+ pub(crate) fn observe_text(&mut self,t:f64,present:bool)->Result<(),String>{self.observe_text_with(t,present,None)}
+ /// Only the optional local context adapter supplies a role here. Otherwise
+ /// the original I-beam-only Win32 sampler and cadence are preserved.
+ pub(crate) fn observe_text_context(&mut self,t:f64,present:bool,role:CursorTextRole)->Result<(),String>{self.observe_text_with(t,present,Some(role))}
+ fn observe_text_with(&mut self,t:f64,present:bool,role:Option<CursorTextRole>)->Result<(),String>{
+  if !(self.settings.enhanced_interaction||self.settings.advanced_text_avoidance)||self.fade_suspended_no_dib{return Ok(())}
   // Do not poll a stable, fully visible normal pointer at render frequency.
   // Confirmations/ramps use their fresh deadlines; stable dimmed text keeps
   // quicker restoration sampling without caching system cursor handles.
   let sample_gap=if self.fade_deadline.is_none()&&self.fade.factor_byte()==255{1./16.}else{1./30.};
   if !self.fade_deadline.is_some_and(|d|t>=d)&&self.last_role_sample.is_some_and(|last|t>=last&&t-last<sample_gap){return Ok(())}self.last_role_sample=Some(t);
   // Only an actual visible standard I-beam role; other cursors are safe no-ops.
-  let changed=self.fade.update(true,sample_cursor_role(),t);self.fade_deadline=self.fade.next_deadline(t);
+  let changed=self.fade.update(true,role.unwrap_or_else(sample_cursor_role),t);self.fade_deadline=self.fade.next_deadline(t);
   if changed&&present{self.cat.recompose(&self.fade)?;self.yarn.recompose(&self.fade)?;}Ok(())
  }
  pub(crate) fn clear_text(&mut self,t:f64)->Result<(),String>{let changed=self.fade.update(false,CursorTextRole::Unavailable,t);self.fade_deadline=None;self.last_role_sample=None;self.fade_suspended_no_dib=false;if changed{self.cat.recompose(&self.fade)?;self.yarn.recompose(&self.fade)?;}self.cat.forget_fade();self.yarn.forget_fade();Ok(())}
@@ -137,6 +145,12 @@ impl Pet{
  pub fn screen_key(&self)->Option<usize>{self.motion.screen_key()}
  pub fn play(&mut self,action:i32,t:f64){if let Some(cue)=self.motion.trigger(action,t){self.cue(cue);}}
  pub fn drag(&mut self,d:bool,t:f64){self.motion.set_drag(d,t);}
+ pub(crate) fn set_contextual_drag(&mut self,reach:bool){self.motion.set_contextual_drag(reach);}
+ /// Geometry of only our displayed layers; no foreign window contents are inspected.
+ pub(crate) fn visible_context_bounds(&self)->Option<ScreenRect>{
+  fn bounds(layer:&Layer)->Option<ScreenRect>{if !layer.shown{return None;}let(x,y,_)=layer.last?;let(w,h)=layer.shown_crop?;Some(ScreenRect{left:x,top:y,right:x.saturating_add(w as i32),bottom:y.saturating_add(h as i32)})}
+  match(bounds(&self.cat),bounds(&self.yarn)){(Some(a),Some(b))=>Some(ScreenRect{left:a.left.min(b.left),top:a.top.min(b.top),right:a.right.max(b.right),bottom:a.bottom.max(b.bottom)}),(Some(r),None)|(None,Some(r))=>Some(r),_=>None}
+ }
  pub fn reset(&mut self){self.fade.reset();self.fade_deadline=None;self.last_role_sample=None;self.fade_suspended_no_dib=false;self.settled=None;self.cache.set_sleep_cache(false);self.cache.end_gait_transition();self.motion.reset_screen();self.cat.reset();self.yarn.hide();self.yarn.reset();}
  // Retain exactly the displayed immutable legacy sleep frame and its DIB
  // within a 1 MiB combined cap; discard the rest of the realtime LRU.
