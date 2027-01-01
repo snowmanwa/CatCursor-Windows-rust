@@ -59,14 +59,22 @@ fn dialog(heading:&str,content:&str,choices:&[(i32,&str)],context:&DialogContext
     unsafe{TaskDialogIndirect(&cfg,Some(&mut selected),None,None)}.ok()?;
     Some(selected)
 }
-fn browser(release:&Release){
-    let url=release.url();
-    // Re-parse the exact known repository path before dispatch. Never open
-    // a URL from the asset metadata or a CDN redirect.
-    if updates::release_from_redirect(302,&url).as_ref()!=Some(release){return;}
+fn browser(english:bool,release:&Release,cancel:&AtomicBool){
+    // A cached notification's name can become stale after a repository
+    // rename or reuse. Re-resolve the same selected stable tag + pinned
+    // numerical CDN identity at the user's click. Never dispatch a stale URL,
+    // arbitrary Location, or a URL from metadata/notes.
+    let fresh=updates::fetch_latest_now(&||!cancel.load(Ordering::Acquire));
+    let Some(fresh)=fresh.filter(|r|r.tag()==release.tag())else{
+        message(english,tr(english,"The official release page could not be verified or the selected version changed. Please check for updates again.","无法确认官方发布页，或所选版本已变化。请重新检查更新。"),cancel);return
+    };
+    if cancel.load(Ordering::Acquire){return}
+    let url=fresh.url();
+    if updates::release_from_redirect(302,&url).as_ref()!=Some(&fresh){return;}
     let url=wide(&url);let op=wide("open");
     unsafe{crate::host::ShellExecuteW(std::ptr::null_mut(),op.as_ptr(),url.as_ptr(),std::ptr::null(),std::ptr::null(),1);}
 }
+
 fn message(english:bool,text:&str,cancel:&AtomicBool){if !cancel.load(Ordering::Acquire){
     let c=DialogContext{cancel,progress:None,closing:Cell::new(false)};
     let _=dialog(tr(english,"Update status","更新状态"),text,&[(LATER,tr(english,"Close","关闭"))],&c);
@@ -78,7 +86,7 @@ fn failure(english:bool,release:&Release,text:&str,cancel:&AtomicBool){
     let choice=dialog(tr(english,"Could not prepare the update","无法准备更新"),&text,&[(BROWSER,tr(english,"Open release page","打开发布页")),(LATER,tr(english,"Close","关闭"))],&ctx);
     if !cancel.load(Ordering::Acquire){
         let open=choice==Some(BROWSER)||choice.is_none()&&unsafe{crate::host::MessageBoxW(std::ptr::null_mut(),wide(&format!("{}\n\n{}",text,tr(english,"Open the official release page?","是否打开官方下载页？"))).as_ptr(),wide("ChasePaw").as_ptr(),0x04|0x40|0x100)==6};
-        if open{browser(release);}
+        if open{browser(english,release,cancel);}
     }
 }
 fn format_notes(notes:&str)->String{
@@ -107,8 +115,11 @@ fn download(english:bool,release:&Release,asset:Asset,cancel:Arc<AtomicBool>)->O
     if cancel.load(Ordering::Acquire){return None;}
     match result{Ok(stage)=>Some(Prepared{stage,asset}),Err(e)=>{failure(english,release,&e,&cancel);None}}
 }
-fn workflow(english:bool,release:Option<Release>,manual:bool,cancel:Arc<AtomicBool>)->Option<Prepared>{
-    let release=match release.or_else(||updates::fetch_latest_now(&||!cancel.load(Ordering::Acquire))){
+fn workflow(english:bool,_cached_release:Option<Release>,manual:bool,cancel:Arc<AtomicBool>)->Option<Prepared>{
+    // Existing due-date and notification cache stay compatible (tag-only).
+    // The user-facing update path must resolve the canonical name and pinned
+    // identity anew. Never open a cached slug, particularly after migration.
+    let release=match updates::fetch_latest_now(&||!cancel.load(Ordering::Acquire)){
         Some(r)=>r,None=>{if manual{message(english,tr(english,"Could not check for updates. Please retry later.","暂时无法检查更新，请稍后重试。"),&cancel);}return None}
     };
     if cancel.load(Ordering::Acquire){return None;}
@@ -126,7 +137,7 @@ fn workflow(english:bool,release:Option<Release>,manual:bool,cancel:Arc<AtomicBo
         (BROWSER,tr(english,"Open release page","打开发布页")),
         (LATER,tr(english,"Remind me later","稍后提醒"))],&context);
     if cancel.load(Ordering::Acquire){return None;}
-    match choice{Some(DOWNLOAD)=>download(english,&release,asset,cancel),Some(BROWSER)=>{browser(&release);None},None=>{failure(english,&release,tr(english,"Native update dialog is unavailable.","系统更新窗口不可用。"),&cancel);None},_=>None}
+    match choice{Some(DOWNLOAD)=>download(english,&release,asset,cancel),Some(BROWSER)=>{browser(english,&release,&cancel);None},None=>{failure(english,&release,tr(english,"Native update dialog is unavailable.","系统更新窗口不可用。"),&cancel);None},_=>None}
 }
 struct Shared{closed:bool,busy:bool,ready:Option<Prepared>,cancel:Arc<AtomicBool>,manual:bool}
 impl Shared{

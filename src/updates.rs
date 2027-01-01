@@ -1,7 +1,8 @@
 //! Opt-in/out background update notifications for this Rust fork.
-//! The only network operation is a bodyless HTTPS GET of the fixed GitHub
-//! releases/latest endpoint. No redirects are followed, credentials/cookies
-//! are disabled, no version, preferences, mouse or audio data is submitted.
+//! Bodyless HTTPS GETs of fixed GitHub latest/asset endpoints only. A bounded
+//! old-name-to-new-name redirect is allowed; a pinned GitHub release CDN
+//! repository ID must prove identity before notifying. No OS redirects,
+//! credentials/cookies, version/preferences, mouse or audio data are submitted.
 //! This checker does not download or install anything. The separate,
 //! user-initiated update UI handles metadata, download and safe installation.
 use std::{
@@ -14,9 +15,25 @@ use std::{
 };
 
 pub const REPO: &str = "snowmanwa/CatCursor-Windows-rust";
+pub const NEW_REPO: &str = "snowmanwa/ChasePaw";
+pub(crate) const REPO_ID: &str = "1516715242";
 pub const RELEASE_LATEST: &str = "/snowmanwa/CatCursor-Windows-rust/releases/latest";
+const NEW_LATEST: &str = "/snowmanwa/ChasePaw/releases/latest";
 const TAG_PATH: &str = "/snowmanwa/CatCursor-Windows-rust/releases/tag/";
 const TAG_URL: &str = "https://github.com/snowmanwa/CatCursor-Windows-rust/releases/tag/";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RepoSlug { Old, New }
+impl RepoSlug {
+    pub(crate) const BOTH: [Self;2] = [Self::Old, Self::New];
+    pub(crate) fn full(self) -> &'static str { match self { Self::Old=>REPO, Self::New=>NEW_REPO } }
+    pub(crate) fn from_full(s:&str)->Option<Self>{match s{REPO=>Some(Self::Old),NEW_REPO=>Some(Self::New),_=>None}}
+    pub(crate) fn latest(self)->&'static str{match self{Self::Old=>RELEASE_LATEST,Self::New=>NEW_LATEST}}
+    pub(crate) fn asset(self,tag:&str,name:&str)->String{format!("/{}/releases/download/{tag}/{name}",self.full())}
+    pub(crate) fn tag_path(self,tag:&str)->String{format!("/{}/releases/tag/{tag}",self.full())}
+    fn bit(self)->u8{match self{Self::Old=>1,Self::New=>2}}
+    fn may_move(self,to:Self)->bool{self==Self::Old&&to==Self::New}
+}
 pub const INSTALLED_VERSION: &str = match option_env!("CARGO_PKG_VERSION") {
     Some(v) => v,
     None => "0.9.0", // Standalone source-test harness only.
@@ -61,31 +78,132 @@ pub fn is_newer(installed: &str, tag: &str) -> bool {
 pub struct Release {
     tag: String,
     version: Version,
+    repo: RepoSlug,
 }
 impl Release {
-    fn from_tag(tag: &str) -> Option<Self> {
-        let version = Version::parse(tag)?;
-        Some(Self { tag: tag.to_owned(), version })
+    // The existing disk state deliberately remains tag-only. Its slug is not
+    // identity evidence: the update UI must resolve a fresh verified release.
+    fn from_tag(tag: &str) -> Option<Self> { Self::from_repo_tag(RepoSlug::Old,tag) }
+    fn from_repo_tag(repo:RepoSlug,tag:&str)->Option<Self>{
+        let version=Version::parse(tag)?;
+        Some(Self{tag:tag.to_owned(),version,repo})
     }
     pub fn tag(&self) -> &str { &self.tag }
-    pub fn url(&self) -> String { format!("{TAG_URL}{}", self.tag) }
+    pub(crate) fn repo(&self)->RepoSlug{self.repo}
+    pub fn url(&self) -> String { format!("https://github.com{}", self.repo.tag_path(&self.tag)) }
     pub fn newer_than(&self, installed: Version) -> bool { self.version > installed }
 }
 
-/// GitHub's /releases/latest redirects to its latest published, non-prerelease
-/// release. Accept only an exact numeric tag directly on our own repository.
-/// The returned URL is regenerated, never copied from untrusted Location.
-pub fn release_from_redirect(status: u32, location: &str) -> Option<Release> {
-    if !matches!(status, 301 | 302 | 303 | 307 | 308) || location.len() > 1024 {
-        return None;
+// Accept only the fixed HTTPS origin or an absolute path on that origin.
+pub(crate) fn redirect_status(status:u32)->bool{matches!(status,301|302|303|307|308)}
+pub(crate) fn trusted_path<'a>(location:&'a str,host:&str,max:usize)->Option<&'a str>{
+    if location.len()>max||location.bytes().any(|b|b<0x20&&b!=b'\t'||b==0x7f){return None}
+    let l=location.trim_matches([' ','\t']);
+    let p=if let Some(t)=l.strip_prefix("https://"){
+        let (authority,_)=t.split_once('/')?;
+        if authority!=host{return None}
+        &t[authority.len()..]
+    }else{l};
+    if !p.starts_with('/')||p.starts_with("//")||p.contains(['?','#','%','\\'])
+       ||!p.bytes().all(|b|(0x21..=0x7e).contains(&b)){return None}
+    Some(p)
+}
+
+/// Syntax only. Network callers must prove the matching repository ID, not
+/// trust a slug merely because it matches one of the two allowed names.
+pub fn release_from_redirect(status:u32,location:&str)->Option<Release>{
+    if !redirect_status(status){return None}
+    let path=trusted_path(location,"github.com",1024)?;
+    for repo in RepoSlug::BOTH{
+        let prefix=format!("/{}/releases/tag/",repo.full());
+        if let Some(tag)=path.strip_prefix(&prefix){return Release::from_repo_tag(repo,tag)}
     }
-    // Header optional horizontal whitespace is safe; line controls are not.
-    if location.bytes().any(|b| b < 0x20 && b != b'\t' || b == 0x7f) {
-        return None;
+    None
+}
+
+// Strict CDN parser shared by the checker and downloader. Do not open a
+// GitHub release asset body until its server-provided signed CDN path has the
+// original repository number. Only the existing two GitHub CDN hosts are valid.
+pub(crate) fn pinned_cdn_location(location:&str)->Option<(&str,&str)> {
+    if location.is_empty() || location.len() > 8192
+        || !location.bytes().all(|b| (0x21..=0x7e).contains(&b))
+        || location.contains(['#','\\']) { return None; }
+    let tail=location.strip_prefix("https://")?;
+    let slash=tail.find('/')?;
+    let host=&tail[..slash];
+    if !matches!(host, "release-assets.githubusercontent.com"|"objects.githubusercontent.com") { return None; }
+    let full=&tail[slash..];
+    let path=full.split_once('?').map_or(full,|(p,_)| p);
+    let mut segments=path.strip_prefix('/')?.split('/');
+    let kind=segments.next()?;
+    // GitHub currently emits both the unsuffixed and regional/bucket-suffixed
+    // release-asset routes. The unsuffixed route is verified on the existing
+    // official v0.9.1 EXE (2026-12-31, GET returned 302).
+    if kind!="github-production-release-asset" {
+        let suffix=kind.strip_prefix("github-production-release-asset-")?;
+        if suffix.is_empty() || suffix.len()>64 || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {return None;}
     }
-    let location = location.trim_matches([' ', '\t']);
-    let tag = location.strip_prefix(TAG_URL).or_else(|| location.strip_prefix(TAG_PATH))?;
-    Release::from_tag(tag)
+    let repo=segments.next()?;
+    let blob=segments.next()?;
+    if repo!=REPO_ID
+        || blob.is_empty() || blob.len()>128 || !blob.bytes().all(|b| b.is_ascii_hexdigit() || b==b'-')
+        || segments.next().is_some() { return None; }
+    Some((host,full))
+}
+
+
+// A source path may only change its repository slug *once*, old -> new.
+// The selected release tag and exact requested filename must never change.
+pub(crate) fn probe_official_asset<F>(mut repo:RepoSlug,tag:&str,name:&str,query:&mut F)->Option<(RepoSlug,String)>
+where F:FnMut(&str)->Option<(u32,String)> {
+    if Version::parse(tag).is_none()||name.is_empty()||name.len()>200||name=="."||name==".."
+       ||!name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'|b'_')){return None}
+    for _ in 0..2{
+        let (status,location)=query(&repo.asset(tag,name))?;
+        if !redirect_status(status){return None}
+        if pinned_cdn_location(&location).is_some(){return Some((repo,location))}
+        let path=trusted_path(&location,"github.com",1024)?;
+        if repo.may_move(RepoSlug::New)&&path==RepoSlug::New.asset(tag,name){repo=RepoSlug::New;}
+        else{return None}
+    }
+    None
+}
+
+fn probe_name(tag:&str)->String {
+    // The updater must find the official executable for its own running
+    // architecture, including x64 under ARM64 emulation.
+    let arch=if cfg!(target_arch="aarch64"){"arm64"}else{"x64"};
+    format!("CatCursor-Rust-{tag}-Windows-{arch}.exe")
+}
+
+/// The exact latest chain is bounded to the two compiled names. If an old
+/// name is reused or no longer resolves, independently try the other allowed
+/// name; never follow an arbitrary Location. A wrong CDN ID cannot notify.
+pub(crate) fn resolve_latest<F>(mut query:F)->Option<Release>
+where F:FnMut(&str)->Option<(u32,String)> {
+    let mut visited=0u8;
+    for initial in RepoSlug::BOTH{
+        let mut repo=initial;
+        for _ in 0..2{
+            if visited&repo.bit()!=0{break}
+            visited|=repo.bit();
+            let Some((status,location))=query(repo.latest())else{break};
+            if !redirect_status(status){break}
+            if let Some(r)=release_from_redirect(status,&location){
+                if r.repo!=repo&&!repo.may_move(r.repo){break}
+                // Direct old->new/tag is also a valid migration response.
+                // Probe in the final slug; do not trust a spoofed tag alone.
+                if let Some((proved,_))=probe_official_asset(r.repo,r.tag(),&probe_name(r.tag()),&mut query){
+                    return Release::from_repo_tag(proved,r.tag());
+                }
+                break
+            }
+            let Some(path)=trusted_path(&location,"github.com",1024)else{break};
+            if repo.may_move(RepoSlug::New)&&path==RepoSlug::New.latest(){repo=RepoSlug::New;}
+            else{break}
+        }
+    }
+    None
 }
 
 fn now_secs() -> u64 {
@@ -545,53 +663,37 @@ mod win {
         if !active() { return None; }
         let agent = wide("CatCursorRust");
         let session = Internet::from(api, unsafe { (api.open)(agent.as_ptr(), ACCESS_AUTOMATIC_PROXY, null(), null(), 0) })?;
-        if unsafe { (api.set_timeouts)(session.handle, 5000, 5000, 5000, 10000) } == 0 || !active() {
-            return None;
-        }
-        let server = wide("github.com");
-        let connection = Internet::from(api, unsafe { (api.connect)(session.handle, server.as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0) })?;
-        if !active() { return None; }
-        let verb = wide("GET");
-        let path = wide(RELEASE_LATEST);
-        let request = Internet::from(api, unsafe {
-            (api.open_request)(connection.handle, verb.as_ptr(), path.as_ptr(), null(), null(), null(), FLAG_SECURE)
-        })?;
-        // Fail closed: no redirect following, HTTP downgrade, authentication,
-        // cookies, or certificate validation bypass.
-        if !request.option(OPTION_REDIRECT_POLICY, REDIRECT_POLICY_NEVER)
-            || !request.option(OPTION_DISABLE_FEATURE, DISABLE_COOKIES | DISABLE_REDIRECTS | DISABLE_AUTHENTICATION)
-            || !active()
-        { return None; }
-        let header = wide("Accept: text/html\r\n");
-        if unsafe { (api.send_request)(request.handle, header.as_ptr(), (header.len()-1) as u32, null_mut(), 0, 0, 0) } == 0
-            || !active()
-            || unsafe { (api.receive_response)(request.handle, null_mut()) } == 0
-            || !active()
-        { return None; }
-        let mut status = 0u32;
-        let mut length = 4u32;
-        if unsafe {
-            (api.query_headers)(request.handle, QUERY_STATUS_CODE | QUERY_FLAG_NUMBER, null(),
-                (&mut status as *mut u32).cast(), &mut length, null_mut())
-        } == 0 || length != 4 || !matches!(status,301|302|303|307|308) {
-            return None;
-        }
-        let mut buffer = [0u16;1024];
-        let mut bytes = (buffer.len()*2) as u32;
-        if unsafe {
-            (api.query_headers)(request.handle, QUERY_LOCATION, null(), buffer.as_mut_ptr().cast(), &mut bytes, null_mut())
-        } == 0 || bytes % 2 != 0 || bytes as usize > buffer.len()*2 {
-            return None;
-        }
-        // WinHTTP documents bytes excluding the UTF-16 NUL terminator. Accept
-        // one trailing NUL if supplied, but never ignore an embedded NUL/suffix.
-        let units = &buffer[..bytes as usize/2];
-        let units = units.strip_suffix(&[0u16]).unwrap_or(units);
-        if units.is_empty() || units.contains(&0) || !active() { return None; }
-        let location = String::from_utf16(units).ok()?;
-        // No response body is read. The parser still allows only our exact
-        // numeric stable tag, and rebuilds the final safe URL itself.
-        release_from_redirect(status, &location)
+        if unsafe { (api.set_timeouts)(session.handle, 5000,5000,5000,10000) } == 0 || !active(){return None}
+        let start=std::time::Instant::now();
+        let allowed=||active()&&start.elapsed()<=Duration::from_secs(40);
+        // resolve_latest uses only the known GitHub origin and exact paths.
+        // Probe the CDN Location header without fetching the executable/body.
+        resolve_latest(|path|query_redirect(&session,path,&allowed))
+    }
+
+    fn query_redirect(session:&Internet<'_>,path:&str,active:&dyn Fn()->bool)->Option<(u32,String)> {
+        if !active(){return None}
+        let api=session.api;
+        let server=wide("github.com");
+        let connection=Internet::from(api,unsafe{(api.connect)(session.handle,server.as_ptr(),INTERNET_DEFAULT_HTTPS_PORT,0)})?;
+        if !active(){return None}
+        let verb=wide("GET");
+        let path=wide(path);
+        let request=Internet::from(api,unsafe{(api.open_request)(connection.handle,verb.as_ptr(),path.as_ptr(),null(),null(),null(),FLAG_SECURE)})?;
+        if !request.option(OPTION_REDIRECT_POLICY,REDIRECT_POLICY_NEVER)
+            ||!request.option(OPTION_DISABLE_FEATURE,DISABLE_COOKIES|DISABLE_REDIRECTS|DISABLE_AUTHENTICATION)
+            ||!active(){return None}
+        let header=wide("Accept: text/html\r\n");
+        if unsafe{(api.send_request)(request.handle,header.as_ptr(),(header.len()-1)as u32,null_mut(),0,0,0)}==0
+            ||!active()||unsafe{(api.receive_response)(request.handle,null_mut())}==0||!active(){return None}
+        let mut status=0u32;let mut length=4u32;
+        if unsafe{(api.query_headers)(request.handle,QUERY_STATUS_CODE|QUERY_FLAG_NUMBER,null(),(&mut status as*mut u32).cast(),&mut length,null_mut())}==0||length!=4{return None}
+        if !redirect_status(status){return Some((status,String::new()))}
+        let mut buffer=[0u16;8193];let mut bytes=(buffer.len()*2)as u32;
+        if unsafe{(api.query_headers)(request.handle,QUERY_LOCATION,null(),buffer.as_mut_ptr().cast(),&mut bytes,null_mut())}==0||bytes%2!=0||bytes as usize>buffer.len()*2{return None}
+        let units=&buffer[..bytes as usize/2];let units=units.strip_suffix(&[0u16]).unwrap_or(units);
+        if units.is_empty()||units.contains(&0)||!active(){return None}
+        Some((status,String::from_utf16(units).ok()?))
     }
 
     #[cfg(test)]
@@ -612,12 +714,13 @@ mod win {
             Close(usize),
         }
         struct Trace {
-            calls: Vec<Call>, status:u32, location:Vec<u16>,
+            calls: Vec<Call>, status:u32, location:Vec<u16>, asset_request:bool, asset_location:Vec<u16>,
             bad_option:Option<u32>, bad_close:Option<usize>, cancel_on_receive:bool, active:bool,
         }
         impl Default for Trace {
             fn default()->Self{Self{calls:Vec::new(),status:302,
                 location:format!("{TAG_URL}v99999.1.0").encode_utf16().collect(),
+                asset_request:false,asset_location:"https://release-assets.githubusercontent.com/github-production-release-asset/1516715242/abcd?sig=fixture".encode_utf16().collect(),
                 bad_option:None,bad_close:None,cancel_on_receive:false,active:true}}
         }
         thread_local! { static TRACE: RefCell<Trace> = RefCell::new(Trace::default()); }
@@ -639,7 +742,7 @@ mod win {
             TRACE.with(|t|t.borrow_mut().calls.push(Call::Connect(h as usize,read_wide(server),port,reserved)));2usize as H
         }
         unsafe extern "system" fn m_request(h:H,verb:*const u16,path:*const u16,version:*const u16,referrer:*const u16,accept:*const *const u16,flags:u32)->H{
-            TRACE.with(|t|t.borrow_mut().calls.push(Call::Request(h as usize,read_wide(verb),read_wide(path),version.is_null()&&referrer.is_null()&&accept.is_null(),flags)));3usize as H
+            TRACE.with(|t|{let mut t=t.borrow_mut();let path=read_wide(path);t.asset_request=path.contains("/releases/download/");t.calls.push(Call::Request(h as usize,read_wide(verb),path,version.is_null()&&referrer.is_null()&&accept.is_null(),flags));});3usize as H
         }
         unsafe extern "system" fn m_option(h:H,option:u32,p:*const c_void,len:u32)->i32{
             if p.is_null()||len!=4{return 0}
@@ -659,10 +762,11 @@ mod win {
                         if *len<4{return 0}buf.cast::<u32>().write_unaligned(t.status);*len=4;1
                     },
                     QUERY_LOCATION=>{
-                        let bytes=t.location.len()*2;
+                        let location=if t.asset_request{&t.asset_location}else{&t.location};
+                        let bytes=location.len()*2;
                         if bytes+2>*len as usize{return 0}
-                        std::ptr::copy_nonoverlapping(t.location.as_ptr(),buf.cast::<u16>(),t.location.len());
-                        *buf.cast::<u16>().add(t.location.len())=0;*len=bytes as u32;1
+                        std::ptr::copy_nonoverlapping(location.as_ptr(),buf.cast::<u16>(),location.len());
+                        *buf.cast::<u16>().add(location.len())=0;*len=bytes as u32;1
                     },
                     _=>0,
                 }
@@ -711,6 +815,13 @@ mod win {
                 Call::Receive(3,true),
                 Call::Query(3,QUERY_STATUS_CODE|QUERY_FLAG_NUMBER),
                 Call::Query(3,QUERY_LOCATION),
+                Call::Close(3),Call::Close(2),
+                Call::Connect(1,"github.com".into(),443,0),
+                Call::Request(2,"GET".into(),RepoSlug::Old.asset("v99999.1.0",&probe_name("v99999.1.0")),true,FLAG_SECURE),
+                Call::Option(3,OPTION_REDIRECT_POLICY,REDIRECT_POLICY_NEVER),
+                Call::Option(3,OPTION_DISABLE_FEATURE,DISABLE_COOKIES|DISABLE_REDIRECTS|DISABLE_AUTHENTICATION),
+                Call::Send(3,"Accept: text/html\r\n".into(),19,true,0,0,0),
+                Call::Receive(3,true),Call::Query(3,QUERY_STATUS_CODE|QUERY_FLAG_NUMBER),Call::Query(3,QUERY_LOCATION),
                 Call::Close(3),Call::Close(2),Call::Close(1),
             ]);
         }
@@ -796,6 +907,57 @@ mod tests {
         assert_eq!(release_from_redirect(200,&expected.url()),None);
         assert_eq!(release_from_redirect(304,&expected.url()),None);
         assert_eq!(release_from_redirect(302,&"x".repeat(1025)),None);
+    }
+    #[test]
+    fn migrated_latest_routes_and_identity_proof() {
+        let tag="v1.3.1";
+        let name=probe_name(tag);
+        let old_asset=RepoSlug::Old.asset(tag,&name);
+        let new_asset=RepoSlug::New.asset(tag,&name);
+        let old_tag=RepoSlug::Old.tag_path(tag);
+        let new_tag=RepoSlug::New.tag_path(tag);
+        let good="https://release-assets.githubusercontent.com/github-production-release-asset/1516715242/abcde?sig=fixture";
+        let evil=good.replace(REPO_ID,"900001");
+        let routes=|table:Vec<(String,u32,String)>|{
+            let mut asked=Vec::new();
+            let r=resolve_latest(|p|{
+                asked.push(p.to_owned());
+                table.iter().find(|(path,_,_)|path==p).map(|(_,status,l)|(*status,l.clone()))
+            });
+            (r,asked)
+        };
+        let (r,asked)=routes(vec![(RELEASE_LATEST.into(),302,old_tag.clone()),(old_asset.clone(),302,good.into())]);
+        assert_eq!(r.unwrap().repo(),RepoSlug::Old);assert_eq!(asked,[RELEASE_LATEST.to_owned(),old_asset.clone()]);
+        let (r,asked)=routes(vec![(RELEASE_LATEST.into(),301,format!("https://github.com{NEW_LATEST}")),(NEW_LATEST.into(),302,new_tag.clone()),(new_asset.clone(),302,good.into())]);
+        assert_eq!(r.unwrap().url(),format!("https://github.com{new_tag}"));
+        assert_eq!(asked,[RELEASE_LATEST.to_owned(),NEW_LATEST.to_owned(),new_asset.clone()]);
+        // GitHub may send old/latest directly to the new numeric release tag.
+        let (r,_)=routes(vec![(RELEASE_LATEST.into(),302,new_tag.clone()),(new_asset.clone(),302,good.into())]);
+        assert_eq!(r.unwrap().repo(),RepoSlug::New);
+        // A reused old slug is not identity evidence, even with a valid tag.
+        let (r,asked)=routes(vec![(RELEASE_LATEST.into(),302,old_tag.clone()),(old_asset.clone(),302,evil.clone()),(NEW_LATEST.into(),302,new_tag.clone()),(new_asset.clone(),302,good.into())]);
+        assert_eq!(r.unwrap().repo(),RepoSlug::New);assert_eq!(asked.len(),4);
+        for loc in [evil.clone(),"https://github.com.evil.invalid/snowmanwa/ChasePaw/releases/latest".into(),new_asset.replace(tag,"v9.0.0"),format!("{new_asset}?inject=1"),format!("https://github.com{new_asset}/extra")]{
+            let (r,_)=routes(vec![(RELEASE_LATEST.into(),302,old_tag.clone()),(old_asset.clone(),302,loc),(NEW_LATEST.into(),404,String::new())]);
+            assert!(r.is_none());
+        }
+        // Both names now point to the wrong numeric ID.
+        assert!(routes(vec![(RELEASE_LATEST.into(),302,old_tag.clone()),(old_asset,302,evil.clone()),(NEW_LATEST.into(),302,new_tag),(new_asset,302,evil)]).0.is_none());
+        // Self-loop / backwards rename is never followed.
+        let (r,asked)=routes(vec![(RELEASE_LATEST.into(),301,NEW_LATEST.into()),(NEW_LATEST.into(),301,RELEASE_LATEST.into())]);
+        assert!(r.is_none());assert_eq!(asked.len(),2);
+    }
+    #[test]
+    fn migration_asset_probe_never_reads_a_direct_body_or_wrong_path(){
+        let tag="v1.3.1";let name=probe_name(tag);let new=RepoSlug::New.asset(tag,&name);
+        let mut n=0;
+        let result=probe_official_asset(RepoSlug::Old,tag,&name,&mut |p|{n+=1;match n{
+            1=>Some((301,new.clone())),2=>{assert_eq!(p,new);Some((302,"https://objects.githubusercontent.com/github-production-release-asset/1516715242/abc?sig=x".into()))},_=>panic!("unbounded")
+        }});
+        assert_eq!(result.unwrap().0,RepoSlug::New);assert_eq!(n,2);
+        for (status,l) in [(200,String::new()),(302,RepoSlug::Old.asset(tag,&name)),(302,new.replace(tag,"v1.3.2")),(302,new.replace(&name,"other.exe")),(302,"http://objects.githubusercontent.com/github-production-release-asset/1516715242/abc".into())]{
+            assert!(probe_official_asset(RepoSlug::Old,tag,&name,&mut |_|Some((status,l.clone()))).is_none());
+        }
     }
     #[test]
     fn cache_throttle_success_failure_and_new_version() {
