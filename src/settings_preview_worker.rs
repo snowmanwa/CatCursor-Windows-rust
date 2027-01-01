@@ -367,7 +367,15 @@ fn from_worker(exe:&Path,timeout:u32)->WResult<WorkerThumbnails>{
     // The worker exited before any response bytes become visible to the UI.
     drop(worker);
     verify_response(mapping.view.bytes())?;
+    #[cfg(test)]
+    SUCCESSFUL_WORKERS.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
     Ok(WorkerThumbnails{mapping})
+}
+#[cfg(test)]
+static SUCCESSFUL_WORKERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+pub(crate) fn successful_workers_for_test()->usize {
+    SUCCESSFUL_WORKERS.load(std::sync::atomic::Ordering::SeqCst)
 }
 #[cfg(test)]
 fn test_exe()->Option<PathBuf> {
