@@ -1,0 +1,204 @@
+name: v1.4 motion focused regression (isolated QA)
+on:
+  push:
+    branches: [qa/v14-motion]
+permissions:
+  contents: read
+jobs:
+  motion:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '505ea3f57187e8cf7a12a6a2e49845de64d07205'
+          fetch-depth: 1
+      - name: Confirm exact candidate and append QA-only tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((git rev-parse HEAD) -ne '505ea3f57187e8cf7a12a6a2e49845de64d07205') {throw 'wrong source'}
+          rustc -vV
+          cargo -V
+          $probe=@'
+          #[cfg(test)]
+          mod v14_motion_contract {
+           use super::*;
+           struct Probe;
+           impl MotionFrames for Probe {fn frame(&mut self,_:u32,_:f64)->Result<Rc<Frame>,String>{
+            Ok(Rc::new(Frame::from_pixels(1,1,0,0,vec![0,0,0,255])?))
+           }}
+           fn rect(key:usize,left:i32,top:i32,right:i32,bottom:i32,dpi:f64)->Screen{Screen{key,left,top,right,bottom,dpi}}
+           fn screen_at(p:(i32,i32),a:Screen,b:Screen)->Screen{
+            let distance=|s:Screen|{let x=f64::from(p.0);let y=f64::from(p.1);let dx=(s.left as f64-x).max(0.).max(x-s.right as f64);let dy=(s.top as f64-y).max(0.).max(y-s.bottom as f64);dx.hypot(dy)};
+            if p.0>=b.left&&p.0<b.right&&p.1>=b.top&&p.1<b.bottom{return b}
+            if p.0>=a.left&&p.0<a.right&&p.1>=a.top&&p.1<a.bottom{return a}
+            if distance(a)<=distance(b){a}else{b}
+           }
+           fn draw<F:MotionFrames>(m:&mut Motion,f:&mut F,p:(i32,i32),t:f64,dt:f64,a:Screen,b:Screen,coat:u8,size:u16)->Step{
+            let target=screen_at(p,a,b);let anchor=m.placement_screen_point(p,t,size,target);let actual=screen_at(anchor,a,b);
+            m.tick_with_screens(p,t,dt,actual,target,coat,size,100,false,f).unwrap()
+           }
+           #[test]
+           fn simulated_mixed_dpi_crossings_keep_world_anchor_and_reach_destination(){
+            crate::initialize_asset_runtime().unwrap();
+            let mut cases=0;let mut max_step=0f64;
+            for hz in [30,60,120]{for coat in 0..15u8{for enhanced in [false,true]{
+             let a=rect(1,-1600,-100,0,1000,1.);let b=rect(2,0,-100,1920,1000,1.75);let dt=1./hz as f64;
+             let mut m=Motion::default();let mut f=Probe;m.set_enhanced(enhanced);m.configure(coat,TightFollow::default());
+             let mut q=draw(&mut m,&mut f,(-260,560),0.,dt,a,b,coat,78);
+             for i in 1..=hz{q=draw(&mut m,&mut f,(-260,560),i as f64*dt,dt,a,b,coat,78);}
+             let initial=(m.x,m.y);let mut prior=initial;
+             let mut actual_b=false;let mut moved=false;
+             for i in 1..=4*hz{
+              q=draw(&mut m,&mut f,(420,560),1.+i as f64*dt,dt,a,b,coat,78);
+              let step=(m.x-prior.0).hypot(m.y-prior.1);
+              if i==1{assert!(step<=8.0,"initial warp coat={coat} hz={hz} enhanced={enhanced} step={step}");}
+              assert!(step<=1400.*1.75*0.78*dt+12.,"world step coat={coat} hz={hz} {step}");
+              assert!(q.cat.x.is_finite()&&q.cat.y.is_finite());
+              max_step=max_step.max(step);prior=(m.x,m.y);actual_b|=m.screen_key()==Some(2);moved|=m.x>0.;
+             }
+             assert!(actual_b&&moved&&m.x>200.&&m.x<620.,"failed to reach second monitor coat={coat} hz={hz} enhanced={enhanced} ({},{})",m.x,m.y);
+             assert!(q.cat.scale==b.scale(78));
+             cases+=1;
+            }}}
+            for (a,b,p0,p1) in [(rect(1,-1280,-100,0,900,1.25),rect(2,0,-850,1400,100,2.),(-240,700),(620,-420)),
+                               (rect(1,-900,-1000,700,0,1.5),rect(2,-1000,0,500,1200,1.),(-650,-500),(-200,650))]{
+             // The offset horizontal case offers a narrow seam, so it specifically
+             // tests finite non-teleport fallback instead of assuming full visibility.
+             for coat in [0,2,13]{let mut m=Motion::default();let mut f=Probe;m.set_enhanced(true);let dt=1./60.;
+              for i in 0..60{draw(&mut m,&mut f,p0,i as f64*dt,dt,a,b,coat,55);}
+              let mut prior=(m.x,m.y);for i in 60..=420{draw(&mut m,&mut f,p1,i as f64*dt,dt,a,b,coat,55);let step=(m.x-prior.0).hypot(m.y-prior.1);assert!(step<80.,"offset/stacked jump {step}");prior=(m.x,m.y);}
+              assert_eq!(m.screen_key(),Some(2),"did not traverse offset/stacked pair coat={coat} ({},{})",m.x,m.y);
+              cases+=1;
+             }
+            }
+            println!("V14_CROSSING cases={cases} max_world_step_px={max_step:.4} actual_multimonitor=UNTESTED");
+           }
+           #[test]
+           fn five_rest_jitter_accumulates_and_wakes_only_outside_dead_zone(){
+            crate::initialize_asset_runtime().unwrap();let mut cases=0;
+            for hz in [30,60,120]{for dpi in [1.,1.5,2.]{for coat in [0,1,12,13,14]{
+             let sc=rect(1,-900,-700,1600,1000,dpi);let mut m=Motion::default();let mut f=Probe;let dt=1./hz as f64;
+             let p=(200,350);
+             for i in 0..(9*hz){draw(&mut m,&mut f,p,i as f64*dt,dt,sc,sc,coat,78);}
+             assert!(m.state.seated,"not seated coat {coat}");
+             let dx=(2.*dpi).floor()as i32;
+             for i in 0..hz{
+              let q=(p.0+if i%2==0{dx}else{-dx},p.1);
+              draw(&mut m,&mut f,q,9.+i as f64*dt,dt,sc,sc,coat,78);
+              assert!(m.state.seated&&!m.state.rejoining,"jitter woke coat={coat} dpi={dpi} hz={hz}");
+              assert_eq!(m.last,q,"actual pointer sample is still retained");
+             }
+             draw(&mut m,&mut f,(p.0+dx+1,p.1),10.,dt,sc,sc,coat,78);
+             assert!(m.state.rejoining,"intentional accumulated move did not wake coat={coat} dpi={dpi} hz={hz}");
+             cases+=1;
+            }}}
+            println!("V14_REST_JITTER cases={cases}");
+           }
+           #[test]
+           fn slow_wake_interrupt_pursues_without_backdated_full_speed(){
+            crate::initialize_asset_runtime().unwrap();let mut cases=0;
+            for hz in [30,60,120]{for coat in [0,1,12,13,14]{
+             let sc=rect(1,0,0,3000,1600,1.);let dt=1./hz as f64;let mut m=Motion::default();let mut f=Probe;
+             draw(&mut m,&mut f,(500,500),0.,dt,sc,sc,coat,78);
+             m.state.rejoining=true;m.state.slow_wake_follow=true;m.state.follow_after=0.5;m.action=None;
+             m.state.wake_sample_time=0.9;m.state.wake_cursor=(500,500);m.follow_velocity=(80.,0.);
+             let before=(m.x,m.y);
+             draw(&mut m,&mut f,(1450,500),1.,dt,sc,sc,coat,78);
+             assert!(!m.state.slow_wake_follow&&m.state.fast_wake_launch);
+             assert_eq!(m.state.follow_after,1.);
+             let disp=(m.x-before.0).hypot(m.y-before.1);assert!(disp<=80.*dt+4800.*0.78*dt*dt+1e-8,"fast wake jump {disp}");
+             for i in 1..=4*hz{draw(&mut m,&mut f,(1450,500),1.+i as f64*dt,dt,sc,sc,coat,78);}
+             assert!(m.x>1200.,"pursuit never caught up {:?} {coat}",(m.x,m.y));cases+=1;
+            }}
+            println!("V14_WAKE_INTERRUPT cases={cases}");
+           }
+           #[test]
+           fn devon_board_quick_wake_uses_real_clips_and_holds_terminal_landing_frame(){
+            crate::initialize_asset_runtime().unwrap();let sc=rect(1,0,0,1920,1080,1.);let mut cases=0;
+            for hz in [30,60,120]{for index in [0,1]{let dt=1./hz as f64;
+             let mut m=Motion::default();let mut f=Probe;m.configure(13,TightFollow{enabled:true,board:true,..TightFollow::default()});
+             draw(&mut m,&mut f,(700,500),0.,dt,sc,sc,13,78);
+             m.state.sleeping=true;m.state.rest_clip=Some(sleep_clip(50,index));m.state.breed_sleep_index=index;
+             draw(&mut m,&mut f,(900,500),0.1,dt,sc,sc,13,78);
+             assert_eq!(m.state.breed_action as u8,BreedAction::FrontStretch as u8);
+             let mut terminal=false;let mut departed=false;let mut anchor=(0.,0.);
+             for i in 1..=9*hz{
+              let q=draw(&mut m,&mut f,(900,500),0.1+i as f64*dt,dt,sc,sc,13,78);
+              if m.state.landing_presented{
+               assert_eq!(q.clip,NkJumpAfterWake);
+               assert_eq!(q.cat.id,render::sprite_id(13,NkJumpAfterWake,m.angle,1.));
+               terminal=true;anchor=(m.x,m.y);
+              }else if terminal&&!departed{
+               assert_ne!(q.clip,NkJumpAfterWake);
+               let landed=(m.x-anchor.0,m.y-anchor.1);let s=0.78;
+               let expected=(DEVON_EXIT_X*s,DEVON_EXIT_Y*s);
+               assert!((landed.0-expected.0).hypot(landed.1-expected.1)<=4800.*s*dt*dt+0.01,"board handoff offset {landed:?} expected {expected:?}");
+               departed=true;
+              }
+              if departed{break}
+             }
+             assert!(terminal&&departed,"board never completed at hz={hz} sleep={index}");
+             cases+=1;
+            }}
+            println!("V14_DEVON cases={cases} terminal_clip_and_offset=PASS");
+           }
+           #[test]
+           fn exact_60hz_ball_filter_and_rate_normalized_constant_velocity(){
+            let mut count=0;
+            for v in [-420.,-0.,15.,750.] {for delta in [-11.,0.,4.,22.]{
+             let dt=1./60.;let limit=1100.;let old=(0.65f64*v+0.35*delta/dt).clamp(-limit,limit);
+             assert_eq!(ball_velocity(v,delta,dt,limit).to_bits(),old.to_bits());count+=1;
+            }}
+            for hz in [30,60,120]{let dt=1./hz as f64;let mut v=0.;for _ in 0..hz{v=ball_velocity(v,300.*dt,dt,1100.);}
+             let expected=300.*(1.-0.65f64.powf(60.));assert!((v-expected).abs()<1e-10);
+            }
+            println!("V14_BALL_FILTER exact_60hz={count} rates=3");
+           }
+           #[test]
+           fn contextual_reach_is_one_way_and_does_not_emit_or_release_ball(){
+            crate::initialize_asset_runtime().unwrap();let sc=rect(1,0,0,1920,1080,1.);let dt=1./60.;
+            for coat in 0..15u8{let mut m=Motion::default();let mut f=Probe;draw(&mut m,&mut f,(500,400),0.,dt,sc,sc,coat,78);
+             m.set_contextual_drag(true);assert!(!m.contextual_reach);
+             m.set_drag(true,0.1);assert!(draw(&mut m,&mut f,(510,410),0.1,dt,sc,sc,coat,78).yarn.is_some());
+             m.set_contextual_drag(true);m.set_contextual_drag(false);assert!(m.contextual_reach);
+             let q=draw(&mut m,&mut f,(520,420),0.12,dt,sc,sc,coat,78);assert_eq!(q.clip,Stretch);assert!(q.yarn.is_none());
+             m.set_drag(false,0.14);assert!(draw(&mut m,&mut f,(530,430),0.15,dt,sc,sc,coat,78).yarn.is_none());assert!(!m.contextual_reach);
+             m.set_drag(true,0.2);assert!(draw(&mut m,&mut f,(540,440),0.21,dt,sc,sc,coat,78).yarn.is_some());m.set_drag(false,0.22);
+             assert!(draw(&mut m,&mut f,(545,440),0.6,dt,sc,sc,coat,78).yarn.is_some());assert!(draw(&mut m,&mut f,(545,440),1.13,dt,sc,sc,coat,78).yarn.is_none());
+            }
+            println!("V14_CONTEXTUAL_REACH coats=15");
+           }
+           #[cfg(windows)]
+           #[test]
+           fn native_frames_across_simulated_mixed_dpi_and_reach(){
+            crate::initialize_asset_runtime().unwrap();
+            let a=rect(1,-1024,0,0,768,1.);let b=rect(2,0,0,1280,768,1.5);let mut n=0;
+            for coat in [0u8,2,13]{let mut m=Motion::default();m.configure(coat,TightFollow::default());m.set_enhanced(true);let mut frames=crate::cache::FrameCache::new();let dt=1./60.;
+             for i in 0..100{let p=if i<8{(-230,480)}else{(270,480)};
+              let q=draw(&mut m,&mut frames,p,i as f64*dt,dt,a,b,coat,55);
+              assert!(q.cat.frame.pixels.chunks_exact(4).any(|v|v[3]>0));assert!(q.cat.x.is_finite()&&q.cat.y.is_finite());n+=1;
+             }
+             m.set_drag(true,2.);m.set_contextual_drag(true);let q=draw(&mut m,&mut frames,(300,480),2.,dt,a,b,coat,55);assert_eq!(q.clip,Stretch);assert!(q.yarn.is_none());
+            }
+            println!("V14_NATIVE_RASTER samples={n} representative_coats=3");
+           }
+          }
+          
+          '@
+          Add-Content -Encoding utf8 src/motion_rest.rs $probe
+      - name: Run exact Motion entry and existing motion regressions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          cargo test --locked --release 'motion::' -- --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) {throw "motion regression failed $LASTEXITCODE"}
