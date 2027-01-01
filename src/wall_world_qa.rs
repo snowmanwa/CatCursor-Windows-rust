@@ -112,3 +112,48 @@ fn wall_stretch_real_world_native(){
  }
  assert_eq!(passed,2,"both full native fixed-wall actions must satisfy the exact supports and safety");
 }
+
+// This does NOT call the production placement gate. It deliberately explores
+// an internal fixed support within a research canvas, not a monitor border.
+// Every native BGRA frame is an actual rig render; any difference between
+// this art-only preview and the real world route is separately reported.
+#[test]
+fn wall_stretch_native_internal_preview(){
+ crate::initialize_asset_runtime().unwrap();let caps=crate::m2::render::supported_capabilities();
+ let Some(root)=std::env::var_os("CHASEPAW_WALL_WORLD_DIR")else{return;};
+ let root=std::path::PathBuf::from(root);
+ for side in [-1i8,1]{
+  let id=crate::clip_index::sprite_id(0,crate::clip_index::Clip::NkIdle,f64::from(side)*PI/2.,0.5);
+  let base=LiveRig::gait_pose(id).unwrap();let scale=0.39;
+  let wall:f64=if side<0{105.}else{395.};let goal=wall-(base[0]+f64::from(side)*fun_pose::WALL_PLANE_UNITS)*2.*scale;
+  let start=goal-f64::from(side)*38.;let floor=260.;
+  let dir=root.join(if side<0{"art-left"}else{"art-right"});std::fs::create_dir_all(&dir).unwrap();
+  let mut session=crate::rig_render::RenderSession::new().unwrap();let mut rows=Vec::new();
+  let duration=FunAction::WallScratch.duration();let count=(duration*60.).round()as u32;let mut hold_eye=usize::MAX;
+  for i in 0..=count{
+   let t=i as f64/f64::from(count);let q=fun_pose::pose_on_wall(&base,0,t,side).unwrap();
+   let actual=crate::m2::eval::production_smoothed_from_index(id,&caps,&q).unwrap();
+   let proof=fun_pose::wall_pose::proof(&base,&crate::pose::pose_to_array(&actual.raw_pose),&actual.spec,t,side);
+   let actual_frame=session.render_smoothed_gait(id,&q,scale).unwrap();
+   let smooth=|v:f64|{let v=v.clamp(0.,1.);v*v*(3.-2.*v)};
+   let x=start+(goal-start)*smooth(t/fun_pose::wall_pose::APPROACH_END)
+    -f64::from(side)*12.*smooth((t-fun_pose::wall_pose::RESET_START)/(1.-fun_pose::wall_pose::RESET_START));
+   let mut rgba=vec![0u8;500*440*4];
+   let f=&actual_frame;let dx0=x.round()as i32+f.x;let dy0=floor as i32+f.y;
+   let mut eye=0usize;
+   for yy in 0..f.height as i32{for xx in 0..f.width as i32{
+    let dx=dx0+xx;let dy=dy0+yy;let z=((yy*f.width as i32+xx)*4)as usize;let a=f.pixels[z+3];if a==0{continue;}
+    assert!((0..500).contains(&dx)&&(0..440).contains(&dy),"internal canvas would clip actual native pixels");
+    let k=((dy*500+dx)*4)as usize;
+    for c in 0..3{rgba[k+c]=((f.pixels[z+2-c]as u32*255+a as u32/2)/a as u32).min(255)as u8;}rgba[k+3]=a;
+    if a>=110&&rgba[k]>145&&rgba[k+1]>95&&rgba[k+2]<125&&i32::from(rgba[k])-i32::from(rgba[k+1])>13&&i32::from(rgba[k+1])-i32::from(rgba[k+2])>20{eye+=1;}
+   }}
+   if (0.46..=0.63).contains(&t){hold_eye=hold_eye.min(eye);}
+   let name=format!("{i:04}.png");let file=std::fs::File::create(dir.join(&name)).unwrap();let mut enc=png::Encoder::new(file,500,440);enc.set_color(png::ColorType::Rgba);enc.set_depth(png::BitDepth::Eight);enc.write_header().unwrap().write_image_data(&rgba).unwrap();
+   rows.push(serde_json::json!({"sample":i,"seconds":i as f64/60.,"png":name,"anchor":[x,floor],"native_crop":[f.x,f.y,f.width,f.height],"world_origin":[0,0],"wall_x":wall,"research_internal_wall":true,
+    "native_bgra_sha256":format!("{:x}",Sha256::digest(&f.pixels)),"gold_eye_pixels":eye,"proof":proof}));
+  }
+  std::fs::write(dir.join("manifest.json"),serde_json::to_string_pretty(&rows).unwrap()).unwrap();
+  println!("WALL_INTERNAL_ART side={side} actual_frames={} min_hold_native_eye={hold_eye} not_production_edge=true",rows.len());
+ }
+}

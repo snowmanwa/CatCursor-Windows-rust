@@ -336,18 +336,40 @@ impl Motion{
        retreat=retreat.max((o-inset+1.).max(0.)/w.max(0.05));departures.push((w,frame));
       }
       retreat=retreat.ceil();
-      if !retreat.is_finite()||retreat>40.*self.dpi{return None;}
-      probes.iter().filter_map(|f|self.safe_wall_goal(f,x,fun.origin,p,screen))
-       .filter(|&candidate|probes.iter().all(|f|self.safe_wall_goal(f,x,candidate,p,screen)
-        .is_some_and(|q|q.0.round()==candidate.0.round()&&q.1.round()==candidate.1.round())))
-       .filter(|&candidate|departures.iter().all(|(w,f)|{
+      #[cfg(test)] eprintln!("WALL_PREFLIGHT side={side} plane={plane:.3} overhang={overhang:.3} inset={inset:.3} exit_retreat={retreat:.3} origin={:?} p={p:?}",fun.origin);
+      if !retreat.is_finite()||retreat>40.*self.dpi{
+       #[cfg(test)] eprintln!("WALL_PREFLIGHT_REJECT retreat out of bound");
+       return None;
+      }
+      // Candidate generation may use any extremal frame, including the
+      // released posture. It does not relax validation of any one frame.
+      let mut candidates=probes.iter().filter_map(|f|self.safe_wall_goal(f,x,fun.origin,p,screen)).collect::<Vec<_>>();
+      for (w,f) in &departures{
+       let xx=x-f64::from(side)*retreat*(*w);
+       if let Some(v)=self.safe_wall_goal(f,xx,fun.origin,p,screen){
+        let c=(x,v.1);
+        if (c.0-fun.origin.0).hypot(c.1-fun.origin.1)<=160.*self.dpi{candidates.push(c);}
+       }
+      }
+      #[cfg(test)] eprintln!("WALL_PREFLIGHT candidates={candidates:?}");
+      candidates.into_iter().filter(|&candidate|{
+       let fixed=probes.iter().enumerate().find(|(_,f)|!self.safe_wall_goal(f,x,candidate,p,screen)
+        .is_some_and(|q|q.0.round()==candidate.0.round()&&q.1.round()==candidate.1.round()));
+       let moved=departures.iter().enumerate().find(|(_, (w,f))|{
         let xx=x-f64::from(side)*retreat*(*w);
-        self.safe_wall_goal(f,xx,(xx,candidate.1),p,screen)
+        !self.safe_wall_goal(f,xx,(xx,candidate.1),p,screen)
          .is_some_and(|q|q.0.round()==xx.round()&&q.1.round()==candidate.1.round())
-       }))
-       .min_by(|a,b|(a.0-fun.origin.0).hypot(a.1-fun.origin.1)
-                      .total_cmp(&(b.0-fun.origin.0).hypot(b.1-fun.origin.1)))
-       .map(|g|(g,retreat))
+       });
+       #[cfg(test)] if fixed.is_some()||moved.is_some(){
+        eprintln!("WALL_PREFLIGHT_REJECT candidate={candidate:?} fixed_phase={:?} departure_phase={:?}",
+         fixed.as_ref().map(|(i,f)|(*i,f.x,f.y,f.width,f.height)),
+         moved.as_ref().map(|(i,(w,f))|(*i,*w,f.x,f.y,f.width,f.height)));
+       }
+       fixed.is_none()&&moved.is_none()
+      })
+      .min_by(|a,b|(a.0-fun.origin.0).hypot(a.1-fun.origin.1)
+       .total_cmp(&(b.0-fun.origin.0).hypot(b.1-fun.origin.1)))
+      .map(|g|(g,retreat))
      })();
      let Some((goal,retreat))=goal else{self.cancel_fun_action();frames.end_transition();return None;};
      if let Some(f)=&mut self.fun{f.wall_goal=Some(goal);f.wall_retreat=retreat;}

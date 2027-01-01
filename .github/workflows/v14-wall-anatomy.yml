@@ -34,6 +34,18 @@ jobs:
           $env:CHASEPAW_WALL_WORLD_DIR = Join-Path $PWD 'native-wall-world'
           cargo test --release --locked --bin CatCursorRust wall_stretch_real_world_native -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Actual internal-wall rig art preview (not production edge)
+        if: always()
+        shell: pwsh
+        run: |
+          $sdk = 'C:\Program Files (x86)\Windows Kits\10'
+          $rc = Get-ChildItem "$sdk\bin" -Recurse -Filter rc.exe | Where-Object {$_.DirectoryName.EndsWith('\x64')} | Sort-Object FullName -Descending | Select-Object -First 1
+          $version = $rc.Directory.Parent.Name
+          $env:CATCURSOR_RC = $rc.FullName
+          $env:INCLUDE = "$sdk\Include\$version\um;$sdk\Include\$version\shared;$sdk\Include\$version\ucrt;" + $env:INCLUDE
+          $env:CHASEPAW_WALL_WORLD_DIR = Join-Path $PWD 'native-wall-world'
+          cargo test --release --locked --bin CatCursorRust wall_stretch_native_internal_preview -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Fixed world actual GIF and contact sheet
         if: always()
         shell: pwsh
