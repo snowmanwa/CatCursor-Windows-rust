@@ -45,7 +45,7 @@ fn body(base:&[f64;70],spec:&AnimalSpec,path:&FunTrajectory,u:f64)->[f64;70]{
  // During the chase the shoulders and hips stay high enough to read the legs.
  q[8]-=5.*s*curve;q[9]-=3.5*engaged+6.0*preturn+3.0*held;q[10]+=3.*curve;q[11]-=0.05*s*curve;
  q[12]+=5.*s*curve;q[13]-=4.0*engaged+6.5*preturn+3.8*held;q[14]-=2.5*curve;q[15]+=0.06*s*curve;
- q[16]+=7.*s*look;q[17]-=6.*engaged+4.5*preturn+12.*held;q[18]-=3.5*curve;
+ q[16]+=7.*s*look;q[17]-=6.*engaged+4.5*preturn+8.*held;q[18]-=3.5*curve;
  q[19]+=1.10*s*look;q[20]+=0.08*engaged+0.25*held;q[21]-=0.10*s*look;q[50]+=0.28*s*look;
  // A hooked tail arcs after (not in advance of) the head. Wind down the
  // moving wave before contact and keep the real terminal sphere near floor.
@@ -58,14 +58,14 @@ fn body(base:&[f64;70],spec:&AnimalSpec,path:&FunTrajectory,u:f64)->[f64;70]{
  let flick=(TAU*2.8*u).sin()*(1.-held)*curl;q[43]+=0.18*s*flick;q[46]+=0.12*flick;q[47]+=TAU*2.8*u*(1.-held)*curl;
  // Real black-cat 52-unit tail length, chosen by independent native rig
  // geometry search: lateral tip extends beside the front leg, not under belly.
- let pressed=[-0.45,2.42*s,0.,0.45*s];
+ let pressed=[-0.45,2.20*s,-0.10,0.50*s];
  for (i,target) in pressed.into_iter().enumerate(){q[42+i]+=(target-q[42+i])*held;}
  let sk=re::solveSkeleton(&as_pose(&q),spec,None);
  let tip=sk.tail[(spec.tailN.round()as usize).clamp(1,12)];
  let toward=inverse_vector(&sk.F,tip-sk.head);
  let aim=0.60*smooth((u-0.10)/0.10)*smooth((1.-u)/0.09);let aim=aim+(1.-aim)*held;
  q[19]+=(s*toward.x.abs().atan2(toward.z).min(1.95)-q[19])*aim;
- q[20]+=((-toward.y).atan2(toward.x.hypot(toward.z)).clamp(-0.35,0.58)-q[20])*aim;
+ q[20]+=((-toward.y).atan2(toward.x.hypot(toward.z)).clamp(-0.35,0.42)-q[20])*aim;
  q
 }
 fn arc_units(path:&FunTrajectory,u:f64,total:f64)->f64{
@@ -199,18 +199,36 @@ fn build_pose(base:&[f64;70],spec:&AnimalSpec,path:&FunTrajectory,u:f64)->Result
  }
  apply_targets(&mut q,spec,&g)?;
  // The review showed the first low crouch hid all four feet. Keep the
- // proper running shoulder and pelvic heights and only lower a specific
- // joint pair if an actual supported leg is nearing its anatomical limit.
- // This changes the body, never the world plant or root/floor.
- for _ in 0..4{
+ // proper running shoulder and pelvic heights. Move a limiting pair's
+ // shoulder/pelvis toward its true paw horizontally first; modest local
+ // lowering only when needed. This never changes the world plant/floor.
+ for _ in 0..5{
   let sk=re::solveSkeleton(&as_pose(&q),spec,None);let mut again=false;
   for group in 0..2{
-   let mut worst=0f64;
+   let mut worst=0f64;let mut push=v3(0.,0.,0.);
    for i in group*2..group*2+2{
-    if g[i].phase.grounded()||matches!(g[i].phase,FootPhase::Free{..}){worst=worst.max(ratio(&sk,spec,i));}
+    // Anticipate an arriving swing before its world plant is locked.
+    // A fixed support goal is absolutely never changed here.
+    let w=match g[i].phase{
+     FootPhase::Stance{..}|FootPhase::Free{..}=>1.,
+     FootPhase::Swing{u,..}|FootPhase::Airborne{u,..}=>smooth((u-0.80)/0.20),
+    };
+    if w<=0.{continue;}
+    let reach=ratio(&sk,spec,i);
+    let len=(if i<2{spec.upper+spec.fore}else{spec.thigh+spec.shin})*sk.F.kx.max(sk.F.sq);
+    worst=worst.max(0.985+w*(reach-0.985));
+    if reach>0.985{
+     let leg=node(&sk,i);let d=inverse_vector(&sk.F,leg.paw-leg.hip);let h=d.x.hypot(d.z);
+     if h>1e-6{push+=v3(d.x,0.,d.z)*(w*len*(reach-0.985)*1.25/h);}
+    }
    }
-   let down=((worst-0.97)*11.).clamp(0.,1.4);
-   if down>0.005{let j=if group==0{13}else{9};q[j]-=down;if group==0{q[17]-=down*0.65;}again=true;}
+   let h=push.x.hypot(push.z);if h>1.8{push*=1.8/h;}
+   let down=((worst-0.985)*6.5).clamp(0.,1.1);
+   if h>0.005||down>0.005{
+    let j=if group==0{12}else{8};q[j]+=push.x;q[j+1]-=down;q[j+2]+=push.z;
+    if group==0{q[16]+=push.x*0.7;q[17]-=down*0.65;q[18]+=push.z*0.7;}
+    again=true;
+   }
   }
   if !again{break;}g=targets(&q,spec,path,u,&r,capture);apply_targets(&mut q,spec,&g)?;
  }
