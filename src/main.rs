@@ -78,6 +78,7 @@ mod settings_v13_sections;
 #[cfg(any(windows,test))] mod settings_v13_previews;
 #[cfg(windows)] mod modern_settings;
 #[cfg(windows)] mod settings_preview;
+#[cfg(windows)] mod settings_preview_worker;
 #[cfg(windows)] mod installation;
 #[cfg(windows)] fn main(){std::process::exit(app::entry())}
 #[cfg(not(windows))] fn main(){eprintln!("ChasePaw is a native Windows program. The Linux build is for pure logic tests only.");}
