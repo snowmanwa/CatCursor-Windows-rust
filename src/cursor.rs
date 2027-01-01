@@ -240,8 +240,8 @@ fn create_cursor(shape:i32,n:i32)->Result<H,String>{unsafe{
   checked_theme_size(w,h)
  }
  fn checked_theme_size(w:i32,h:i32)->Result<i32,String>{
-  if w<=0||h<=0||w.max(h)>256{return Err(format!("unsupported system cursor size {w} x {h}; use the Windows system pointer"))}
-  Ok(w.max(h).max(16))
+  if w!=h||!(16..=256).contains(&w){return Err(format!("unsupported system cursor size {w} x {h}; use the Windows system pointer"))}
+  Ok(w)
  }
 
 pub struct Cursor{guard:Option<Recovery>,installed:bool,adaptive:bool,shapes:Vec<H>,theme_size:Option<i32>,theme_status:Option<ThemeStatus>,#[cfg(test)] fail_theme_before:Option<usize>,#[cfg(test)] theme_preparations:u32}
@@ -396,8 +396,8 @@ mod theme_native_tests{
   assert_eq!(THEME_ROLE_IDS.len(),cursor_theme_format::ROLE_COUNT);let mut ids=THEME_ROLE_IDS.to_vec();ids.sort_unstable();ids.dedup();assert_eq!(ids.len(),17);
   assert_eq!(THEME_ROLE_IDS[6],32513);assert_eq!(THEME_ROLE_IDS[2],32514);assert_eq!(THEME_ROLE_IDS[3],32650);
   for(role,id) in [(7,32651),(8,32631),(15,32671),(16,32672)]{assert_eq!(THEME_ROLE_IDS[role],id);assert!(optional_theme_role(role));}
-  assert_eq!(checked_theme_size(32,48).unwrap(),48);assert_eq!(checked_theme_size(16,16).unwrap(),16);assert_eq!(checked_theme_size(256,256).unwrap(),256);
-  for(w,h) in [(0,32),(32,0),(-1,32),(32,257)]{assert!(checked_theme_size(w,h).is_err());}
+  assert_eq!(checked_theme_size(48,48).unwrap(),48);assert_eq!(checked_theme_size(16,16).unwrap(),16);assert_eq!(checked_theme_size(256,256).unwrap(),256);
+  for(w,h) in [(0,32),(32,0),(-1,32),(32,257),(32,48),(8,8),(257,257)]{assert!(checked_theme_size(w,h).is_err());}
   for dpi in [96,120,144,168,192]{let(w,h)=unsafe{(GetSystemMetricsForDpi(13,dpi),GetSystemMetricsForDpi(14,dpi))};println!("reported cursor metrics dpi {dpi}: {w}x{h}");}
  }
  #[test]
