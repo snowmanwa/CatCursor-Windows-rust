@@ -1,5 +1,7 @@
 //! Versioned independent pure-Rust frame cache. Baking never runs on UI thread.
 use crate::render::{self, Frame, frame_ids};
+#[path="cache_codec.rs"] mod cache_codec;
+#[path="cache_demand.rs"] mod cache_demand;
 use std::{collections::HashMap,fs::{self,File,OpenOptions},io::{Read,Write,Seek,SeekFrom,BufWriter},path::{Path,PathBuf},rc::Rc,sync::{Arc,Mutex,Condvar,atomic::{AtomicU64,AtomicUsize,AtomicBool,Ordering}},thread,time::{Duration,Instant}};
 // v0.9 uses the official spec-v1.0 pack, whose f32 source poses are not
 // byte-identical to the legacy procedural f64 rig. Never consume, prune or
@@ -35,13 +37,17 @@ const MAX_BAKE_WORKERS:usize=6;
 const COLD_SIZE_GRACE:Duration=Duration::from_millis(200);
 static STAGING_SEQ:AtomicU64=AtomicU64::new(0);
 #[derive(Clone,Copy,Debug,Default)] pub struct BakeStatus {pub state:i32,pub total:i32,pub done:i32,pub coat:i32,pub scale:f64}
+/// mode 1: current complete pack logical bytes. mode 2: independent demand
+/// namespace indexed logical bytes and candidate count (per-record CRC on
+/// read; NOT a percentage or assertion that a whole animal was baked).
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)] pub struct DiskCacheStats{pub mode:u8,pub index_ready:bool,pub frames:u32,pub bytes:u64,pub pending:u32}
 #[derive(Clone,Copy,Debug,Hash,PartialEq,Eq)] struct Target{coat:u8,scale:u64}
 impl Target{fn new(coat:u8,scale:f64)->Option<Self>{if coat>14||!scale.is_finite()||scale<=0.||scale>20.{return None}Some(Self{coat,scale:scale.to_bits()})}fn value(self)->f64{f64::from_bits(self.scale)}fn file(self)->String{format!("cat-{}-{:016x}.ccrp",self.coat,self.scale)}}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)] struct Record{x:i32,y:i32,w:u32,h:u32,off:u64,len:u32}
 // The same validated read-only descriptor serves all LRU misses. A ready
 // Disk always owns its reader; only the coordinator's rare sharing fallback
 // temporarily drops it before publication. Cancel/target switch drops it.
-struct Disk{path:PathBuf,records:HashMap<u32,Record>,reader:Option<File>}
+struct Disk{path:PathBuf,records:HashMap<u32,Record>,reader:Option<File>,packed_bytes:u64}
 struct Entry{frame:Rc<Frame>,used:u64,bytes:usize}
 struct Memory{entries:HashMap<(u32,u64),Entry>,bytes:usize,clock:u64,baked:bool,sleep:bool}
 impl Memory{
@@ -72,6 +78,7 @@ struct Shared{generation:AtomicU64,signal:Mutex<Signal>,wake:Condvar,chosen:Atom
 fn lock(s:&Shared)->std::sync::MutexGuard<'_,Signal>{s.signal.lock().unwrap_or_else(|e|e.into_inner())}
 fn active(s:&Shared,j:Job)->bool{s.generation.load(Ordering::Acquire)==j.generation}
 fn root_dir()->Option<PathBuf>{std::env::var_os("LOCALAPPDATA").filter(|v|!v.is_empty()).map(|p|PathBuf::from(p).join("CatCursorPure").join(cache_namespace()))}
+fn demand_root_dir()->Option<PathBuf>{root_dir().map(|p|p.with_file_name(cache_demand::namespace()))}
 fn ioerr(e:std::io::Error)->String{e.to_string()}
 fn read_u32(f:&mut impl Read)->Result<u32,String>{let mut b=[0;4];f.read_exact(&mut b).map_err(ioerr)?;Ok(u32::from_le_bytes(b))}
 fn write_u32(f:&mut impl Write,v:u32)->Result<(),String>{f.write_all(&v.to_le_bytes()).map_err(ioerr)}
@@ -138,7 +145,7 @@ fn inspect_checked(path:&Path,t:Target,job:Option<(&Shared,Job)>)->Result<Disk,S
   if !png_size(&h,r.w,r.h){return Err("invalid cache PNG header".into())}
   pos=r.off+u64::from(r.len);f.seek(SeekFrom::Start(pos)).map_err(ioerr)?;records.insert(id,r);
  }
- if pos!=size{return Err("unexpected cache trailing data".into())}Ok(Disk{path:path.to_owned(),records,reader:Some(f)})
+ if pos!=size{return Err("unexpected cache trailing data".into())}Ok(Disk{path:path.to_owned(),records,reader:Some(f),packed_bytes:size})
 }
 fn inspect_index(path:&Path,t:Target)->Result<Disk,String>{
  let mut f=File::open(path).map_err(ioerr)?;let actual=stamp(&f)?;let ids=frame_ids(t.coat);
@@ -158,7 +165,7 @@ fn inspect_index(path:&Path,t:Target)->Result<Disk,String>{
  for id in ids{let off=read_u64(&mut input)?;if off!=pos+24{return Err("noncanonical cache index offset".into())}
   let r=record(&mut input,id,off,actual.0)?;pos=r.off+u64::from(r.len);records.insert(id,r);}
  if pos!=actual.0||input.position()!=body.len() as u64||stamp(&f)?!=actual{return Err("stale cache index".into())}
- Ok(Disk{path:path.to_owned(),records,reader:Some(f)})
+ Ok(Disk{path:path.to_owned(),records,reader:Some(f),packed_bytes:actual.0})
 }
 fn save_index(d:&Disk,t:Target)->Result<(),String>{
  let f=d.reader.as_ref().ok_or("cache reader absent")?;let (size,sec,nano)=stamp(f)?;
@@ -349,13 +356,27 @@ fn worker(s:Arc<Shared>,dir:Option<PathBuf>){
   match d{Ok(d)=>{g.status.state=2;g.status.done=g.status.total;g.ready=Some((j.generation,d))},Err(_)=>{g.status.state=3;g.ready=None}}
  }
 }
-pub struct FrameCache{mem:Memory,baked:bool,target:Option<Target>,disk:Option<Disk>,shared:Arc<Shared>,worker_started:bool,worker_handle:Option<thread::JoinHandle<()>>,session:Option<render::RenderSession>,transient_session:Option<render::RenderSession>,canvas_history:(f64,i32),qa_workers:Option<usize>,repair_attempted:bool,bad_targets:std::collections::HashSet<Target>,defer_until:Option<Instant>,delayed:Option<(Target,Option<PathBuf>)>}
+pub struct FrameCache{mem:Memory,baked:bool,on_demand:bool,demand:cache_demand::DemandCache,target:Option<Target>,disk:Option<Disk>,shared:Arc<Shared>,worker_started:bool,worker_handle:Option<thread::JoinHandle<()>>,session:Option<render::RenderSession>,transient_session:Option<render::RenderSession>,canvas_history:(f64,i32),qa_workers:Option<usize>,repair_attempted:bool,bad_targets:std::collections::HashSet<Target>,defer_until:Option<Instant>,delayed:Option<(Target,Option<PathBuf>)>}
 impl Default for FrameCache{fn default()->Self{Self::new()}}
 impl FrameCache{
- pub fn new()->Self{Self{mem:Memory::new(),baked:false,target:None,disk:None,shared:Arc::new(Shared{generation:AtomicU64::new(0),signal:Mutex::new(Signal{pending:None,stop:false,status:BakeStatus::default(),ready:None}),wake:Condvar::new(),chosen:AtomicUsize::new(0),live:AtomicUsize::new(0),elapsed_ms:AtomicU64::new(0),running:AtomicBool::new(false)}),worker_started:false,worker_handle:None,session:None,transient_session:None,canvas_history:(0.,0),qa_workers:None,repair_attempted:false,bad_targets:std::collections::HashSet::new(),defer_until:None,delayed:None}}
+ pub fn new()->Self{Self{mem:Memory::new(),baked:false,on_demand:false,demand:cache_demand::DemandCache::new(),target:None,disk:None,shared:Arc::new(Shared{generation:AtomicU64::new(0),signal:Mutex::new(Signal{pending:None,stop:false,status:BakeStatus::default(),ready:None}),wake:Condvar::new(),chosen:AtomicUsize::new(0),live:AtomicUsize::new(0),elapsed_ms:AtomicU64::new(0),running:AtomicBool::new(false)}),worker_started:false,worker_handle:None,session:None,transient_session:None,canvas_history:(0.,0),qa_workers:None,repair_attempted:false,bad_targets:std::collections::HashSet::new(),defer_until:None,delayed:None}}
  /// Both toggles cancel stale work. Re-enable lazily at the next set_target
  /// from an active render, not from the old size/DPI before a settings edit.
- pub fn set_baked(&mut self,on:bool){if self.baked==on{return}self.baked=on;self.mem.set_baked(on);self.cancel();}
+ pub fn set_baked(&mut self,on:bool){if self.baked==on{return}self.baked=on;if on{self.on_demand=false;}self.mem.set_baked(on||self.on_demand);self.cancel();}
+ /// Optional on-demand disk cache, never overrides the legacy full-bake mode.
+ /// Keep actual accounted LRU memory bounded as in baked mode.
+ pub fn set_on_demand(&mut self,on:bool){let on=on&&!self.baked;if self.on_demand==on{return}self.on_demand=on;self.mem.set_baked(self.baked||on);self.cancel();}
+ fn drain_demand(&mut self){
+  if !self.on_demand{return}
+  let mem=&mut self.mem;
+  self.demand.drain(|key,frame|{if !mem.sleep&&!mem.entries.contains_key(&key){mem.put(key,Rc::new(frame));}});
+ }
+ /// No filesystem access or worker wait from settings status.
+ pub fn disk_cache_stats(&self)->DiskCacheStats{
+  if self.baked{let d=self.disk.as_ref();DiskCacheStats{mode:1,index_ready:d.is_some(),frames:d.map_or(0,|x|x.records.len()as u32),bytes:d.map_or(0,|x|x.packed_bytes),pending:0}}
+  else if self.on_demand{let d=self.demand.stats();DiskCacheStats{mode:2,index_ready:d.index_ready,frames:d.frames,bytes:d.bytes,pending:d.pending}}
+  else{DiskCacheStats::default()}
+ }
  /// Size selection starts a trailing grace period for cold work only.
  /// A valid committed exact-key pack bypasses this delay.
  pub fn defer_cold_bake(&mut self){self.defer_cold_bake_at(Instant::now());}
@@ -404,7 +425,16 @@ impl FrameCache{
   }
   let mut g=lock(&self.shared);g.status=BakeStatus{state:1,total,done:if warm{total}else{0},coat:t.coat as i32,scale:t.value()};g.ready=None;g.pending=Some(Job{generation,target:t,workers:self.qa_workers.unwrap_or_else(default_workers),repair,not_before});self.shared.wake.notify_one();
  }
- pub fn set_target(&mut self,coat:u8,scale:f64){let Some(t)=Target::new(coat,scale)else{return};if !self.baked||self.target==Some(t){return}self.set_target_at(t,root_dir());}
+ pub fn set_target(&mut self,coat:u8,scale:f64){
+  let Some(t)=Target::new(coat,scale)else{return};
+  if self.target==Some(t){return}
+  if self.baked{self.set_target_at(t,root_dir());}
+  else if self.on_demand{self.set_demand_target_at(t,demand_root_dir());}
+ }
+ fn set_demand_target_at(&mut self,t:Target,dir:Option<PathBuf>){
+  if !self.on_demand||self.baked||self.target==Some(t){return}
+  self.cancel();self.target=Some(t);self.demand.activate(t,dir);
+ }
  fn set_target_at(&mut self,t:Target,dir:Option<PathBuf>){
   if !self.baked||self.target==Some(t){return}
   let grace=self.defer_until;self.cancel();self.defer_until=grace;self.target=Some(t);self.start_at(t,dir);
@@ -418,6 +448,7 @@ impl FrameCache{
   }
  }
  pub fn poll(&mut self)->BakeStatus{
+  if self.on_demand{self.drain_demand();}
   self.start_deferred_at(Instant::now());
   let (ready,status)={let mut g=lock(&self.shared);(g.ready.take(),g.status)};
   if let Some((generation,d))=ready{if generation==self.shared.generation.load(Ordering::Acquire){self.disk=Some(d);if let Some(t)=self.target{self.bad_targets.remove(&t);}self.drop_session();}}
@@ -427,7 +458,7 @@ impl FrameCache{
  #[allow(dead_code)] pub fn diagnostic_resources(&self)->(bool,bool,bool){(self.session.is_some()||self.transient_session.is_some(),self.worker_started,self.disk.is_some())}
  /// LRU accounting diagnostic: retained bytes and entries (native memory is separate).
  #[allow(dead_code)] pub fn diagnostic_cache(&self)->(usize,usize){(self.mem.bytes,self.mem.entries.len())}
- pub fn cancel(&mut self){self.end_gait_transition();self.target=None;self.disk=None;self.repair_attempted=false;self.defer_until=None;self.delayed=None;let mut g=lock(&self.shared);self.shared.generation.fetch_add(1,Ordering::AcqRel);self.shared.chosen.store(0,Ordering::Release);self.shared.elapsed_ms.store(0,Ordering::Release);g.pending=None;g.ready=None;g.status=BakeStatus::default();}
+ pub fn cancel(&mut self){self.demand.cancel();self.end_gait_transition();self.target=None;self.disk=None;self.repair_attempted=false;self.defer_until=None;self.delayed=None;let mut g=lock(&self.shared);self.shared.generation.fetch_add(1,Ordering::AcqRel);self.shared.chosen.store(0,Ordering::Release);self.shared.elapsed_ms.store(0,Ordering::Release);g.pending=None;g.ready=None;g.status=BakeStatus::default();}
  pub fn clear(&mut self){self.mem.clear();}
  /// Deep rest uses a smaller budget; clear only on entry, restore lazily on wake.
  pub fn set_sleep_cache(&mut self,on:bool){self.mem.set_sleep(on);}
@@ -482,12 +513,12 @@ impl FrameCache{
   self.repair_attempted=true;self.defer_until=None;self.delayed=None;
   self.start_at(t,dir.or_else(root_dir));
  }
- pub fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{let t=Target::new(0,scale).ok_or("invalid scale")?;let key=(id,t.scale);if self.baked&&self.disk.is_none(){self.poll();}if let Some(f)=self.mem.get(key){return Ok(f)}if self.baked{if self.target.map(|a|a.scale)==Some(t.scale){if let Some(d)=self.disk.as_mut(){match d.load(id){Ok(Some(f))=>{let f=Rc::new(f);self.mem.put(key,f.clone());return Ok(f)},Ok(None)=>{},Err(_)=>{self.repair_bad_disk();}}}}}// An uncommon cache miss while a transient native session exists reuses it.
+ pub fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{let t=Target::new(0,scale).ok_or("invalid scale")?;let key=(id,t.scale);if self.baked&&self.disk.is_none(){self.poll();}if self.on_demand{self.drain_demand();}if let Some(f)=self.mem.get(key){if self.on_demand&&!self.mem.sleep{self.demand.offer(id,t.scale,&f);}return Ok(f)}if self.baked{if self.target.map(|a|a.scale)==Some(t.scale){if let Some(d)=self.disk.as_mut(){match d.load(id){Ok(Some(f))=>{let f=Rc::new(f);self.mem.put(key,f.clone());return Ok(f)},Ok(None)=>{},Err(_)=>{self.repair_bad_disk();}}}}}// An uncommon cache miss while a transient native session exists reuses it.
   // Avoid owning two foreground renderers simultaneously.
   let f=if let Some(s)=self.transient_session.as_mut(){Rc::new(s.render(id,t.value())?)}else{
    if self.session.is_none(){self.session=Some(render::RenderSession::with_canvas_history(self.canvas_history)?);}
    Rc::new(self.session.as_mut().unwrap().render(id,t.value())?)
-  };self.mem.put(key,f.clone());Ok(f)}
+  };if self.on_demand&&!self.mem.sleep{self.demand.offer(id,t.scale,&f);}self.mem.put(key,f.clone());Ok(f)}
 }
 impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.shared);g.stop=true;self.shared.wake.notify_one();}if let Some(h)=self.worker_handle.take(){let _=h.join();}self.session.take();}}
 #[cfg(test)] mod tests{use super::*;

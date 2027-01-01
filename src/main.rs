@@ -42,6 +42,7 @@ mod pump;
 mod gesture;
 mod orbit;
 mod text_fade;
+mod input_context;
 mod motion;
 mod render;
 mod clip_index;

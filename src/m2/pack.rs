@@ -48,7 +48,7 @@ pub struct Instruction { pub opcode:u16,pub operand:u32,pub imm:f64 }
 pub struct EventSlot { pub slot:String,pub role:String,pub candidate_start:usize,pub candidate_count:usize }
 #[derive(Clone,Debug)]
 pub struct EventCandidate { pub clip_id:String,pub role:String,pub priority:u32 }
-struct Section { count:usize, data:Vec<u8> }
+struct Section<'a> { count:usize, stride:usize, flags:u16, data:&'a [u8] }
 type Result<T> = std::result::Result<T,String>;
 
 fn u16_at(b:&[u8],p:usize)->u16 { u16::from_le_bytes(b[p..p+2].try_into().unwrap()) }
@@ -56,7 +56,7 @@ fn u32_at(b:&[u8],p:usize)->u32 { u32::from_le_bytes(b[p..p+4].try_into().unwrap
 fn usize_at(b:&[u8],p:usize)->usize { u32_at(b,p) as usize }
 fn u64_at(b:&[u8],p:usize)->u64 { u64::from_le_bytes(b[p..p+8].try_into().unwrap()) }
 fn f64_at(b:&[u8],p:usize)->f64 { f64::from_bits(u64_at(b,p)) }
-fn f32_at(b:&[u8],p:usize)->f32 { f32::from_bits(u32_at(b,p)) }
+#[cfg(test)] fn f32_at(b:&[u8],p:usize)->f32 { f32::from_bits(u32_at(b,p)) }
 fn check(ok:bool,code:&str)->Result<()> { if ok { Ok(()) } else { Err(code.into()) } }
 fn bounded(start:usize,count:usize,max:usize)->bool { start<=max && count<=max-start }
 fn zeros(b:&[u8])->bool { b.iter().all(|&x|x==0) }
@@ -72,7 +72,8 @@ fn capability_valid(id:&str,version:u16)->bool {
         && segs[1..].iter().all(|s|!s.is_empty()&&s.bytes().all(|x|x.is_ascii_lowercase()||x.is_ascii_digit()||x==b'-'))
 }
 
-/// Raw DEFLATE followed, where applicable, by inverse lossless planar delta32 byte-plane transform.
+// Frozen eager decoder retained only as a bitwise regression oracle.
+#[cfg(test)]
 fn decode_pool(stored:&[u8], count:usize, stride:usize, flags:u16)->Result<Vec<u8>> {
     let n=count.checked_mul(stride).ok_or("section_size_mismatch")?;
     check(n<=MAX_POOL,"section_size_mismatch: uncompressed size exceeds 64 MiB")?;
@@ -95,6 +96,151 @@ fn decode_pool(stored:&[u8], count:usize, stride:usize, flags:u16)->Result<Vec<u
         }
     }
     Ok(decoded)
+}
+
+const BAD_POOL_LENGTH: &str = "section_decompress_error: wrong compressed or decompressed length";
+/// Incremental raw-DEFLATE reader over the already CRC-checked section.
+/// Unlike BufRead::read_exact on a compressed wrapper, this checks the decoder's
+/// exact compressed-byte consumption, output count, terminator and trailing bytes.
+struct PoolInflater<'a> {
+    stored: &'a [u8],
+    decoder: Decompress,
+    ended: bool,
+}
+impl<'a> PoolInflater<'a> {
+    fn new(stored: &'a [u8]) -> Self {
+        Self { stored, decoder: Decompress::new(false), ended: false }
+    }
+    /// Produce exactly this bounded destination chunk without retaining output.
+    fn fill(&mut self, mut out: &mut [u8]) -> Result<()> {
+        while !out.is_empty() {
+            check(!self.ended, BAD_POOL_LENGTH)?;
+            let before_in = self.decoder.total_in();
+            let before_out = self.decoder.total_out();
+            let input = self.stored.get(before_in as usize..).ok_or(BAD_POOL_LENGTH)?;
+            let status = self.decoder.decompress(input, out, FlushDecompress::None)
+                .map_err(|e| format!("section_decompress_error: {e}"))?;
+            self.ended = status == Status::StreamEnd;
+            let produced = (self.decoder.total_out() - before_out) as usize;
+            check(produced <= out.len(), BAD_POOL_LENGTH)?;
+            check(produced != 0 || self.decoder.total_in() > before_in || self.ended, BAD_POOL_LENGTH)?;
+            out = &mut out[produced..];
+        }
+        Ok(())
+    }
+    /// Supply one spare byte to distinguish exactly-full output from overrun,
+    /// matching the old eager n+1 allocation. Never accept trailing input.
+    fn finish(mut self, expected: usize) -> Result<()> {
+        let mut spare = [0u8; 1];
+        while !self.ended {
+            let before_in = self.decoder.total_in();
+            let before_out = self.decoder.total_out();
+            let input = self.stored.get(before_in as usize..).ok_or(BAD_POOL_LENGTH)?;
+            let status = self.decoder.decompress(input, &mut spare, FlushDecompress::Finish)
+                .map_err(|e| format!("section_decompress_error: {e}"))?;
+            self.ended = status == Status::StreamEnd;
+            check(self.decoder.total_out() == before_out, BAD_POOL_LENGTH)?;
+            check(self.ended || self.decoder.total_in() > before_in, BAD_POOL_LENGTH)?;
+        }
+        check(self.decoder.total_out() == expected as u64 &&
+            self.decoder.total_in() == self.stored.len() as u64, BAD_POOL_LENGTH)
+    }
+}
+
+/// Materialize exactly the canonical typed rows, never a second full decoded
+/// byte table. Flag 1 is ordinary row-major DEFLATE. Flag 15 is four
+/// byte planes per delta-u32 field: a single field scratch buffer is sufficient
+/// because delta state restarts at every field. No f32 arithmetic, transmute,
+/// architecture-dependent byte order or modification to the official pack.
+fn typed_pool<T: Clone>(
+    sec: &Section<'_>, empty: T, mut set: impl FnMut(&mut T, usize, u32),
+) -> Result<Vec<T>> {
+    let stride = sec.stride;
+    check(stride != 0 && stride % 4 == 0, "invalid_section_stride")?;
+    let n = sec.count.checked_mul(stride).ok_or("section_size_mismatch")?;
+    if sec.flags != 0 {
+        check(n <= MAX_POOL, "section_size_mismatch: uncompressed size exceeds 64 MiB")?;
+    }
+    check(matches!(sec.flags, 0 | 1 | 15), "unsupported_section_flags")?;
+    if sec.flags == 0 { check(sec.data.len() == n, "section_size_mismatch")?; }
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(sec.count).map_err(|_| "section_size_mismatch: pool allocation failed")?;
+    rows.resize(sec.count, empty);
+    fn read_dense<T>(dst: &mut [T], raw: &[u8], stride: usize,
+        set: &mut impl FnMut(&mut T, usize, u32)) {
+        for (row, data) in dst.iter_mut().zip(raw.chunks_exact(stride)) {
+            for (field, word) in data.chunks_exact(4).enumerate() {
+                set(row, field, u32::from_le_bytes(word.try_into().unwrap()));
+            }
+        }
+    }
+    match sec.flags {
+        0 => read_dense(&mut rows, sec.data, stride, &mut set),
+        1 => {
+            // Whole records only, up to 32 KiB instead of one inflate per row.
+            let chunk_rows = (32 * 1024 / stride).max(1).min(sec.count.max(1));
+            let mut scratch = vec![0u8; chunk_rows * stride];
+            let mut reader = PoolInflater::new(sec.data);
+            for dst in rows.chunks_mut(chunk_rows) {
+                let raw = &mut scratch[..dst.len() * stride];
+                reader.fill(raw)?;
+                read_dense(dst, raw, stride, &mut set);
+            }
+            reader.finish(n)?;
+        }
+        15 => {
+            let count = sec.count;
+            let mut scratch = vec![0u8; count * 4];
+            let mut reader = PoolInflater::new(sec.data);
+            for field in 0..stride / 4 {
+                reader.fill(&mut scratch)?;
+                let mut prev = 0u32;
+                for (i, row) in rows.iter_mut().enumerate() {
+                    let delta = u32::from_le_bytes([
+                        scratch[i], scratch[count + i],
+                        scratch[2 * count + i], scratch[3 * count + i],
+                    ]);
+                    prev = prev.wrapping_add(delta);
+                    set(row, field, prev);
+                }
+            }
+            reader.finish(n)?;
+        }
+        _ => return Err("unsupported_section_flags".into()),
+    }
+    Ok(rows)
+}
+
+fn decode_tails(sec: &Section<'_>) -> Result<Vec<[f32;39]>> {
+    let rows = typed_pool(sec, [0.;39], |row, field, bits| {
+        row[field] = f32::from_bits(bits);
+    })?;
+    for row in &rows {
+        check(row.iter().all(|v| v.is_finite()), "non_finite_number: TAILS")?;
+    }
+    Ok(rows)
+}
+
+fn decode_frames(sec: &Section<'_>, tail_count: usize) -> Result<Vec<PackedFrame>> {
+    let empty = PackedFrame { pose:[0.;70], board:0., height:0., fold:0., tail_index:-1 };
+    let rows = typed_pool(sec, empty, |row, field, bits| {
+        match field {
+            0..=69 => row.pose[field] = f32::from_bits(bits),
+            70 => row.board = f32::from_bits(bits),
+            71 => row.height = f32::from_bits(bits),
+            72 => row.fold = f32::from_bits(bits),
+            73 => row.tail_index = bits as i32,
+            _ => unreachable!("validated FRAMES stride"),
+        }
+    })?;
+    for row in &rows {
+        check(row.pose.iter().chain([&row.board,&row.height,&row.fold]).all(|x|x.is_finite()),
+            "non_finite_number: FRAMES")?;
+        check(row.tail_index == -1 ||
+            (row.tail_index >= 0 && (row.tail_index as usize) < tail_count),
+            "bad_reference: frame tail index")?;
+    }
+    Ok(rows)
 }
 
 impl Pack {
@@ -140,11 +286,12 @@ impl Pack {
             let raw_len=count.checked_mul(stride).ok_or("section_size_mismatch")?;
             if stride!=0&&flags==0 {check(raw_len==length,"section_size_mismatch")?;}
             if kind==0x31||kind==0x40 {check(count==length,"section_size_mismatch: raw byte section")?;}
-            let data=if flags!=0 {decode_pool(stored,count,stride,flags)?} else {stored.to_vec()};
-            sections.insert(kind,Section{count,data});
+            // Borrow immutable known-section bytes for the duration of parse.
+            // Numerical pools are materialized once directly as typed records below.
+            sections.insert(kind,Section{count,stride,flags,data:stored});
         }
         for &(id,_) in KNOWN {if id!=0x40 && !sections.contains_key(&id) {return Err(format!("missing_section 0x{id:04x}"));}}
-        let sec=|id:u32| -> &Section {&sections[&id]};
+        let sec=|id:u32| -> &Section<'_> {&sections[&id]};
         let strings_sec=sec(1);
         let strings_buf=&strings_sec.data;
         let mut strings=BTreeMap::new();
@@ -162,20 +309,8 @@ impl Pack {
             check(!nonempty||!s.is_empty(),"empty_string")?;
             Ok(s.clone())
         };
-        let mut tails=Vec::with_capacity(sec(0x11).count);
-        for r in sec(0x11).data.chunks_exact(156) {
-            let x=std::array::from_fn(|i|f32_at(r,i*4));
-            check(x.iter().all(|v|v.is_finite()),"non_finite_number: TAILS")?;
-            tails.push(x);
-        }
-        let mut frames=Vec::with_capacity(sec(0x10).count);
-        for r in sec(0x10).data.chunks_exact(296) {
-            let pose=std::array::from_fn(|i|f32_at(r,i*4));
-            let board=f32_at(r,280); let height=f32_at(r,284); let fold=f32_at(r,288); let tail_index=u32_at(r,292) as i32;
-            check(pose.iter().chain([&board,&height,&fold]).all(|x|x.is_finite()),"non_finite_number: FRAMES")?;
-            check(tail_index==-1 || (tail_index>=0&&(tail_index as usize)<tails.len()),"bad_reference: frame tail index")?;
-            frames.push(PackedFrame{pose,board,height,fold,tail_index});
-        }
+        let tails=decode_tails(sec(0x11))?;
+        let frames=decode_frames(sec(0x10),tails.len())?;
         let mut contracts=Vec::new();let mut ids=HashSet::new();
         for r in sec(0x22).data.chunks_exact(32) {
             let c=Contract{id:get(r,0,true)?,role:get(r,4,true)?,placement:get(r,8,true)?,gait_family:get(r,12,true)?,transition:get(r,16,true)?,version:u16_at(r,20)};
@@ -239,7 +374,7 @@ impl Pack {
             event_slots.push(s);
         }
         let specs=sections.get(&0x40).map(|sec| {
-            let v:Value=serde_json::from_slice(&sec.data).map_err(|e|format!("invalid_specs: {e}"))?;
+            let v:Value=serde_json::from_slice(sec.data).map_err(|e|format!("invalid_specs: {e}"))?;
             check(v.is_object(),"invalid_specs: root must be object")?;
             if let Some(ss)=v.get("skinSpecs") {
                 let ss=ss.as_object().ok_or("invalid_specs skinSpecs is not an object")?;
@@ -420,4 +555,152 @@ mod tests {
         assert_eq!(decode_pool(&compress(&dense),3,8,1).unwrap(),dense);
         assert!(decode_pool(&compress(&dense),1,8,1).is_err());
     }
+    fn compress(raw: &[u8]) -> Vec<u8> {
+        use flate2::{Compression,write::DeflateEncoder};
+        use std::io::Write;
+        let mut out = DeflateEncoder::new(Vec::new(), Compression::best());
+        out.write_all(raw).unwrap(); out.finish().unwrap()
+    }
+    fn raw_pack() -> Vec<u8> {
+        use std::io::Read;
+        let bytes = include_bytes!("../../assets/animal-pack/animals.ccpack.deflate");
+        let n = u32_at(bytes,0) as usize;
+        let mut raw = Vec::new();
+        flate2::read::DeflateDecoder::new(&bytes[4..]).read_to_end(&mut raw).unwrap();
+        assert_eq!(raw.len(),n);
+        assert_eq!(sha_hex(&raw),"ee308dd4f1e6eba407d1772a8059b5c6f21d306ec557a9655b1f90bc3854894f");
+        raw
+    }
+    fn wire_section(bytes:&[u8], kind:u32) -> Section<'_> {
+        let start=usize_at(bytes,20);
+        let e=bytes[start..start+32*usize_at(bytes,16)].chunks_exact(32)
+            .find(|e|u32_at(e,0)==kind).unwrap();
+        let offset=usize_at(e,8); let length=usize_at(e,12);
+        Section{count:usize_at(e,16),stride:usize_at(e,20),flags:u16_at(e,6),data:&bytes[offset..offset+length]}
+    }
+    fn eager_bytes(sec:&Section<'_>) -> Vec<u8> {
+        if sec.flags==0 {sec.data.to_vec()}
+        else {decode_pool(sec.data,sec.count,sec.stride,sec.flags).unwrap()}
+    }
+
+    #[test]
+    fn v14_stream_official_all_pose_and_tail_bits_match_eager() {
+        let raw=raw_pack();
+        let new=Pack::parse(&raw).unwrap();
+        let frames_sec=wire_section(&raw,0x10);
+        let tails_sec=wire_section(&raw,0x11);
+        let frames=eager_bytes(&frames_sec); let tails=eager_bytes(&tails_sec);
+        assert_eq!((new.skins.len(),new.frames.len(),new.tails.len()),(15,18258,1685));
+        let mut out_f=Sha256::new(); let mut out_t=Sha256::new();
+        for (i,(new,old)) in new.frames.iter().zip(frames.chunks_exact(296)).enumerate() {
+            let mut bits=[0u32;74];
+            for (j,v) in new.pose.iter().chain([&new.board,&new.height,&new.fold]).enumerate() {
+                bits[j]=v.to_bits();
+                assert_eq!(bits[j],f32_at(old,j*4).to_bits(),"frame {i}, field {j}");
+            }
+            bits[73]=new.tail_index as u32;
+            assert_eq!(bits[73],u32_at(old,292),"frame {i}, tail index");
+            for v in bits {out_f.update(v.to_le_bytes());}
+        }
+        for (i,(new,old)) in new.tails.iter().zip(tails.chunks_exact(156)).enumerate() {
+            for (j,v) in new.iter().enumerate() {
+                assert_eq!(v.to_bits(),f32_at(old,j*4).to_bits(),"tail {i}, field {j}");
+                out_t.update(v.to_bits().to_le_bytes());
+            }
+        }
+        assert_eq!(out_f.finalize()[..],Sha256::digest(&frames)[..]);
+        assert_eq!(out_t.finalize()[..],Sha256::digest(&tails)[..]);
+        let frame_hash=sha_hex(&frames);let tail_hash=sha_hex(&tails);
+        println!("STREAM_POOL_EXACT frames={} tails={} skins={} fields={} frame_flags={} tail_flags={} frame_raw_bytes={} tail_raw_bytes={} frame_sha256={} tail_sha256={} pack_sha256={}",
+            new.frames.len(),new.tails.len(),new.skins.len(),new.frames.len()*74+new.tails.len()*39,
+            frames_sec.flags,tails_sec.flags,frames.len(),tails.len(),frame_hash,tail_hash,new.sha256);
+    }
+
+    #[test]
+    fn v14_stream_all_encodings_record_boundaries_and_wrapping() {
+        for count in [0usize,1,3,341,8193] {
+            let vals=(0..count).map(|i| [
+                (i as u32).wrapping_mul(0x9e3779b9),
+                if i%2==0 {0xffffffff} else {0},
+                if i%3==0 {0x80000000} else {(i as u32).wrapping_mul(0x01010101)},
+            ]).collect::<Vec<_>>();
+            let dense=vals.iter().flat_map(|row|row.iter().flat_map(|v|v.to_le_bytes())).collect::<Vec<_>>();
+            let mut planar=vec![0u8;dense.len()];
+            for field in 0..3 {let mut prev=0u32;for (i,row) in vals.iter().enumerate() {
+                let d=row[field].wrapping_sub(prev).to_le_bytes();prev=row[field];
+                for k in 0..4 {planar[field*4*count+k*count+i]=d[k];}
+            }}
+            for (flag,stored) in [(0,dense.clone()),(1,compress(&dense)),(15,compress(&planar))] {
+                let sec=Section{count,stride:12,flags:flag,data:&stored};
+                let actual=typed_pool(&sec,[0u32;3],|r,j,bits|r[j]=bits).unwrap();
+                assert_eq!(actual,vals,"flag {flag}, count {count}");
+                assert_eq!(eager_bytes(&sec),dense);
+            }
+        }
+    }
+
+    #[test]
+    fn v14_stream_rejects_truncated_excess_trailing_and_unbounded_pools() {
+        let dense=vec![0x57u8;12*17];
+        // For the malformed transport cases the planar/raw layout length is the same.
+        let comp=compress(&dense);
+        let mut trailing=comp.clone();trailing.push(0);
+        let mut second=comp.clone();second.extend_from_slice(&compress(&[]));
+        let mut bad_heads=comp.clone();bad_heads[0]=0xff;
+        for flag in [1u16,15] {
+            for (bytes,count) in [
+                (&comp[..comp.len()-1],17usize),
+                (&comp[..comp.len()/2],17),
+                (&trailing[..],17),(&second[..],17),(&bad_heads[..],17),
+                (&comp[..],16),(&comp[..],18),(&comp[..],0),(&[][..],17),
+            ] {
+                let sec=Section{count,stride:12,flags:flag,data:bytes};
+                let new=typed_pool(&sec,[0u32;3],|r,j,bits|r[j]=bits);
+                let old=decode_pool(bytes,count,12,flag);
+                assert!(old.is_err(),"legacy accepted flag {flag}, length {}, count {count}",bytes.len());
+                assert!(new.is_err(),"stream accepted flag {flag}, length {}, count {count}",bytes.len());
+            }
+            let sec=Section{count:MAX_POOL/12+1,stride:12,flags:flag,data:&comp};
+            assert!(typed_pool(&sec,[0u32;3],|r,j,bits|r[j]=bits).is_err());
+        }
+    }
+
+    #[test]
+    fn v14_stream_pool_semantics_and_container_integrity_reject_corruption() {
+        let mut frame=[0u8;296];
+        frame[292..].copy_from_slice(&u32::MAX.to_le_bytes());
+        let rows=|raw:&[u8]| -> Result<Vec<PackedFrame>> {
+            decode_frames(&Section{count:1,stride:296,flags:0,data:raw},0)
+        };
+        assert!(rows(&frame).is_ok());
+        frame[292..].copy_from_slice(&0u32.to_le_bytes());
+        assert!(rows(&frame).unwrap_err().contains("bad_reference"));
+        frame[292..].copy_from_slice(&u32::MAX.to_le_bytes());
+        frame[..4].copy_from_slice(&f32::NAN.to_bits().to_le_bytes());
+        assert!(rows(&frame).unwrap_err().contains("non_finite_number"));
+        let mut tail=[0u8;156];tail[4..8].copy_from_slice(&f32::INFINITY.to_bits().to_le_bytes());
+        assert!(decode_tails(&Section{count:1,stride:156,flags:0,data:&tail}).unwrap_err().contains("non_finite_number"));
+        let raw=raw_pack();
+        let toc=usize_at(&raw,20);
+        let offset=toc..toc+32*usize_at(&raw,16);
+        let pos=offset.clone().step_by(32).find(|&i|u32_at(&raw,i)==0x10).unwrap();
+        let rehash=|b:&mut [u8]|{
+            let mut h=Sha256::new();h.update(&b[..32]);h.update(&b[64..]);
+            b[32..64].copy_from_slice(&h.finalize());
+        };
+        let mut changed=raw.clone();changed[usize_at(&raw,pos+8)]^=1;
+        assert!(Pack::parse(&changed).unwrap_err().contains("hash_mismatch"));
+        rehash(&mut changed);
+        assert!(Pack::parse(&changed).unwrap_err().contains("section_crc_mismatch"));
+        changed=raw.clone();changed[pos+6..pos+8].copy_from_slice(&7u16.to_le_bytes());
+        rehash(&mut changed);
+        assert!(Pack::parse(&changed).unwrap_err().contains("unsupported_section_flags"));
+        changed=raw.clone();changed[pos+20..pos+24].copy_from_slice(&292u32.to_le_bytes());
+        rehash(&mut changed);
+        assert!(Pack::parse(&changed).unwrap_err().contains("invalid_section_stride"));
+        changed=raw.clone();changed[pos+16..pos+20].copy_from_slice(&u32::MAX.to_le_bytes());
+        rehash(&mut changed);
+        assert!(Pack::parse(&changed).is_err());
+    }
+
 }
