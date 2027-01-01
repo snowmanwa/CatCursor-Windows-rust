@@ -1,0 +1,542 @@
+name: v1.2 experimental cursor art native proof (never publish)
+on:
+  push:
+    branches: ['qa/v1.2-cursor-art']
+permissions:
+  contents: read
+jobs:
+  raster:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, target: x86_64-pc-windows-msvc, os_arch: X64, runner: windows-2025}
+          - {arch: arm64, target: aarch64-pc-windows-msvc, os_arch: Arm64, runner: windows-11-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      NATIVE_OS_ARCH: ${{ matrix.os_arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile exact source and run native art tests and BGRA SHA matrix
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:NATIVE_OS_ARCH){throw 'Wrong native Windows architecture'}
+          ./qa/v092/init-msvc.ps1 -TargetArch $env:ARCH
+          $toolchain="1.101.0-$env:TARGET"
+          rustup toolchain install $toolchain --profile minimal
+          if($LASTEXITCODE -ne 0){throw 'Toolchain unavailable'}
+          New-Item -ItemType Directory proof|Out-Null
+          rustc "+$toolchain" -vV | Tee-Object proof/toolchain.txt
+          if($LASTEXITCODE -ne 0){throw 'Rust compiler unavailable'}
+          $sha=(Get-FileHash src/cursor_theme_art.rs -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($sha -ne 'f70b090c8bea13199cc5a1dd1280e6949e05017c9fd687c1ca8313c158ece581'){throw "Source digest differs: $sha"}
+          rustc "+$toolchain" --edition 2021 --target $env:TARGET -O --test src/cursor_theme_art.rs -o proof/art-tests.exe
+          if($LASTEXITCODE -ne 0){throw 'Test compile failed'}
+          ./proof/art-tests.exe --nocapture | Tee-Object proof/tests.txt
+          if($LASTEXITCODE -ne 0){throw 'Art tests failed'}
+          @'
+          #[path="../src/cursor_theme_art.rs"] mod art;
+          use std::io::Write;
+          fn main() {
+           let args:Vec<String>=std::env::args().collect();
+           let dest=&args[1];std::fs::create_dir_all(dest).unwrap();
+           println!("role,size,frame,hotx,hoty,xmin,ymin,xmax,ymax,max_radius,boundary_nonzero");
+           let mut max_edge=0;let t=std::time::Instant::now();
+           for n in [16,17,24,31,32,33,48,63,64,95,96,128,255,256] {
+              for role in 0..art::ROLE_COUNT {
+                let frames=if role==2 || role==3 {art::ANIMATION_FRAMES} else {1};
+                for frame in 0..frames {
+                  let mut p=vec![0u32;(n*n) as usize];
+                  art::rasterize(role,n,frame,&mut p).unwrap();
+                  let (hx,hy)=art::hotspot(role,n);
+                  let (mut xmin,mut ymin,mut xmax,mut ymax)=(n,n,0,0);
+                  let mut rad=0f64;let mut edge=0;
+                  for y in 0..n {for x in 0..n {
+                    if p[(y*n+x) as usize]>>24>0 {
+                      xmin=xmin.min(x);xmax=xmax.max(x);ymin=ymin.min(y);ymax=ymax.max(y);
+                      rad=rad.max((x as f64-hx as f64).hypot(y as f64-hy as f64));
+                      if x==0||y==0||x==n-1||y==n-1 {edge+=1;}
+                    }
+                  }}
+                  max_edge=max_edge.max(edge);
+                  println!("{role},{n},{frame},{hx},{hy},{xmin},{ymin},{xmax},{ymax},{rad:0.3},{edge}");
+                  let mut f=std::io::BufWriter::new(std::fs::File::create(format!("{dest}/r{role:02}-n{n}-f{frame}.bgra")).unwrap());
+                  for v in p {f.write_all(&v.to_le_bytes()).unwrap();}
+                }
+              }
+           }
+           eprintln!("matrix render/export {:.3?}; max edge {}",t.elapsed(),max_edge);
+          }
+          '@ | Set-Content -Encoding utf8NoBOM proof/export.rs
+          rustc "+$toolchain" --edition 2021 --target $env:TARGET -O proof/export.rs -o proof/export.exe
+          if($LASTEXITCODE -ne 0){throw 'Export compile failed'}
+          ./proof/export.exe proof/raw | Set-Content -Encoding utf8NoBOM proof/geometry.csv
+          if($LASTEXITCODE -ne 0){throw 'Export failed'}
+          @'
+          eb48503414d08bbb3bd1882a12c9e92fd30be4f2ff38d98ac9386a1ce05fb82d r00-n16-f0.bgra
+          4bf15b5e0d56e4b36a4ecf56aa843dcf20a4e33d868b0cd26125ab2349eb5c5d r01-n16-f0.bgra
+          bf07aecb7ff8a302594dd9ea723ecf366911f95c947f2e64a5a68c81a0030e3e r02-n16-f0.bgra
+          3545d50f5eb5f82fc420f4a54cbe26edbc14c1f017cd56143429354ea180e230 r02-n16-f1.bgra
+          4422776fe3f2a514823336134e35b32dd652318024d003713a87fb54b035173a r02-n16-f2.bgra
+          4798002e0a3962374aaa4d16f59b9bf92ae34f829b2f92aa125370b805929e82 r02-n16-f3.bgra
+          cfad23dc21ed3f897d500cddcac25052166386686748318b5eebf0ca2e317000 r02-n16-f4.bgra
+          e5de9b997220e9632e3298b3587985d6bea8e0fec403443d14559a295f0f5161 r02-n16-f5.bgra
+          992827fafacbf2391964c4a26a9d13087d5c36d9ab4a000329f14c33839d4aa7 r02-n16-f6.bgra
+          5bf0c139f63dd70f7ae3c80222a9b1670a07fd637029ec5d4e41f14b583e42cf r02-n16-f7.bgra
+          45d27b8e5bf9720c8712ca6d85d28c4ad464647c3133d9f6bbe38fc46b782f9f r03-n16-f0.bgra
+          809eebfe28745adc962e9b8474a289dded0bbd4cbb5d5acf12828d7f7361fb39 r03-n16-f1.bgra
+          e4b8fac0e52a87c22e17ef840d89d03a77f90c09f11bb8ce4687351dfa9c8099 r03-n16-f2.bgra
+          108505bdf1a3a42c8a973de4d7d1914c6a4f9549d43aefd78b59d398d948126b r03-n16-f3.bgra
+          21a89d33e7176d768b89ce9c4bffea0aac14003be42df850bcbf79425d84fa96 r03-n16-f4.bgra
+          b3a1db570696854e8afcc8d7bb8fff5d2cf32ef695e714458120d035010eec34 r03-n16-f5.bgra
+          e7a1de832d69ef470a2310ffecf54b538a96c5608be524cd7b07a8fa912a82de r03-n16-f6.bgra
+          7ce23b6a6c683e05763095b0a99605b0725f334f4cb47344f3cedd26929082c7 r03-n16-f7.bgra
+          382bd8751b31dbc6ee832543a7bc511248452025bbd645b9a7db57e77823cc45 r04-n16-f0.bgra
+          e01038c4d891cf88b67862806c486c4ea5d7298e0671b836b355fea8b9afe9f9 r05-n16-f0.bgra
+          541d1fe80e39bbe070d36c3e1640bb49edbff5f87a80d508d11e465e63eaa7df r06-n16-f0.bgra
+          e98f2049ce1bb31516e036f5827334aacfd85a4cdfa1dcd7ae497bd4b7c3477b r07-n16-f0.bgra
+          52d08d5a3018854b36f17ff9f6558197d5f3be83c4b2752b731c99e88621c5af r08-n16-f0.bgra
+          7bafaef6ee7cbf5a99b855120488ffcd2360bd6d058e49263d59344f5b2df888 r09-n16-f0.bgra
+          6af36b79972f660a3e9e1b0d0a5e6eec0c6e4f240ee6780060328fda439c8e64 r10-n16-f0.bgra
+          15456e7fa4c365a1aa3b38cf17d9ecca11710a8752fe18ece7de0b20452d49cf r11-n16-f0.bgra
+          7fbb4ae0a8d06aea91a4f42c18260dfd5488cb192c8b77b5ae3703263d20bddc r12-n16-f0.bgra
+          320e710cacc63971ae6ccd3f8de66f59604b78c444e35710a1d471c1f6b5c293 r13-n16-f0.bgra
+          2918b180bd806917cf60e52dfba9992b503ef9461099dd4062ed8cd997c64ae1 r14-n16-f0.bgra
+          ea735572044a0afdd854e317b2a2f9476e18e72b96a3d50e09ec30dd765cab90 r15-n16-f0.bgra
+          32f0eba622234a4e24a587ce25db8733272417cb0c029bdd19707b3cf3e134f0 r16-n16-f0.bgra
+          6d0f4a5c14db09e01e174ef10abe0154ad304d07880197c7db0d9ea7df6cc3da r00-n17-f0.bgra
+          239404296f07b93b7acbc45d80095cb670e5bffa756c5d17e6e2aff2223919ca r01-n17-f0.bgra
+          a0bc9c9e4e2eb73cc168da101cffa4bdf9e8f36c2e28ddc10b8a08d1ae2e2edc r02-n17-f0.bgra
+          18ab1cedfeb8455f00f403c91f4fdd3e1555d41ded2f3aa24c5ad8f62faf2509 r02-n17-f1.bgra
+          30572f91c124e39bc481f921ffd805d22bb2f36112e3e6caf127ed2767af7775 r02-n17-f2.bgra
+          50bfb5d161b6e1189a8fffa03bf745ca440c79df85558ca3150a4df95b3688ca r02-n17-f3.bgra
+          fd8fe9762fd18f18f16fb30b262eb489df54af84b56d661f4cfc83bd381dad42 r02-n17-f4.bgra
+          e81aa14fed392df5af199d392863fd641d547da99adb50160d7dd3a23804cd00 r02-n17-f5.bgra
+          160d9b1588b0c43dc0c430edf7a79c813ccf4cb3fab7eabeacb8dd4e7b1c65e4 r02-n17-f6.bgra
+          aed2cdbf89fb1d95aba5b3555342fab15ddb329f8ca077fd0b70b3af1ce8832b r02-n17-f7.bgra
+          1c2c34f64aaac99e82d8012d5a52d09a6320a3265f33886da34b3ba32218029d r03-n17-f0.bgra
+          db0d47142cd17a209cef20fdf95c17cd0eefc54ba0a2cd1bee2b8b216b5bb038 r03-n17-f1.bgra
+          36d719f0c2631035e17283b9e3a8ced24bbea2ada2dfc088f017eed7767ac05d r03-n17-f2.bgra
+          d90106b2719f10ab378618fc89647250d66e0fafcc9ce44f1e5d363589f748a8 r03-n17-f3.bgra
+          bbc9984aa9d04b54c962655cb900d336158ab18a11f8977a3a84855ef1edde99 r03-n17-f4.bgra
+          7a7e506a4eda322c9a563938c17e7f53f65181178814f38a7d251477ec18d6bd r03-n17-f5.bgra
+          ca2af462bc1644adbf5af2aff3144164189a4fee9177da6fe4113afcec214bd4 r03-n17-f6.bgra
+          e5b3380b51be8d64639b80211598b034c9019cae9e3798f7a4f673f74049969d r03-n17-f7.bgra
+          2cf04b0067b530dfe8cbb133a2796ed0ca0dfa47c4c3153ed62a2be60cb887ae r04-n17-f0.bgra
+          0724aadd8b6e11a7c294ff1dd61fd30bc5e81eab162d462b5748e5b54d86d8fb r05-n17-f0.bgra
+          134dc719cf132bc75fe1e5b5ac8ebafd7514172c5bb94be028a65785bffb1a34 r06-n17-f0.bgra
+          b5d65b382bae65af33868dd916143e9d6c9a9ddefe02dd00b2224c2d275fff03 r07-n17-f0.bgra
+          99e96c334e5a8cb11c0645d9a47e1602328a40ba9e2943fdd079ccbcad7d7dd7 r08-n17-f0.bgra
+          8b5e47b494ffecea72a6ab9fa151168e0b98a9ad23647cf114a0624c226d0052 r09-n17-f0.bgra
+          0e4052d03cde962fe6e312326fbb63c56d4d302d1dc092d3e441db2377c579e1 r10-n17-f0.bgra
+          09ca0a539e4ff07db8aca89e0173f702f8b20ac21948fd567d4ccc40e10fbb3b r11-n17-f0.bgra
+          9abc8c1b947727865f33b0f646d3844791dcbf1c70d6b5d49adca48c79afcedf r12-n17-f0.bgra
+          ab83b2acfa7463df7eb599bc9622f9db094f26ae2298c447f7ade49afc096bb1 r13-n17-f0.bgra
+          ff1ea2275571eba16cb55d96f53afe34f5ff162c056c792773ea90162dda7a29 r14-n17-f0.bgra
+          d41825377f132b515fc994f1eb05ae65f66f4b2e274b83874e929f03ef2b768b r15-n17-f0.bgra
+          41415454c706ef6f355b2b7454e648285fdb2bf76bfe34e5cf868950d3df6774 r16-n17-f0.bgra
+          f0b46d7c4118a6fbe2023191ff4585e8ae6a084f2980896fecad273dc89d266e r00-n24-f0.bgra
+          09449aad437758dffc292e61ebb38ebe2bd45cc7f3e5541d3bc42f5733bc02f7 r01-n24-f0.bgra
+          2797636578f4a0133d59ef8abf90cbd7fff1cb112434d8e0f49723a329f7b762 r02-n24-f0.bgra
+          2b11372adfde53f461f53ae4800489a6548cf1936a14308b4c09cea6a8361fc1 r02-n24-f1.bgra
+          88da910008072a83267fbdbe84d6319497f9cfe816298a4a9219af010fa3559d r02-n24-f2.bgra
+          e6aba54b8007a567a97a70557695b71cbad3a1d82fcdca764246e51ecf649a53 r02-n24-f3.bgra
+          314b389b481630405b36a9b4d57c85f950cf8a510e1a4e25b6ac296a52eea268 r02-n24-f4.bgra
+          95b44a678024217b6337179df3fb6dfd649f0da947e134779f97f231f9cac107 r02-n24-f5.bgra
+          ae7e2067ec70be5b55c06e06fe9e3d4f52039eb22761a0202d5e5a304776cd49 r02-n24-f6.bgra
+          103e22e4945042fb37e1516b50c701227175d62362db57c07da0f2f35bb2f19b r02-n24-f7.bgra
+          7a3fa8f0f4424ad71c41b3ef95770103e2183df4daa26dcf7d4e81ba80d43eff r03-n24-f0.bgra
+          d3bcf911627d3d80119d1d8457ec721f353fcc810f7fc847165e6e32c9f26707 r03-n24-f1.bgra
+          5c08508af5f1a03184211340eefeb650076cfa7f62c168ce504cedb91b7a3804 r03-n24-f2.bgra
+          dbc54875f9a1109d60673d53b20f2867b30e489e64ce16a983430f2379f8a10a r03-n24-f3.bgra
+          34d64a5716c06ec6b00159304c2aa93561c3b4c7607657eb4422dbde46a330ca r03-n24-f4.bgra
+          9d65eb604c302edfa5c06f376fbe86c862644568e773accf031a289817bcf9c3 r03-n24-f5.bgra
+          c64d471277f46b36d3639f4b33d58c6abed8b3d4fb3b5d03faa5911474d8653f r03-n24-f6.bgra
+          68d783de5e478a3f30c7ea3aeae46c8edc23d2f9e1503a5d90ed3db2854729a9 r03-n24-f7.bgra
+          06ea84a2cba06d3deb8f481294aa0034722c7ae5467d3034642fa397a56794fe r04-n24-f0.bgra
+          29fdd8666f79bc57c1c11c3d63fab7790ffa110cadd074411204b5430891b050 r05-n24-f0.bgra
+          dc284d2fe5a0206370f5e8ba45d22be138155890daa475a7efb52995b43fd935 r06-n24-f0.bgra
+          fdb8d5f03af0501ab9342ba661dc177a627cefcad30ee8c5ab9904220f1056b7 r07-n24-f0.bgra
+          5b373c7aede3338b4f5f56f08ba6b3f6e5da7b945b7fce135ab95786e88b2ea0 r08-n24-f0.bgra
+          f4742dd2f88dab31b1cddd0a5b3672c3ee7c4b652e9d59817d678688c284c1c2 r09-n24-f0.bgra
+          68ebdeab37882901b60a0f2ddb560a0352564afb5a2e01b5a9291ec6ed63c265 r10-n24-f0.bgra
+          8105e22077ef1e5fb4ebf6563ead712c56738b7e0892178fb3b471a3002ba688 r11-n24-f0.bgra
+          6ad43fd3232e70275f3c09d0f6e97cf95d6829904b0c023c74b071e58c4e2e20 r12-n24-f0.bgra
+          baecef0e9334d09e12f7ca5536b27c450b8947e6a789852a6e9890cc5d84705c r13-n24-f0.bgra
+          2a5366fad2f93ea35d86ae29bbb2e9f7a07009a59ac39bdee19a3d1a44258c97 r14-n24-f0.bgra
+          9c456360f3de9265dc2c0137527c86c3f75fa694d68ffc48a9a4d5591d414179 r15-n24-f0.bgra
+          a4c8a4b4cc6eee8f13c29b0be7162f61b75ca4a5b55484d5dafa385c04042e02 r16-n24-f0.bgra
+          d79f9511f8594f58323f8cbed31fb9591d3ec7aaf79795d288dbe4e8f1814ea8 r00-n31-f0.bgra
+          44c6ff59ecab0ba2ec9a023d7bd6540558c8eda5b9d693e4b0d097afae4fa1a5 r01-n31-f0.bgra
+          4263ae711201361223d2fb7aed5adf9a2423546c64f60cc1cfae5eea2bf333a8 r02-n31-f0.bgra
+          6c26859b22b83282b614f977ecb56368f84837dea8290193c59b1d48914e2f10 r02-n31-f1.bgra
+          83cf18c6c40bd1d51293f814d45490af29ce16afc14b721f3fdf99662d03a1ee r02-n31-f2.bgra
+          f590d7c419222a6dadb92ab010d1c144bac1fed074228f5d8365e1e6bcfcf0a8 r02-n31-f3.bgra
+          cf4a2e63802a93f367c54fd67776d382d31ccc11bb32c0990ee41091ee0fed70 r02-n31-f4.bgra
+          ee7fe23929a1bea754513fa0e852f1a6b2f036b80b9342d8ee2fec53ad7a1b04 r02-n31-f5.bgra
+          d648d93780ea02b16464c3353b9957379b18667a9a68098a29cfecac8e17902e r02-n31-f6.bgra
+          35be50c89129a01e7638f2528ed25c1dd8d772efd9769ba1b7d3676838e20ce3 r02-n31-f7.bgra
+          d56401f77ebcca929678713125d460cf2e781d45060d1bff755877d5f49392e4 r03-n31-f0.bgra
+          454fe06f159b744b33d44c7184739f6e596911254edecc580b09e66736d4cdf3 r03-n31-f1.bgra
+          f3b4d9dec4798a3d504f8619f22284bd3d7027225173756297dfd6197dff8108 r03-n31-f2.bgra
+          f710b30a54dcf763c4b0665476d48d3be04dad52e7aa53afcd08713e64d9c4fa r03-n31-f3.bgra
+          db1b8c07c35688b0015fd0e30a272b462a8001cdf61e61b9a474899957129649 r03-n31-f4.bgra
+          5c22dee188e88b866ff07554574bf646d607c3a97e533a35258a09060dfcd798 r03-n31-f5.bgra
+          e7ca6871390b32b7bb9677c7124245faac3c833984200ffd03f2c6b0c92edf10 r03-n31-f6.bgra
+          3d414ce1ea44ab5be26b131640e29383e9c759824c6ff2405d01761bd1147df4 r03-n31-f7.bgra
+          6dc42f98f64305007f4b44dc5566c52f9c000ac0e4e117a77e2ed121fb4a5001 r04-n31-f0.bgra
+          37074c4a06fb1bbb4388678b6dc4206c79536cd1c114718527a5fd50dbc83bf9 r05-n31-f0.bgra
+          38ad70403a2c04f849a89cee31fbe2eaa95e6e818fb76db455f51b0d4ddfe7a9 r06-n31-f0.bgra
+          dda6ae6abffcdd0fd58009fa82dbb4099562a403845b65088aadc96646780ebb r07-n31-f0.bgra
+          6a1615168e7beffc13698d87cc51e52de00d3527b9ffbf318c81c34ec472787b r08-n31-f0.bgra
+          64a0dce4fbef8a6b18fc015a5de906470043aaefba80e2a9421ed41da1a6be95 r09-n31-f0.bgra
+          473a7cfbd318e8f3d9e1c2480df144f0455a807fe7547f961a62b373ede93624 r10-n31-f0.bgra
+          be9f2e10180d4abbc83d51d1313c164bfb40adb1fa288314d1e28a3b347ca831 r11-n31-f0.bgra
+          cfeb2f1fe1e06f1a264cef578df13bec7ed0aebd8dc6e704c67752fe598ad558 r12-n31-f0.bgra
+          c0831c395e4df3e3f4f33656ed1b81ba5a09f28f4855930eaf4f2c2df9aae40f r13-n31-f0.bgra
+          c85ff1b0b621a37de4e5f2d97dc7ae73c567cf86c0056aef61dcd0543ef38550 r14-n31-f0.bgra
+          8ec71b7c97c7d4650d20805fad298f4b50b1df0b39d4e333305819973b21c6b4 r15-n31-f0.bgra
+          1632ab302400067b117d137f1ba48ce9e645ae59afc5751aeaeeafecc3a3d8b7 r16-n31-f0.bgra
+          002b766b3cca071e934074afc20a37f881fffe0ffa53612ebd3b980ba43b930f r00-n32-f0.bgra
+          e4ca10ff58a30249efe60d109c5808f2ff52f875baaaed5657389f5cb9644e46 r01-n32-f0.bgra
+          dea6becc5c629e89d56c903a490f6d79c18c037d10a5c9be0742f42644566410 r02-n32-f0.bgra
+          0b83823d6b80f413df092b8e735b96c51c3b8705875893585396fb3b2c0992a4 r02-n32-f1.bgra
+          d3693ec4f9f8d59515ef52083027df4e3aeb47a603ab03eba0078d59d01c851e r02-n32-f2.bgra
+          68c493cff0a1fefdc0b9affd802f10f841b884f09a0519d3e69d8720647e879d r02-n32-f3.bgra
+          8cc99df0a9b04f112a0d4e63ed9e77b670b8eb218ae9419cb6cd0d3bf7ae0ed7 r02-n32-f4.bgra
+          9379c49d8aa54c87f5486d4133b7e8df1d85cf207f6e17c1b01d5db1c1eafe49 r02-n32-f5.bgra
+          e35f63bb6a1a7c9fbc0dee2374b2a573ec33044cbc527c4ebb2d2c300fbc5161 r02-n32-f6.bgra
+          78c26df7b8728f63eb13e6732974da533d26634776df63a0c5c77313fc1e4c6f r02-n32-f7.bgra
+          1972a819bc34226323ce3172447783bdc2d784e03c1633fab43c3e448dd6eb0c r03-n32-f0.bgra
+          ff280297e244b455f7a3b5f7f198e60ef99e05a10bfa23519fe71b6f37644ce1 r03-n32-f1.bgra
+          3d83403caa672a918afd2d911ca2b299735fba840e63cacaed9e348dbecb205f r03-n32-f2.bgra
+          206bfb6b9ba440bbac672e4e6700e42b2b26f2b89da276844f2d00654557ce59 r03-n32-f3.bgra
+          f77d76ee828ca493863f51211d259f2bdacd3ba46a294cda079fdcaae92f8445 r03-n32-f4.bgra
+          eccb5384796e08b23ed74c29de162bd18231f135c7c99e579cc54b3a486f3d6e r03-n32-f5.bgra
+          8d8ae0b6649451ee83b8cf3c838e6e4347cf69d404f800756371dc8dd6fa38c6 r03-n32-f6.bgra
+          886f1ac0f6867c8d98e4f56bff53a7d0c47ecc7da5115804bb0de9b25bb3af28 r03-n32-f7.bgra
+          9abc7c9c144320974504312800b567d7d047bca7e0452962fb47d7f0691a224d r04-n32-f0.bgra
+          9cf8a087ced0d5b460c954413d629adb53ff798a042988831e78ace29f48f2cb r05-n32-f0.bgra
+          2d194f664d2f50996fb6993370be0aefa9a3a95f4aeed5bc09270ccd7fff9670 r06-n32-f0.bgra
+          a12cfb4e1eea9eb0f96d6271cebc53c61084541dd268109e7da488c5ea0b3cb9 r07-n32-f0.bgra
+          7ac338f56a749ca19d33bbf0d4a33b0ef83f71315f059d9418129da4d8bc82c9 r08-n32-f0.bgra
+          1ce2112d6f3c350eaa93b3bb9dae8b1399858bca5621b921b8f2fecdcbeac414 r09-n32-f0.bgra
+          4da55f669d87584f65f3ee381b14de418a32fe00f015cbade55ae7f48644eb2c r10-n32-f0.bgra
+          66398066a5ff4c471e63caf7a6fa7253d0088b56facb7d2807d7ca46aaf61897 r11-n32-f0.bgra
+          474f95e9d785b0c2a7388ced9a809d1fd83dfe711a31ce97684b6628ebac81f8 r12-n32-f0.bgra
+          17a18f1bb42ff8086dec8232b8ba62d2ad2e0f1df13077d878e71c98d0778eb7 r13-n32-f0.bgra
+          98979ace99492580eccf4834c6d452301effb22471f26055328b9330c6b7a9a0 r14-n32-f0.bgra
+          e921c146cded8017ba11d7d1525194b53f167cc14a79f8c84de039909fbec18b r15-n32-f0.bgra
+          3b84c52b525e703f6285c1e3f074ea540ca88ab06e498898cf6e72707edf1895 r16-n32-f0.bgra
+          cc559a398ccc7aeb74dd14cc572e12705f49497d33a6b36241f0854806989c72 r00-n33-f0.bgra
+          6218b761d9eaf7e6eecb6063e82cc97eab0c9aab8012bb1f578cacf5b87ace84 r01-n33-f0.bgra
+          81d9103cbe3c55f370a30a9a8a094e1c4d99be445dfa46645609fef83f3d40c0 r02-n33-f0.bgra
+          027dc8ebaeed0a7ded1a6475b9fe5bd06fbfa7ce7253b007722acccfaa9a4769 r02-n33-f1.bgra
+          ded4c4d0dc06bac9c7e7d873332023a870597f7786cc5eb3c90cb9612b497c8c r02-n33-f2.bgra
+          2752d8c66bbf1b0001ae47d2079a75afbdf0b4b3da512c75e65e4518b22f0fb1 r02-n33-f3.bgra
+          c11ecfcac2795110d85c0677235997257e21c7e41de9aae13d93293a0b41db9a r02-n33-f4.bgra
+          6e01101b3139f9a94e5da1c29cae5e3a9fbea751241c4875e76b355751988e04 r02-n33-f5.bgra
+          5e68555f71150e5feff17f7e1466ae15b235d1828ce4ca22c26be2623f7d7f47 r02-n33-f6.bgra
+          c3afa2039ee6cde7b71bc4d26312507e4e60546834d24e6645aa47822166f2ef r02-n33-f7.bgra
+          c3d6fafb6fda947f3dd8f65a8f1796f24253a836c611e477267efbfbf77ab921 r03-n33-f0.bgra
+          75d3d8b76a5cd88e8c63a7af342e4736f08cb060f43904705ba7d92caa82cec0 r03-n33-f1.bgra
+          1f09afb31c4ffcfb28da4e33dc56b8b8e84b1eaf93f4ff2d363820bb6650288a r03-n33-f2.bgra
+          7dab05d10999a139ff8a332536ca8fc6a2a984b31edaa8543d0148dbbe8de0a6 r03-n33-f3.bgra
+          b431658a56fb94d994ea4ad50e150f3205f0bc3935c513790a0784a74c294434 r03-n33-f4.bgra
+          9bb5499137f8bc236a52ef05bc25d10b06f7d20312b907b8fa3671b7f43bf088 r03-n33-f5.bgra
+          5fdcab4e3953ee33cf70b9cc4753e781ce6b1c2e6709b7b510302446ba26edf8 r03-n33-f6.bgra
+          fc6e5b7431f67d1403b1ff5b45b93b48556691340cb689f8bcb26db6ca58cbf5 r03-n33-f7.bgra
+          0ed27c7bfc63b778e000413ccffdcd4496e0a9a4cabde1077799643679d6ad67 r04-n33-f0.bgra
+          7c0af549dc96f3fe20c2b66f72cdad534dcab7ba40fdfe9fdfe40ed1d6a7211c r05-n33-f0.bgra
+          ce8edbe8ae314d813f75a466c046e7cc40b579d23d5966470108acd1a1292077 r06-n33-f0.bgra
+          23da371431feacdd976d00a1eb020e83f21b5a5ea524b9b27b3c8d24e73f7040 r07-n33-f0.bgra
+          f0b7e74723fba6981aeae22d6d93f997e849d2b8a3e4c99216c0842f9d37b663 r08-n33-f0.bgra
+          e9279227fe27e7093b2b9479d19d9ab6f525697c5c7aa306a1428de3841c23c6 r09-n33-f0.bgra
+          765492bc13a8a5ccc614f41e2151ff5e82c59b04da016812410189c41f631a56 r10-n33-f0.bgra
+          5496b4f3f34e4475fdfc1f2884be1b32f4a3bb2c983a9c59d6a8b895129cb3be r11-n33-f0.bgra
+          df0e681963fcced4c678531663c37ac2d112a6755b83871a7316abf56922feb3 r12-n33-f0.bgra
+          5a970691757a5cd9f473b772fb159d95dd418a5e997d2aa4e4c55113cb11b30f r13-n33-f0.bgra
+          2dfb163c4c0a5685cee9ae2d06eda005e6c06986c4d6f29fa8e71b7ec621de8e r14-n33-f0.bgra
+          c883f469d414d816d814fdde1961fd48c87a45b68a63734547c21822f20e96f7 r15-n33-f0.bgra
+          f5f1986ab5f4d3d364794ddf6aba6a2f0b56bd104d7f495c98b79ec0542acdf5 r16-n33-f0.bgra
+          3fb20bfea827ee43b20529500116cdb6c3a079b34bc57bfc0257323a012f4eaa r00-n48-f0.bgra
+          bfc77b6eddebc78c51b5cca2e6b047cdef1d044ab9447605925ab98cbb7f2559 r01-n48-f0.bgra
+          b719ef8353680b8d91e29e2cdb9f040737a392da0147337fc5f5b64cdb34725f r02-n48-f0.bgra
+          f8589dead6b9260d780861d8c1b722b41452415a624e1ed6fc9989038e40e3e9 r02-n48-f1.bgra
+          e79261de237e4552567b6c1babc440c192875c60708dc708e8553bae5b7e0178 r02-n48-f2.bgra
+          6e960b5fa9f91c614a592f05c174c930a574b40b3c652d8223c8e0940f232f91 r02-n48-f3.bgra
+          08f9056cf5e579c302738313cb540af1d85f6fc546a024bc8bfbc77e827697dc r02-n48-f4.bgra
+          45db996975faaa1022a86ffa9591d4b0751d436c06cb58cc46dee3f0154449b1 r02-n48-f5.bgra
+          b3e2f3bd6014e3584955fd2ae08c5b6e28f19f74a108da7a13e1004671ee5068 r02-n48-f6.bgra
+          65ad7aa9253196d52953f6c5bd5df854db158f2dfced22ae2ce8b8a23c4b616f r02-n48-f7.bgra
+          b39b696f448a6a5ba1466d75161cddbf44bbded481aa5320af966bb0324e45a5 r03-n48-f0.bgra
+          739732dc63fb70eb41570319d2447e15ccd89a50d45e8b47a8637447680631c6 r03-n48-f1.bgra
+          1e7e0b6d1167ad58afee541321d587535be6e7fda6f01cf07e455b80894d08fa r03-n48-f2.bgra
+          54c88eb11ca00ffbe4be4bd933ed3fd2500893ffed835b5d3fe09bb83f6cca67 r03-n48-f3.bgra
+          68aabb8264c72995cd7cf0c8ca78ca5b9d6552e0b00adea0c10fe1c0975da5a9 r03-n48-f4.bgra
+          f081c05bbfe6616a3b16d8c9ac3a452d126d431956b2d0f542fbc07e18c57a67 r03-n48-f5.bgra
+          dc97d06fcc603c70e3d1814ff0151e4dd421dc848f9c3ae30179cf75a26857f7 r03-n48-f6.bgra
+          caa2f779947ef126df84589fd933409ead3ebc5326dbdd16ebc3d7561806eddc r03-n48-f7.bgra
+          6fad8d0a5f86cb8dff7410b3af39b0574043e53fe039902c92cdeab50a328dbe r04-n48-f0.bgra
+          5e89299b16c52b7703f78b44eb6ed11f30de6399a203e7c96a603a2d491de0de r05-n48-f0.bgra
+          fa1b9d65a5e181473342ac6a9020e781432297033bd25ba5996c5c496a6a7dbb r06-n48-f0.bgra
+          783ff09048871ebcce714d83f0306f53e66663f6d064e2ef772873b4c1ee0a49 r07-n48-f0.bgra
+          6439f2d243e7976732c68b4f234c0cc69a6c11fa675a27ff7de160448cb238d2 r08-n48-f0.bgra
+          9f119dff8b518cb75b75308e4114127981a58bf7fab7823422805851746d4fa4 r09-n48-f0.bgra
+          74048d15e585c24194ba1f125f8020c16ac41d9e6c6e29569113ac36d1b22f69 r10-n48-f0.bgra
+          d94ce78d0a860ea9af484176b5cbf704f1e1a2e10ef0ed5be3acac0d4a89d11c r11-n48-f0.bgra
+          8c527dd83ef2193c1c9a74b76fb6cda03eb7f1affc31e676d3a82c150059e2bf r12-n48-f0.bgra
+          d776f0a036bd99fe993a2d94a28271a8bdff62903f93e386e034318a38fd5a6d r13-n48-f0.bgra
+          d2f7d0479c205e5ceb6f24ab9e5fb3cbee14d6b3b0cbe033d6b4cb5e68912012 r14-n48-f0.bgra
+          494aa50f593badd188e71a3997278c14b77211f2a5d222c6ea522b3d970057fe r15-n48-f0.bgra
+          8787cd5812979dc01f7e5eb2b53baef06237e04fdafc07bdf8cc22f75828e598 r16-n48-f0.bgra
+          7a766057e26e11bdbbfa202708b5e325b8bcdcb73625eebdbeb8dc8486d73580 r00-n63-f0.bgra
+          1513518dc3094d373edc6632fca9e02609a1b5df0b476a8c146caa988b4cee72 r01-n63-f0.bgra
+          c221387319fc637c2b489aa44963102713a412dc64b1887b170adc52b3bad9d0 r02-n63-f0.bgra
+          00d300df5135b0ea8d4fd22ea7dca41985d4d76ab6da2e5e657576a00db59fed r02-n63-f1.bgra
+          f3032837f7cdca1dc4e49c013812407eb369429b3a5bf66ee82afa4665adee29 r02-n63-f2.bgra
+          ab76fa7187cfe73841d28c0ea9bf2e440a175aca25324d018e2d3724c43d01aa r02-n63-f3.bgra
+          1b7c9c945e61eb0ff0d257afd1f78a029717a92314d82b7a2dfeb58fbb3ec04e r02-n63-f4.bgra
+          c168252f596e54587cfc7e03502a8bd20f7e2e31923adee065dc9c0303bd318e r02-n63-f5.bgra
+          75d3119e02c51cc8df6958a3eed59de4d7035de3bccc558e183d117093be5646 r02-n63-f6.bgra
+          9bb95a0d745f842f4abd8c80af08866989b9e59807b6e2049d19d319037b2bf1 r02-n63-f7.bgra
+          df8e84061dfdaaa7ec180e673c1e25000510988ab473093b3990dc6b31a1e79e r03-n63-f0.bgra
+          eb2dba2c500d7ccdf4d66b5f2650c7d94ecf01b8206e7f47287a1cd0745e193c r03-n63-f1.bgra
+          2758d208d6a7096ecbc38d5a48c407b69c2f202b5d5390bd5fd7045eef0aad93 r03-n63-f2.bgra
+          addfdae5a0806120a0438bd347fff91a9b32ada548f87bd23bf641eec0596b61 r03-n63-f3.bgra
+          e08f2602911d0e37d289c7f2ca78051169a4bc00619885095866773c628f5e82 r03-n63-f4.bgra
+          73b7c3bed6da3b0557c3fc65a36ab6bc3302f7a8747c97fb7b58105b5bbbf739 r03-n63-f5.bgra
+          d03c29180180a81c90f8e7e4961ad357b997651f603eacfbf19e026b52b3dcd4 r03-n63-f6.bgra
+          592c1e6f4b5a039178bc7ff547c2d131017b9d8a153ffa7abd79198d63aa022f r03-n63-f7.bgra
+          377d7d9fd692204919aeb401ac0258adb1558cffecf91c9bad78afd0d0d017c3 r04-n63-f0.bgra
+          48b6145cb7e4b1ac59e25366ff36de17f21a11797a769d4e1dd4c153b6bc0ecb r05-n63-f0.bgra
+          4ee9eca38b9466d68056c3aa96489cf5bf5d822b32d5abda4ec6b8f33d22fb54 r06-n63-f0.bgra
+          04f42e311a840f2c0d124e9e4d7cf4b5a1dcc39afbc16f8c82639a2993d19bce r07-n63-f0.bgra
+          96b2938ee1d83387f9f4523e49678e78bcc5fefefa823d851dc7bb57d8273199 r08-n63-f0.bgra
+          0aeb57ac7d4a80989d8ac50cfc7ee467b6246bf00e81e24eb051f0a8933028fc r09-n63-f0.bgra
+          4fd0a2136077a456b97c0246b9533300ca854047fa9772bfe13f8690fe6516da r10-n63-f0.bgra
+          1e25a3bd44ee3f005b7e2caaa3f69bab94938cf0551390694102ca87a41a99d8 r11-n63-f0.bgra
+          084ff49b7ba01631266fc6bf096bc669cf7ef9f2071906fdd0a311220268fc6a r12-n63-f0.bgra
+          77e60ec26e8a52cd2529f39c8a45c512b705369a8258aa24e0f687a5bdc55ac0 r13-n63-f0.bgra
+          7ce7877cce015727d3794e16f71ba412d0ece11387c569a88e3ce7960c1020c3 r14-n63-f0.bgra
+          f9c632fca19b8207a6d9c321cb38a9be1af9f92178931223890c6e8c1d0c1d55 r15-n63-f0.bgra
+          b308e205a96d18b7a07ec48302e9d3dbb35acdf84a68f20095b55025991a65bd r16-n63-f0.bgra
+          33fa51e8f8296b51a3b6bfa3d6ff9d840753663c48f8af469822a28903424e4c r00-n64-f0.bgra
+          eb07cd2dce0ebcf34546f611b8e2fd9f9f80fbc7ceb3c236138ad8392a544e58 r01-n64-f0.bgra
+          04f3f1f1c35433ec9036283924a36c745c71cfea342f042bc3212d7cc27c4cb7 r02-n64-f0.bgra
+          b2d210524b1830aa564aaf97096261e6d2317e51001458ea0765660b41e36033 r02-n64-f1.bgra
+          c6204106c07fb46f3f0b47930affb588ad246b5abd41c2a968bcd5adefbf76eb r02-n64-f2.bgra
+          8008f63c532cc1f303560603128c4ccfb58c29f6f6b6c0c299dd347e3c0195fc r02-n64-f3.bgra
+          9664fd683648090865912058003dc1de9c12e4c250fb5f47f83f248967ac09aa r02-n64-f4.bgra
+          7428f44e370b34f6ef56ca443437925224ed946dbb5ed6e8a3d71bfac0ea3587 r02-n64-f5.bgra
+          501fe02cdb3e05ba698d8a10e99a58c119036bf44ee1c5a474237a795a597842 r02-n64-f6.bgra
+          a7ccaf01d43c7593a72ed32b4878306c67e0a6a293b9bac2224dc5bb18cf3bc3 r02-n64-f7.bgra
+          efe24cccd703ae716ba568c6b9d9b1b0664f27e4fa162f78fde20bd8543ceae9 r03-n64-f0.bgra
+          fa84630cc00bbe4f7b226b03cffa7bd3a40443864ab9750ced78a04f20a8e715 r03-n64-f1.bgra
+          4740a1f7dc0e70f7fbcea5c65811ca031976e9b275785ae9a17dad73880c9fd0 r03-n64-f2.bgra
+          a023e76d1eb79683b02f58941a9a325d4387fcbd01fe81a42e882fcdf8a7589b r03-n64-f3.bgra
+          ac851528221bfa9d4288937fa2eab1823cd33c25178570508b6a381926db448d r03-n64-f4.bgra
+          731a941db6498b070e2e7d1ce1dd73108cf601f20b1cb20b0203f0f8dfeed0cb r03-n64-f5.bgra
+          17ff835c083a8a7c60cb7cef75a70e5b2e09f61e012da8d17134236759f65c72 r03-n64-f6.bgra
+          8c76ac8fc1d8fa674c55e12040e58b0a3d912f66b3e7e518bfda5e162ea60bfd r03-n64-f7.bgra
+          ac8e8333ebdbce6058e1f4dccbe82f9052934b2ab56565645b7ff0a4e65e3af9 r04-n64-f0.bgra
+          843d5419ce46486f95656aaf77e399eb00e1ea09982c98bd79e345da038c5a11 r05-n64-f0.bgra
+          abfe0bb537ad728006cb0515c98e0ebc71f7575bf9b59055a5e21ac5371883ed r06-n64-f0.bgra
+          80bcd0dd68401af31f6ce61ac2b9dc2ece7032d3a3bbe6d059e6a70c5fe7e6e9 r07-n64-f0.bgra
+          2151bb9b2d61cd9c497eb81be0bc70c88253211338564bb2a17ea067b580fbd2 r08-n64-f0.bgra
+          6b9c2a6315a44986818977027702d6f9f55fa680cd355614ce07aec3faa56582 r09-n64-f0.bgra
+          534199f17ca776f64b7a1ef9c8283aa25d1ec01e67f482958929be7d73c7bd8c r10-n64-f0.bgra
+          1a2f69976bbf4d75ae92a97702bdec2cb319a2b4c8eeda50522fd004b7512c84 r11-n64-f0.bgra
+          386577e1efdf20e81495107064760b0bdb386a0d35b019d1c753aefb75774036 r12-n64-f0.bgra
+          1c4814a95123d998223e31f808605e230777f9fc19fdb7de34502114975b71d7 r13-n64-f0.bgra
+          3399a8c2abb1695688c0315c5432e9f97cd97152df7aee28eda89ddbbb7f4f65 r14-n64-f0.bgra
+          b2cefd1c79f1e41321323c3645528665b89246a4d9195e9ece9e363bc1615143 r15-n64-f0.bgra
+          4965bfec2e77c26485cc77e43f5daa9644154a05cdb6eb61818c6219d2d9abdc r16-n64-f0.bgra
+          83b989cbf93d9da5410080995fe12a5c779ddf85a90710487ce291750884f2ea r00-n95-f0.bgra
+          c68daa456957f47314f2f5558bdfc0b93b1dafb7611a339790dcc5cefc0a0844 r01-n95-f0.bgra
+          cb084f6b42db2da558b05ca844087b8d219f0a1df44eeaa8ef2abdc93dae15cc r02-n95-f0.bgra
+          efa73b994ddece56e68a1d2bccd88e104bc02b4be9802859f6c5c23604fd7fea r02-n95-f1.bgra
+          edd7dc7bd44203bd0acfb63851a31b6581a7e64073398fa8d40351580a676580 r02-n95-f2.bgra
+          497294d9d85c298647a4f9a683cd309eaff533782cd4849edf009d8e6f059dbf r02-n95-f3.bgra
+          4d922dc3c5437fd8c53e3c9feef09176448296220b7053191fa1a96ed261ffe9 r02-n95-f4.bgra
+          353c150cc64af88bb3d1fb70098b77744f175a8bd7a22d11fef205ad3eea35c9 r02-n95-f5.bgra
+          957ed680aa6d8e3345b139b42a420486e7f8cc346d12adea6bc02146230c00f0 r02-n95-f6.bgra
+          80caea2ab92ae0f9593bf6b4ac7c6801ea88ed184c4784d563362cdaa9a009f1 r02-n95-f7.bgra
+          6528fbe57574255509a4cedfa25061e5af14cc5e862f1b79979d46116f6bff9f r03-n95-f0.bgra
+          d63b7aa0a5cf81c0feb40b7f89aab7f82e2181f5a67692d783313aa63fd13446 r03-n95-f1.bgra
+          e4ade9b009386f6de28a7eaa45e890d492ac85773c935235a2c4cf040f014a49 r03-n95-f2.bgra
+          376ae97102be26b597ab4813ff1892739dcadbd27c7e9ecf01b7566f1d6f0fe9 r03-n95-f3.bgra
+          469688f481275e3919136cc8acc47e16b8efbc9839820677d50d7bd11379a732 r03-n95-f4.bgra
+          e5ab9e6b537d45c2baf1fabdc5ac02ccd7c4e83a19eb67e79c4eba6b03d9db33 r03-n95-f5.bgra
+          95298a1d9b6970f44fb325d3eb338e0658781098ab26da803340ee555d3b747d r03-n95-f6.bgra
+          4332a190c3d411ffb748eea316266513f47fa60ae0e75495f8efafb887b59fc5 r03-n95-f7.bgra
+          a41eff2194c052d6bb7185ca873cea3193a4121f7359f7cd5b53843dd338ae2f r04-n95-f0.bgra
+          07e31916d3b8e5055a3cdbdd944291663f10c80ae623ff9a1a066d2a02bea172 r05-n95-f0.bgra
+          4ff2c006df3c83dd77dd8df6525475f34c4b1825bccb83a6ee6fc5534bf40857 r06-n95-f0.bgra
+          102ed51952beb12aa1c9a46f7b72858b41f91f897d57a9323ddf7eb4801e9d29 r07-n95-f0.bgra
+          642094aee0ca2ebe80754a053483759c518400feae78bac04bcba1c59066851e r08-n95-f0.bgra
+          7b2edfb5635644f487deda971facd5b41cb067e52168541107b769e60bb29f9d r09-n95-f0.bgra
+          00d8e49b79a384c2f9c0e8d91ff494fd712e039c4864ec4286d056911e9e9f89 r10-n95-f0.bgra
+          fb6f09ea047bb90e680c8fc51cc8e9fd9703c18708c1433d212d0eb9e6bb5781 r11-n95-f0.bgra
+          1c42b5fbdd72d3bd64edda9cbabd82c4ab143cf441c5fcf98eedcd186223845a r12-n95-f0.bgra
+          c88d0d564a7e0e61e57e6c76e859f59ebf9642e65345f961f74f38a53cb58ab3 r13-n95-f0.bgra
+          40844c0d283cb5a93bfe2da1e893be3cf5e971fc36106b1e192edad8cfa7dac9 r14-n95-f0.bgra
+          df0bb8dfe52de6810c5d4a1a771c640c7fa2ee5d1dd6ef22d626175f4d40fd14 r15-n95-f0.bgra
+          80b60e6cbc26a3df149e5d76dc31f0282b350f42ddf8e90847f475375f4d8e98 r16-n95-f0.bgra
+          01011f3975322b3615ab59ce5f1cb7bfb795a2d061906c2612943f79c9d5de35 r00-n96-f0.bgra
+          b9046c8fbf154e80af4e7637f9cc57cf74a44f02b3e4c48bb7cac3966ab3dc51 r01-n96-f0.bgra
+          5e540cc44bd031386ac161581ed41a0bed2b024169461bc881d98f8b7bdf6b8b r02-n96-f0.bgra
+          851c42fcb054672564f8d7926a3414cc2b4cf920a5cb989105123f88768dbd6f r02-n96-f1.bgra
+          e10ad12a2673538a065bb364efc5bb2fb83e19fa23760fd227c07b7120dc96cc r02-n96-f2.bgra
+          4bb8e8d402034fd986dd924b634d1130e644dfcd8724fd16e3d2b8871e2a8306 r02-n96-f3.bgra
+          26276d28a4b22c9a63701c4e036893938c12570b6882efed466ad5254bbd0f50 r02-n96-f4.bgra
+          bbbe4bbe8f71458fe5e7e7d00eef6be43286cfe96ba55309d2f030b64452a0cb r02-n96-f5.bgra
+          6cfdc470657ba2be3c899bb84a545c07a3d1410160265480422792bbc694eed8 r02-n96-f6.bgra
+          81d612423f1281802ef0a7dbc3b915a2327570bc7b96ce39be0719ca7be30c7b r02-n96-f7.bgra
+          338bc6a3e94458c57124318a2eab3f5126128dc8d761992d52d7336b0e8f82e9 r03-n96-f0.bgra
+          7bac4ac40687aa7c5698256852f05576ae92678ee68e3480099c48bdb5ced26a r03-n96-f1.bgra
+          224937e72b5bc0c327aac6381c4149b1da79b02e9d7776706c04c7b3b9a9a420 r03-n96-f2.bgra
+          14df8a3721238a90eedd472da122fba0e96c3d2c85598f536fbc3396291cd6e1 r03-n96-f3.bgra
+          2e3c4e71c2674ab0726a6079245e3b8c691b416ab2e59fad1c7b7d5ef192d730 r03-n96-f4.bgra
+          eba9e32ce99f6212d19953bee1bb075c36e54a33fd506f11c8b2183d0029cec4 r03-n96-f5.bgra
+          74f35b3faab3dce913491c72cd3e4d3b552cf17ccdc68a58d3613dedfe666ca5 r03-n96-f6.bgra
+          e9b27ced62c804005dac586f85ae37e7c281b6f638c8fb4202ae5e1353322a42 r03-n96-f7.bgra
+          6f835b753b70198c57c41f11de59ac8b4b18694f3f2c5243e30637c4d83ba950 r04-n96-f0.bgra
+          13420effcbb6e1c46bb00484f980daf8eefcdefb5325b8a25d48607c4095fbce r05-n96-f0.bgra
+          808d5684b0efef63e6838bbbdb46de09e25ffd521ffd46cdac4a73ec78d3aeee r06-n96-f0.bgra
+          d22ec3472dcfcf0113e4bc136b0dbffa524259c24ec53ec511a869c480799f4c r07-n96-f0.bgra
+          cae007eda5b3bd7dc131145c074684dbcfdaade573cabb9ef281160976d7b85a r08-n96-f0.bgra
+          f553084a7dacfd53ae1a41ede5af2b5d343b885bf473c006333f051a996ce8ed r09-n96-f0.bgra
+          78a86965e8b20857819df306f27fa060de6abcf9f680325b749f89b1b8fd732f r10-n96-f0.bgra
+          6d22a883c27e6ac5536e3a00119d2bdb8702196340baf3f932909da15ee15821 r11-n96-f0.bgra
+          fa2c1f70b751ade41251556ef26e12c1a997793d8042d46cd9992829acd5467b r12-n96-f0.bgra
+          c372b4f783a8849c22df207148961005c51ecb5628abe5fad9a414a7979524c6 r13-n96-f0.bgra
+          88565af96075e1b3f5a108fe2078fe008ba597f222b7eeb7faa15de607edfb49 r14-n96-f0.bgra
+          94d589835e1a1a7791b769f52e54588c0187b9d00d2a4685bb028afc8d8c5f2d r15-n96-f0.bgra
+          17053a12ac06ab5e126d3a123c9598eb09b170b1c9953da34e055bec65f2fa4b r16-n96-f0.bgra
+          4b2df1e2133c321c6000bc54c0353ba1b2bbfb1cf43f6566eec7b069c3d52acf r00-n128-f0.bgra
+          4946f4350f4c1b502685debb7d52ff340887e51cb1812ba81879ca24cdcfab73 r01-n128-f0.bgra
+          237e9f0d3effc190fccc6f82643f113ddfc369eb68680cf7f264a8a95219d7c2 r02-n128-f0.bgra
+          4bad8d7da85cd59f70ac7b13ee2dad9356a557f2203b9eaedd5db9e40e5a1b46 r02-n128-f1.bgra
+          442a0d9715bb822f3fe93b17fff5f3f2c5dc0fba6404240b46f92dfd9e26de3f r02-n128-f2.bgra
+          da6939dedfaa52ddc3254aa9785dfe0b928d56a2f44fee3f5d3c98e9ba5dd8b3 r02-n128-f3.bgra
+          ee3c4c065bc48d641efac36983a4b4186edd2018091c553b2d39c9e245f33947 r02-n128-f4.bgra
+          d681fc6ad0c77ce839e09b93306d585cfe1a65dcc3896c4f2d54144c9f9927d9 r02-n128-f5.bgra
+          4eb675a743d863e71cfdc60d082fd66685e727338c91d0204e808642e8ed72d0 r02-n128-f6.bgra
+          b3930b6a3880eed55de2ce21a19f58121ecc2e5a15f5b398914f9e32859e8e4a r02-n128-f7.bgra
+          90dee7ab72d4ebff3119e94f6f6b8a0d30051b4557b139515625ccf232545739 r03-n128-f0.bgra
+          cabd025aafefd40428912d426ceac8e0c19a7e1a48dd683e2f3a4b5a3f21b6e7 r03-n128-f1.bgra
+          01e9e5131e625a19c169842651937f31ff07a46264f4eef1b8b85ec3e7cc88d9 r03-n128-f2.bgra
+          795fc1898fe97fb3b7e00de608a9218d61cd497389775ce68bf741d79673ed36 r03-n128-f3.bgra
+          73b75e68d082f556af8ae6ec7a8d68642d074ab4a7c3278a15da6bc123a1cc76 r03-n128-f4.bgra
+          d436930341369dd1c71c095412ca4ba37a274ef396f7e0fc4064dc22d01e2a21 r03-n128-f5.bgra
+          cf8e538c487251817d9835e041b2eddf97f036078523de75c510702d62bd3e2f r03-n128-f6.bgra
+          c22d2b619a0db6616dc180d4a5984e88b048ecf9da3eba39de060936ddd11d2e r03-n128-f7.bgra
+          b40e0d3088b4aa8bf4c0a4462debf1c247ee6bca7a7a94defdf5320c610b72c4 r04-n128-f0.bgra
+          8132b49e5c8c1836f83b94c74c972f644a718725f469d75f29e4894fba8f0d56 r05-n128-f0.bgra
+          7c34e408eeb747996c8181eb188a04a55fabffcfc3fc0016464fabe3b0299c34 r06-n128-f0.bgra
+          1bec79c6d5d8136501521ecb131ad8c3df0a426da7169c531ccd687acc67fc8f r07-n128-f0.bgra
+          54248e74cb2e2305ad4fa9cc9cc8a9f99ac45dfe9afcde8189d2a1a5ba0b9b26 r08-n128-f0.bgra
+          992532d6db3d9300465b2f11cdda84c9289a3347d76e5656fa3eede85777b7b1 r09-n128-f0.bgra
+          338520aaf152685237624f459514a7de072e76b4f29fae6e3c1d90c1ea00db6a r10-n128-f0.bgra
+          10652db7bdf17723380f536365e9b382ee83b5ac993d7c4847595e928dbc3cf3 r11-n128-f0.bgra
+          3f5e52df1ad2c4b62e0f833503696c195ba1d74eb74b1d2349a2b149a858cab8 r12-n128-f0.bgra
+          360f27395d1854a1e43f7f2cbdc3b71ac5aef2ff4dc7a213d3a59f3a12f1330f r13-n128-f0.bgra
+          812a581d500f2fc73aaf86d981bca8cd860dd84eabe5795b8ba41874b65f1115 r14-n128-f0.bgra
+          8029324345f6c429fc5d24c98058422e7eaa61326c80d03ad7ff3e2c0eb6adfc r15-n128-f0.bgra
+          c803dd38bae25db920da89d07aca7ac22757119c5b01b23145deb298f238bd35 r16-n128-f0.bgra
+          6816ae27457a3020b2565b7d543c73a2318b630e101ae525eceba7987f3ad503 r00-n255-f0.bgra
+          fd0afab738c67af152b87d7849d7cbc42eb3bf2d005c992aab9959a8e4064c67 r01-n255-f0.bgra
+          ef17ff968a26e0b0f2b263614bd795753dba7f32d450370337d003e13517d3ae r02-n255-f0.bgra
+          1a5c727d2608ec0c2ec35d947efa302208909e5f58f5eb780da92ded879ba89d r02-n255-f1.bgra
+          e32ed36b28b9466941f407f03fd6dd0ee39f0c28f1f73c9ff2c6351e7db049f6 r02-n255-f2.bgra
+          2f615467ef02307acdfd8feff87eb3562202f0fb21723753346d286fe1f11919 r02-n255-f3.bgra
+          c6759cce971dbf29f282992206ab0d0f6ba73a662a9c7f7c3f01b2bf94793e71 r02-n255-f4.bgra
+          c6adee278fc781614a63cb22d182f7e517b2cd2754f0d9390504c89807c42c8f r02-n255-f5.bgra
+          e541591fd28e4a73bcbcd9a1c1f9b1b1a52005b2443d283926ec637dddb9ffa2 r02-n255-f6.bgra
+          e8f5504df3015b61bd95b9d7da4fabe058c91c1d6639e78a4fd456f378ec869c r02-n255-f7.bgra
+          5990a0d2ead6e24ef0a856bae633bfb58f1506dc6eace338cf9b0a0b87876948 r03-n255-f0.bgra
+          7e5a7edd4d2b8f63a4d639bf1b722a3d00aebebfd275e76281d4047bf255fa18 r03-n255-f1.bgra
+          277d4c568f49fead1df0a947c7b6c27098da49a7329ad19cfc552a82052747af r03-n255-f2.bgra
+          b440ecf37931f40b5993af825bad876d18d22d86455ab4934c1af03e686a3e90 r03-n255-f3.bgra
+          356bfe7d28ebd4febadda10ceed9996e040ec50c06115e913151d9d2f433ae86 r03-n255-f4.bgra
+          b5df8e220b774e7434e00634d7af4fc349f39b1145e57a2961be7cbddaa5872c r03-n255-f5.bgra
+          51a22d92f5abddb5304c0d828ce09bfce3a1f1a0093882c4c380eaaf07cb6bbd r03-n255-f6.bgra
+          a8a9e89b148b2ca9e8ab9d48227b3712ba60dbf24c7552719c285cd2e00c283d r03-n255-f7.bgra
+          d056aa657a2451436eb7dc9833f01775e8abd8c7015119b71cd0bac85615a165 r04-n255-f0.bgra
+          770d33e2040a813d8552959ad4db3e70220ce815d2dd1c84065613ff52dce36a r05-n255-f0.bgra
+          06f83985a607b52f031622cafed165b98524f294d80d1cbe7195871d07cb6122 r06-n255-f0.bgra
+          ae506d1e627b5b6de169778fd616ccb77df8964df1e7db67f174f5ecd3e1abdd r07-n255-f0.bgra
+          a6bb0fee2c42a32d8fc27b95f95ef03ac3f16137e199277d7f4ce5ef9b70b731 r08-n255-f0.bgra
+          5ca073610d208c548412e0147cc9cb8f4351de5db0e6d232f4c6113834f39fec r09-n255-f0.bgra
+          8e15dafbb6ab5383c08022c768f28e8a010fe53ea03df449ce90c33b83bdd0d5 r10-n255-f0.bgra
+          a4460b53684e8471366dbfff684d85e3c7655b1f36d5a5b52a72386697617553 r11-n255-f0.bgra
+          efbd9fcd44ec59ae120fb6238c8abffdc8c5d577543b64a67aca4d698eec641a r12-n255-f0.bgra
+          7c25a5ab616550d8bfedd11f997dcb68a841937c670265bf1404e2e0c7c2893c r13-n255-f0.bgra
+          bbd3916d19a187cd82d3ff071e0c50e213111a960e2c5f75ce26b5886f4d76a7 r14-n255-f0.bgra
+          81ea1904822aa20bd0688648afbc7fe41ad646538014d5cbf871560587f8a6c7 r15-n255-f0.bgra
+          60d66f1f1ac70ecee311ecd87964c7f7eee00fa4a450f4170de9e9da7b88daad r16-n255-f0.bgra
+          ae41392341a6a8fa3a4b9ad4203f7535ada199ea01854ee9bbe176c66ca431b7 r00-n256-f0.bgra
+          361a8b431c6f00c39cf1d3a15dee5841c76347e33c07322129d1f159d3e8060f r01-n256-f0.bgra
+          19bb0b828b447a04a859ab72f21446feeb0f3f5ccdcd3852e38c9ef0af3a44a0 r02-n256-f0.bgra
+          c443b5372ad9084b2a7a3aa7abc4100446beca3823c04170d9898a1c45df715f r02-n256-f1.bgra
+          4530dd6a430f5d3b04b8d08d0b02e8b453a6283426aebef7e7edd54b2f397934 r02-n256-f2.bgra
+          97ff20dc212c8c741bc63777c79320d4466f181a219a6e782e82e56e2ebc9a09 r02-n256-f3.bgra
+          a23d1fcdb9f6cdc4eac64c999edeb2e97560a203c7d71229890d998890d7f2bd r02-n256-f4.bgra
+          f9dc4cf7110177f2917bd595e52f988026296cd886faac4dc01f7d184a47cb80 r02-n256-f5.bgra
+          0c0ced1945df2abda982fa0e44ee7026b838a1639ae94cefaf28bfde609fff96 r02-n256-f6.bgra
+          487b34da9be98eaebf603cad43d04d62ac718b51374bafbe209bb3f6ce6af55a r02-n256-f7.bgra
+          c6f7ec60a34e62209ca63765a2eed664de30cc3c74252b48d9669551a51d70b4 r03-n256-f0.bgra
+          ffe55e6b4bdd4f5234bfa364d21b63035a46ffc270213adda8f5541f0d8986d5 r03-n256-f1.bgra
+          fb677f8fed08a76716f52de52b4303498b591ba0b96025ee06c034fc453d7a22 r03-n256-f2.bgra
+          7b5cff91ea02c892e404caa27e0f7d9b833ee6c42d1d0fe9fd2ffb7197772aca r03-n256-f3.bgra
+          288727020e60038bedafa9e740a377e33943bbe7b7b658d5843036b8a1ea2d32 r03-n256-f4.bgra
+          237e596fb8516f6c395615f122146a06065d6353a2e48e02deb687a7b90878be r03-n256-f5.bgra
+          e152adcd89936c4a5cdf4b8562ae277a24e4a246a5c781fe65c2de70cfe10bcf r03-n256-f6.bgra
+          d3dc86b8c426233cf603fd2b4932ed03d4581261de6b0ca3c4f7775b80929367 r03-n256-f7.bgra
+          12f30ee707697c0f4d9d0262fb690927b8f3cc1585fa7b8660cafc60d6cdd165 r04-n256-f0.bgra
+          7b5eb474720dafb978cad47ff514a5678d350794f3941eef5a85a1cb8bec3f57 r05-n256-f0.bgra
+          5f29053fc8bd2ba5af65b811ed38b2a44eabe0a37bcbb0124a81c6ff7dc93859 r06-n256-f0.bgra
+          53bec4312234dd86250fb8a2d38c2b084c4e0763f66f44553837a3e12a2769bc r07-n256-f0.bgra
+          57e9cd370ef454870c8f6f70ce8b04c1758300bb98eaa7d5459d2b03a4095ddc r08-n256-f0.bgra
+          61c0d13460a3beaecda0f1367e8604be9cb485ce1bd6af6c718d5660ad70a9fd r09-n256-f0.bgra
+          4b95197d850b757c0d9921622673cbdc91bb19a5101ea723f2e03b21d0ae74ae r10-n256-f0.bgra
+          c584dd42fc7c49d61f9919d7c9c45cf3af38e069ed8140c25349961cc4951e42 r11-n256-f0.bgra
+          14abb1aca7bdb18f6784d822cc7227092a0a18d65330a17c85a7102e2e675144 r12-n256-f0.bgra
+          0718f501e032e22e5577d8e32f9c4c3d4b411d2085288693f738f550879eb0d1 r13-n256-f0.bgra
+          4917d837e8f65146666403b2b7518b6dd907d7775a9e1040d4b5b1e665fffec3 r14-n256-f0.bgra
+          ab3dbe9300e15256ab28a9d2037a6e2fb973f13bc2d2171285f130f451f8230e r15-n256-f0.bgra
+          16f74b2ac71d755e39f69a79c6862fd2b7f35d0d763942a4139383698b3c6a1c r16-n256-f0.bgra
+          '@ | Set-Content -Encoding utf8NoBOM proof/expected.txt
+          $items=@(Get-Content proof/expected.txt)
+          if($items.Count -ne 434){throw 'Expected count mismatch'}
+          $raw=@(Get-ChildItem proof/raw -Filter '*.bgra')
+          if($raw.Count -ne 434){throw 'Actual count mismatch'}
+          $mismatch=@()
+          $rows=foreach($line in $items){
+            $want,$name=$line.Split(' ',2)
+            if($name -notmatch '^r[0-9]{2}-n[0-9]+-f[0-9]+\.bgra$'){throw 'Unexpected filename'}
+            $got=(Get-FileHash "proof/raw/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+            if($got -ne $want){$mismatch+=$name}
+            $row=[pscustomobject]@{sample=$name;linux_sha256=$want;native_sha256=$got;equal=($want -eq $got)}
+            Write-Host "$name  $want  $got  equal=$($row.equal)"
+            $row
+          }
+          $rows|Export-Csv -NoTypeInformation -Encoding utf8NoBOM proof/sha-comparison.csv
+          Write-Host "434 native raw premultiplied BGRA images; mismatches=$($mismatch.Count)"
+          if($mismatch.Count){throw "Native raster differs on $($mismatch.Count): $($mismatch -join ', ')"}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v120-cursor-art-${{ matrix.arch }}
+          path: |
+            proof/*.txt
+            proof/*.csv
+            proof/raw/*.bgra
+          retention-days: 7
