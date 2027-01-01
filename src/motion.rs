@@ -1,7 +1,7 @@
 //! Pure Rust motion, interaction and timing port based on the upstream MIT Pet state machine.
 //! Rendering and OS presentation are supplied separately so behavior is testable on Linux.
 use std::{f64::consts::{PI,TAU},rc::Rc};
-use crate::{gesture::{Kind,ShakeDetector},render::{self,Clip,Frame}};
+use crate::{gesture::{Kind,ShakeDetector},render::{self,Clip,Frame},orbit::{OrbitDetector,OrbitSignal,OrbitRecovery,OrbitPhase}};
 #[derive(Clone,Copy,Debug)] pub(crate) struct TightFollow{pub enabled:bool,pub sit:bool,pub prone:bool,pub wake:bool,pub rest:bool,pub dizzy:bool,pub board:bool}
 impl Default for TightFollow{fn default()->Self{Self{enabled:false,sit:true,prone:true,wake:true,rest:false,dizzy:false,board:false}}}
 pub(crate) trait MotionFrames{
@@ -44,16 +44,25 @@ pub struct Motion{
  coat:u8,rendered_coat:Option<u8>,tight:TightFollow,
  state:rest::RestState,envelope:gait_envelope::Envelope,mix:rest::GaitMix,
  shake:ShakeDetector,gesture:Option<(f64,f64,f64)>,gesture_ready:f64,turn_sound:bool,
+ enhanced:bool,orbit_detector:OrbitDetector,orbit_recovery:OrbitRecovery,orbit_clip:Option<Clip>,orbit_tracking:bool,orbit_blocked:bool,orbit_size:Option<u16>,pending_orbit_stop:bool,last_display:Option<(f64,f64)>,placement_side:Option<(i8,i8)>,
 }
-impl Default for Motion{fn default()->Self{Self{last:(0,0),drag:false,dpi:1.,screen:None,x:0.,y:0.,angle:-PI/4.,phase:0.,last_move:0.,action:None,ball_x:0.,ball_y:0.,vx:0.,vy:0.,spin:0.,released:-10.,wake:-10.,flipped:false,cap_hz:60.,wake_full:false,rest_anchor:None,pointer_history:[(0.,0.,0.);8],pointer_samples:0,coat:0,rendered_coat:None,tight:TightFollow::default(),state:rest::RestState::default(),envelope:gait_envelope::Envelope::default(),mix:rest::GaitMix::default(),shake:ShakeDetector::default(),gesture:None,gesture_ready:-10.,turn_sound:false}}}
+impl Default for Motion{fn default()->Self{Self{last:(0,0),drag:false,dpi:1.,screen:None,x:0.,y:0.,angle:-PI/4.,phase:0.,last_move:0.,action:None,ball_x:0.,ball_y:0.,vx:0.,vy:0.,spin:0.,released:-10.,wake:-10.,flipped:false,cap_hz:60.,wake_full:false,rest_anchor:None,pointer_history:[(0.,0.,0.);8],pointer_samples:0,coat:0,rendered_coat:None,tight:TightFollow::default(),state:rest::RestState::default(),envelope:gait_envelope::Envelope::default(),mix:rest::GaitMix::default(),shake:ShakeDetector::default(),gesture:None,gesture_ready:-10.,turn_sound:false,enhanced:false,orbit_detector:OrbitDetector::default(),orbit_recovery:OrbitRecovery::default(),orbit_clip:None,orbit_tracking:false,orbit_blocked:false,orbit_size:None,pending_orbit_stop:false,last_display:None,placement_side:None}}}
 fn bounded(v:f64,a:f64,b:f64)->f64{if a<=b{v.clamp(a,b)}else{(a+b)*0.5}}
 // std::remainder uses the nearest integer with ties-to-even, not signed modulo.
 fn wrap(v:f64)->f64{v-TAU*(v/TAU).round_ties_even()}
 fn active(a:Option<Action>,t:f64)->bool{a.is_some_and(|a|t-a.start<a.duration)}
 impl Motion{
+ pub(crate) fn set_enhanced(&mut self,on:bool){if self.enhanced!=on{self.reset_enhanced();self.orbit_blocked=false;self.enhanced=on;}}
+ pub(crate) fn reset_enhanced(&mut self){self.orbit_detector.reset();self.orbit_recovery.cancel();self.orbit_clip=None;self.orbit_tracking=false;self.orbit_size=None;self.pending_orbit_stop=false;self.last_display=None;self.placement_side=None;}
+ pub(crate) fn cancel_orbit(&mut self,t:f64){if !self.enhanced{return}if self.orbit_recovery.active(){self.last_move=t;self.action=None;if let Some((x,y))=self.last_display{self.x=x;self.y=y;}}self.orbit_recovery.cancel();self.orbit_clip=None;self.pending_orbit_stop=false;self.orbit_detector.reset();self.orbit_tracking=false;}
+ pub(crate) fn set_orbit_blocked(&mut self,blocked:bool,t:f64){if !self.enhanced{return}if blocked&&!self.orbit_blocked{self.cancel_orbit(t);}self.orbit_blocked=blocked;}
+ fn recovery_gain(&mut self,t:f64,target:(f64,f64),size:f64)->f64{if !self.enhanced||!self.orbit_recovery.active(){return 1.}match self.orbit_recovery.phase(t,target,size){OrbitPhase::Rejoin{gain}=>gain,OrbitPhase::Tumble{..}=>0.,OrbitPhase::Idle=>{self.orbit_clip=None;1.}}}
+ fn target_position(&mut self,coat:u8,scale:f64,screen:Screen,p:(f64,f64),a:(f64,f64),radius:f64,min_top:f64)->(f64,f64){
+  self.envelope.update(coat,scale);if self.enhanced{self.envelope.place_bounded(p,a,radius,min_top,screen,self.placement_side).map_or(a,|q|q.anchor)}else{self.envelope.place(p,a,radius,min_top).unwrap_or(a)}
+ }
  pub fn configure(&mut self,coat:u8,mut tight:TightFollow){self.coat=coat;tight.enabled&=rest::supports(coat);self.tight=tight;}
- pub fn placement_screen_point(&mut self,p:(i32,i32),t:f64,size:u16)->(i32,i32){if rest::supports(self.coat)&&self.rendered_coat==Some(self.coat){self.prepare_rest_screen(p,t,size);if self.screen.is_some()&&self.holds_position(t){return (self.x.round()as i32,self.y.round()as i32);}}p}
- pub fn reset_screen(&mut self){self.screen=None;self.mix=rest::GaitMix::default();self.reset_gesture();self.released=-10.;self.wake=-10.;self.wake_full=false;self.rest_anchor=None;self.pointer_samples=0;}
+ pub fn placement_screen_point(&mut self,p:(i32,i32),t:f64,size:u16)->(i32,i32){if self.enhanced&&self.orbit_recovery.active(){return p;}if rest::supports(self.coat)&&self.rendered_coat==Some(self.coat){self.prepare_rest_screen(p,t,size);if self.screen.is_some()&&self.holds_position(t){return (self.x.round()as i32,self.y.round()as i32);}}p}
+ pub fn reset_screen(&mut self){if self.enhanced{self.reset_enhanced();}self.screen=None;self.mix=rest::GaitMix::default();self.reset_gesture();self.released=-10.;self.wake=-10.;self.wake_full=false;self.rest_anchor=None;self.pointer_samples=0;}
  pub fn screen_key(&self)->Option<usize>{self.screen.map(|s|s.key)}
  pub fn set_cap_hz(&mut self,hz:u32){self.cap_hz=f64::from(hz.clamp(30,120));}
  fn record_pointer(&mut self,x:f64,y:f64,t:f64){if self.pointer_samples==8{self.pointer_history.copy_within(1..8,0);self.pointer_samples-=1;}self.pointer_history[self.pointer_samples]=(x,y,t);self.pointer_samples+=1;}
@@ -68,21 +77,55 @@ impl Motion{
  // Loading is baked/preview-only upstream, not a hidden user input action.
  pub fn trigger(&mut self,action:i32,t:f64)->Option<SoundCue>{
   if !t.is_finite(){return None}
+  self.cancel_orbit(t);
   let(clip,seconds)=match action{8=>(Clip::PawLeft,0.42),9=>(Clip::PawRight,0.42),10=>(Clip::PawBoth,0.52),14=>(Clip::Meow,1.1),15=>(Clip::Roll,0.64),_=>return None};
   if action==8{self.reset_gesture();}
   if clip==Clip::Roll&&self.action.is_some_and(|a|(a.clip==Clip::Roll||a.clip==Clip::NkRoll)&&t-a.start<a.duration){return None}
   Some(self.play(clip,seconds,t))
  }
- pub fn set_drag(&mut self,held:bool,t:f64){if !held&&self.drag{self.drag=false;self.released=t;self.last_move=t;self.reset_gesture();self.state.push_speed=0.;self.state.push_phase=0.;}else if held&&!self.drag{self.drag=true;self.shake.reset();self.gesture=None;}}
+ pub fn set_drag(&mut self,held:bool,t:f64){if held{self.cancel_orbit(t);}if !held&&self.drag{self.drag=false;self.released=t;self.last_move=t;self.reset_gesture();self.state.push_speed=0.;self.state.push_phase=0.;}else if held&&!self.drag{self.drag=true;self.shake.reset();self.gesture=None;}}
  pub fn tick<F>(&mut self,p:(i32,i32),t:f64,dt:f64,screen:Screen,coat:u8,size:u16,opacity:u8,voice:bool,frame:F)->Result<Step,String> where F:FnMut(u32,f64)->Result<Rc<Frame>,String>{
    self.tick_with_frames(p,t,dt,screen,coat,size,opacity,voice,&mut PlainFrames(frame))
  }
  pub(crate) fn tick_with_frames<F:MotionFrames>(&mut self,p:(i32,i32),t:f64,dt:f64,screen:Screen,coat:u8,size:u16,opacity:u8,voice:bool,frame:&mut F)->Result<Step,String>{
   if !t.is_finite()||!dt.is_finite()||!screen.dpi.is_finite()||screen.dpi<=0.||coat>=15||!matches!(size,55|78|116){return Err("invalid animation clock, screen or settings".into());}
   self.coat=coat;
-  if self.rendered_coat!=Some(coat){self.rendered_coat=Some(coat);self.mix=rest::GaitMix::default();frame.end_transition();if rest::supports(coat){self.reset_rest(t);}else{self.action=None;self.wake=-10.;self.wake_full=false;self.rest_anchor=None;self.pointer_samples=0;self.vx=0.;self.vy=0.;self.released=-10.;}}
-  if rest::supports(coat){return self.tick_rest(p,t,dt.clamp(0.001,0.1),screen,size,opacity,voice,frame);}
-  self.tick_legacy(p,t,dt,screen,coat,size,opacity,voice,frame)
+  if self.rendered_coat!=Some(coat){if self.enhanced{self.reset_enhanced();}self.rendered_coat=Some(coat);self.mix=rest::GaitMix::default();frame.end_transition();if rest::supports(coat){self.reset_rest(t);}else{self.action=None;self.wake=-10.;self.wake_full=false;self.rest_anchor=None;self.pointer_samples=0;self.vx=0.;self.vy=0.;self.released=-10.;}}
+  if self.enhanced{
+   // Different monitor/DPI or size invalidates logical samples before the
+   // next turn can count. The cursor is always the real OS point, never moved.
+   if self.screen!=Some(screen)||self.orbit_size!=Some(size){self.reset_enhanced();self.orbit_size=Some(size);}
+   else if self.drag||self.orbit_blocked{self.orbit_detector.reset();self.orbit_tracking=false;}
+   else if !self.orbit_recovery.active(){
+    let signal=self.orbit_detector.sample((f64::from(p.0)/screen.dpi,f64::from(p.1)/screen.dpi),t,f64::from(size));
+    self.orbit_tracking=matches!(signal,OrbitSignal::Tracking);
+    if matches!(signal,OrbitSignal::Trigger{..}){
+     let clip=if rest::supports(coat)&&Clip::NkSpinFall.meta_for(coat).is_some(){Clip::NkSpinFall}else{Clip::SpinFall};
+     if clip.meta_for(coat).is_some(){
+      let anchor=self.last_display.unwrap_or((self.x,self.y));let stop=self.turn_sound;
+      self.turn_sound=false;self.reset_gesture();self.gesture_ready=t+2.2;
+      // Dizziness uses the exact original spin/fall clip, with no pose
+      // regeneration. End previous rest/prop actions but keep the visible
+      // world-space anchor and monitor for the separate recovery timeline.
+      if rest::supports(coat){self.reset_rest(t);self.screen=Some(screen);self.clear_orbit_turns();}
+      self.action=None;self.wake=-10.;self.wake_full=false;self.released=-10.;self.vx=0.;self.vy=0.;self.rest_anchor=None;self.pointer_samples=0;
+      self.x=anchor.0;self.y=anchor.1;self.orbit_clip=Some(clip);self.orbit_recovery.begin(anchor,t,2.2);
+      if stop{self.pending_orbit_stop=true;}
+     }
+    }
+   }
+   if let Some((anchor,progress))=self.orbit_recovery.tumble(t){
+    if let Some(clip)=self.orbit_clip{self.x=anchor.0;self.y=anchor.1;self.last=p;self.last_move=t;self.dpi=screen.dpi.clamp(0.5,8.);
+     let scale=screen.scale(size);let id=render::sprite_id(coat,clip,self.angle,progress);let(f,transient)=self.mix.present(clip,id,true,scale,t,dt.clamp(0.001,0.1),frame)?;
+     let alpha=((u32::from(opacity.clamp(10,100))*255+50)/100)as u8;self.last_display=Some(anchor);let stop=std::mem::take(&mut self.pending_orbit_stop);
+     return Ok(Step{cat:Draw{id,scale,frame:f,x:anchor.0,y:anchor.1,alpha,transient},yarn:None,period:1./self.cap_hz,clip,cues:SoundCue{stop_happy:stop,start_happy:false}})
+    }
+   }
+   if self.orbit_recovery.active(){self.last_move=t;}
+  }
+  let step=if rest::supports(coat){self.tick_rest(p,t,dt.clamp(0.001,0.1),screen,size,opacity,voice,frame)}else{self.tick_legacy(p,t,dt,screen,coat,size,opacity,voice,frame)};
+  if self.enhanced{if let Ok(v)=&step{self.last_display=Some((v.cat.x.round(),v.cat.y.round()));}}
+  step
  }
  fn tick_legacy<F:MotionFrames>(&mut self,p:(i32,i32),t:f64,dt:f64,screen:Screen,coat:u8,size:u16,opacity:u8,voice:bool,frame:&mut F)->Result<Step,String>{
   if !t.is_finite()||!dt.is_finite()||!screen.dpi.is_finite()||screen.dpi<=0.||coat>=15||!matches!(size,55|78|116){return Err("invalid animation clock, screen or settings".into());}let dt=dt.clamp(0.001,0.1);let mut cues=SoundCue::default();let changed=self.screen!=Some(screen);self.screen=Some(screen);self.dpi=screen.dpi.clamp(0.5,8.);let s=self.dpi*f64::from(size)/100.;let scale=s/2.;
@@ -94,7 +137,7 @@ impl Motion{
    if self.wake_active(t){self.last_move=t;if self.wake_full&&(disp>RUN_WAKE_PX||(pointer_velocity>RUN_WAKE_SPEED&&disp>WAKE_PX+8.)){let progress=self.wake_progress(t);self.wake=t-(progress/WAKE_RISE)*FAST_WAKE;self.wake_full=false;}gestures=true;}
    else if !self.drag&&quiet_before>=SLEEP_AFTER&&disp<=WAKE_PX{ignored_asleep_move=true;}
    else{if !self.drag&&quiet_before>=SLEEP_AFTER{let fast=disp>RUN_WAKE_PX||pointer_velocity>RUN_WAKE_SPEED;self.wake=t;self.wake_full=!fast&&!(self.tight.enabled&&self.tight.wake);self.last_move=t;}else{self.last_move=t;self.rest_anchor=Some((lx,ly));}gestures=true;}
-   if gestures{if self.drag{self.shake.reset();self.gesture=None;}else{
+   if gestures&&!self.orbit_recovery.active(){if self.drag{self.shake.reset();self.gesture=None;}else{
     let ms=t*1000.;if let Some((gx,gy,gt))=self.gesture{if (lx-gx).hypot(ly-gy)>150.&&ms-gt>70.{self.shake.reset();}}
     self.gesture=Some((lx,ly,ms));if self.shake.add(lx,ly,ms){let kind=self.shake.read(ms);let spinning=active(self.action,t)&&self.action.is_some_and(|a|a.clip==Clip::SpinFall);let purring=active(self.action,t)&&self.action.is_some_and(|a|a.clip==Clip::Purr360);
      if kind!=Kind::None&&t>=self.gesture_ready&&!spinning&&!(kind==Kind::Soft&&purring){self.gesture_ready=t+1.2;match kind{Kind::Hard=>{let c=self.play(Clip::SpinFall,2.2,t);cues.stop_happy|=c.stop_happy},Kind::Soft=>{let c=self.play(Clip::Purr360,2.6,t);cues.stop_happy|=c.stop_happy;if voice{self.turn_sound=true;cues.start_happy=true}},Kind::None=>{}}self.shake.reset();self.gesture=None;}
@@ -107,7 +150,7 @@ impl Motion{
   let interactive=self.drag||active(self.action,t);if self.turn_sound&&!(active(self.action,t)&&self.action.is_some_and(|a|a.clip==Clip::Purr360)){self.turn_sound=false;cues.stop_happy=true;}
   let ty0=if self.drag{bcy-48.*s*ey}else{py-gap*ey};let ty=if interactive{bounded(ty0,f64::from(screen.top)+80.*s,f64::from(screen.bottom)-12.*s)}else{ty0.min(f64::from(screen.bottom)-12.*s)};
   let radius=12.*self.dpi+0.5;let min_top=f64::from(screen.top)+44.*self.dpi;
-  let (ntx,nty)=if !interactive{self.envelope.update(coat,scale);self.envelope.place((px,py),(tx,ty),radius,min_top).unwrap_or((tx,ty))}else{(tx,ty)};
+  let (ntx,nty)=if !interactive{self.target_position(coat,scale,screen,(px,py),(tx,ty),radius,min_top)}else{(tx,ty)};
   let speed=(ntx-self.x).hypot(nty-self.y)/s;let mut clip=Clip::Idle;let mut progress=(t/4.).rem_euclid(1.);let mut hz=self.cap_hz;
   if self.drag{clip=Clip::Stretch;progress=(t/2.8).rem_euclid(1.);}
   else if let Some(a)=self.action.filter(|a|t-a.start<a.duration){clip=a.clip;progress=(t-a.start)/a.duration;}
@@ -118,8 +161,8 @@ impl Motion{
   else if speed>2.5{clip=if speed>20.{Clip::Run}else{Clip::Walk};self.phase=(self.phase+dt*if speed>20.{2.27}else{1.39}).rem_euclid(1.);progress=self.phase;}
   else if quiet>0.85{hz=15.;}
   let id=render::sprite_id(coat,clip,self.angle,progress);
-  let follow=1.-(-dt*if self.drag{28.}else if self.tight.enabled{32.}else{15.}).exp();
-  if changed{self.x=ntx;self.y=nty;}else if !ignored_asleep_move{self.x+=(ntx-self.x)*follow;self.y+=(nty-self.y)*follow;if speed<2.5{self.x=ntx;self.y=nty;}}
+  let recovering=self.enhanced&&self.orbit_recovery.active();let follow=(1.-(-dt*if self.drag{28.}else if self.tight.enabled{32.}else{15.}).exp())*self.recovery_gain(t,(ntx,nty),f64::from(size)*self.dpi);
+  if changed{self.x=ntx;self.y=nty;}else if !ignored_asleep_move{self.x+=(ntx-self.x)*follow;self.y+=(nty-self.y)*follow;if speed<2.5&&!recovering{self.x=ntx;self.y=nty;}}
   let (f,transient)=self.mix.present(clip,id,interactive,scale,t,dt,frame)?;
   let (show_x,show_y)=self.display_position(clip,&f,interactive,screen,(px,py),scale);
   let alpha=((u32::from(opacity.clamp(10,100))*255+50)/100)as u8;let cat=Draw{id,scale,frame:f,x:show_x,y:show_y,alpha,transient};
@@ -168,5 +211,52 @@ mod settled_frame_tests {
    let wake=motion.tick_with_frames((p.0+9,p.1),9.3,0.05,screen,coat,78,91,false,&mut ReuseSettled{supply:&mut source,settled:Some(&saved)}).unwrap();
    assert!(wake.period>0.);assert_eq!(wake.clip,Clip::Wake);assert!(source.0>count);
   }
+ }
+}
+
+#[cfg(test)]mod enhanced_integration_tests{
+ use super::*;
+ fn sc()->Screen{Screen{key:1,left:0,top:0,right:1920,bottom:1080,dpi:1.}}
+ fn sample(m:&mut Motion,coat:u8,p:(i32,i32),t:f64)->Step{
+  m.tick(p,t,1./60.,sc(),coat,78,100,false,|_,_|Ok(Rc::new(Frame::from_pixels(1,1,0,0,vec![16,16,16,255])?))).unwrap()
+ }
+ #[test]
+ fn actual_motion_fall_anchor_and_rejoin_use_original_clip_for_legacy_and_modern(){
+  let _=crate::initialize_asset_runtime().unwrap();
+  for coat in [0u8,2]{
+   let mut m=Motion::default();m.set_enhanced(true);let first=sample(&mut m,coat,(600,400),0.);
+   let anchor=(first.cat.x.round(),first.cat.y.round());let clip=if rest::supports(coat){Clip::NkSpinFall}else{Clip::SpinFall};
+   // Seed the detector's confirmed outcome here, isolating the actual
+   // motion/render route from the detector-specific geometric tests.
+   if rest::supports(coat){m.reset_rest(0.1);m.screen=Some(sc());}
+   m.orbit_recovery.begin(anchor,0.1,2.2);m.orbit_clip=Some(clip);m.x=anchor.0;m.y=anchor.1;
+   for i in 0..=120{let t=0.1+i as f64/60.;let v=sample(&mut m,coat,(900+i,500),t);assert_eq!(v.clip,clip);assert_eq!((v.cat.x,v.cat.y),anchor);assert!(v.yarn.is_none());}
+   let v=sample(&mut m,coat,(1050,500),2.31);assert_eq!((v.cat.x,v.cat.y),anchor,"first recovery tick must not snap");
+   let v=sample(&mut m,coat,(1050,500),2.5);assert!((v.cat.x-anchor.0).abs()<250.,"gain skipped smooth rejoin");
+   m.set_drag(true,2.6);assert!(!m.orbit_recovery.active());assert!(sample(&mut m,coat,(1060,510),2.61).yarn.is_some());
+   m.set_drag(false,2.62);m.set_enhanced(false);assert!(!m.orbit_recovery.active());assert!(!m.orbit_tracking);
+  }
+ }
+ #[test]
+ fn real_tick_path_detects_circle_then_holds_last_presented_physical_anchor(){
+  let _=crate::initialize_asset_runtime().unwrap();
+  for coat in [0u8,2u8]{let mut m=Motion::default();m.set_enhanced(true);
+   let mut previous=None;let mut detected=false;
+   for i in 0..=185{let t=i as f64/60.;let theta=0.37+TAU*t/0.48;
+    let p=((900.+42.12*theta.cos()).round()as i32,(500.+42.12*theta.sin()).round()as i32);
+    let v=sample(&mut m,coat,p,t);
+    if m.orbit_recovery.active(){let (x,y)=previous.expect("prior presented anchor");assert_eq!((v.cat.x,v.cat.y),(x,y));assert_eq!(v.clip,if rest::supports(coat){Clip::NkSpinFall}else{Clip::SpinFall});detected=true;break;}
+    previous=Some((v.cat.x.round(),v.cat.y.round()));
+   }assert!(detected,"no confirmed circle reached original spin/fall for coat {coat}");
+  }
+  let mut old=Motion::default();for i in 0..=185{let t=i as f64/60.;let th=0.37+TAU*t/0.48;sample(&mut old,2,((900.+42.12*th.cos()).round()as i32,(500.+42.12*th.sin()).round()as i32),t);assert!(!old.orbit_recovery.active());}
+ }
+ #[test]
+ fn enhanced_cross_screen_resets_fall_and_detector(){
+  let _=crate::initialize_asset_runtime().unwrap();let mut m=Motion::default();m.set_enhanced(true);
+  let v=sample(&mut m,2,(500,400),0.);m.orbit_recovery.begin((v.cat.x,v.cat.y),0.1,2.2);m.orbit_clip=Some(Clip::SpinFall);
+  let screen=Screen{key:2,left:-1920,top:0,right:0,bottom:1080,dpi:1.25};
+  let _=m.tick((-300,500),0.2,1./60.,screen,2,78,100,false,|_,_|Ok(Rc::new(Frame::from_pixels(1,1,0,0,vec![0,0,0,255])?))).unwrap();
+  assert!(!m.orbit_recovery.active());assert_eq!(m.screen_key(),Some(2));
  }
 }

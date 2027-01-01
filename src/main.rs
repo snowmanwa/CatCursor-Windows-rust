@@ -40,6 +40,8 @@ mod update_download;
 mod input;
 mod pump;
 mod gesture;
+mod orbit;
+mod text_fade;
 mod motion;
 mod render;
 mod clip_index;

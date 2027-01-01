@@ -106,11 +106,14 @@ impl Motion{
  /// Settled animated rest is distinct from the legacy suspended scheduler.
  /// Matches upstream pet.sleeping; breathing/turn frames continue to render.
  pub(crate) fn deep_sleep(&self)->bool{supports(self.coat)&&self.state.sleeping}
+ pub(super) fn clear_orbit_turns(&mut self){self.state.turns=0;self.state.last_turn=-10.;}
  pub(super) fn display_position(&mut self,clip:Clip,frame:&Frame,interactive:bool,screen:Screen,p:(f64,f64),scale:f64)->(f64,f64){
-  let a=(self.x,self.y);if interactive||gesture(clip)||push_or_prop(clip){return a;}
+  let a=(self.x,self.y);if interactive||gesture(clip)||push_or_prop(clip)||(self.enhanced&&self.orbit_recovery.active()){return a;}
   let radius=12.*self.dpi+0.5;let min_top=screen.top as f64+44.*self.dpi;
-  if stable(clip){self.envelope.update(self.coat,scale);if let Some(q)=self.envelope.place(p,a,radius,min_top){return q;}}
-  render::place(frame,p,a,radius,min_top)
+  if stable(clip){self.envelope.update(self.coat,scale);if self.enhanced{if let Some(q)=self.envelope.place_bounded(p,a,radius,min_top,screen,self.placement_side){self.placement_side=Some(q.side);return q.anchor;}}else if let Some(q)=self.envelope.place(p,a,radius,min_top){return q;}}
+  let legacy=render::place(frame,p,a,radius,min_top);if !self.enhanced{return legacy;}
+   let (edge,top)=frame.placement_geometry();let Some(footprint)=gait_envelope::Footprint::from_frame(frame.x,frame.y,frame.width,frame.height)else{return legacy};
+   let placement=gait_envelope::resolve_bounded(edge,footprint,f64::from(top),p,legacy,radius,min_top,screen,self.placement_side);self.placement_side=Some(placement.side);placement.anchor
  }
  pub(super) fn reset_rest(&mut self,t:f64){
   let r=&mut self.state;
@@ -357,14 +360,15 @@ impl Motion {
   let mut cues=SoundCue{stop_happy:self.state.pending_stop,start_happy:false};self.state.pending_stop=false;
   if dx!=0.||dy!=0.{
    self.last_move=t;
-   if !self.drag&&!self.holds_position(t)&&dx.abs()>360.*self.dpi*dt{
+   if self.enhanced&&(self.orbit_tracking||self.orbit_recovery.active()){self.clear_orbit_turns();}
+    else if !self.drag&&!self.holds_position(t)&&dx.abs()>360.*self.dpi*dt{
     let sign=if dx>0.{1}else{-1};
     if sign!=self.state.direction{
       self.state.turns=if t-self.state.last_turn<0.19{self.state.turns+1}else{1};self.state.direction=sign;self.state.last_turn=t;
       if self.state.turns>=6&&t-self.state.last_action_time>2.{cues.stop_happy|=self.play(NkSpinFall,2.2,t).stop_happy;self.state.turns=0;}
     }
    }
-   if !self.drag{
+   if !self.drag&&!self.orbit_recovery.active(){
     let(lx,ly,ms)=(px/self.dpi,py/self.dpi,t*1000.);
     if let Some((gx,gy,gt))=self.gesture{if (lx-gx).hypot(ly-gy)>150.&&ms-gt>70.{self.shake.reset();}}
     self.gesture=Some((lx,ly,ms));if self.shake.add(lx,ly,ms){
@@ -401,9 +405,9 @@ impl Motion {
    let ball_dist=if self.drag{20.4*s+12.*self.dpi+1.5}else{0.};let(bcx,bcy)=(px-ball_dist*nx,py-ball_dist*ny);
    if self.drag{tx=bcx-48.*s*ex;ty=bcy-48.*s*ey;}
    (tx,ty)=Self::bound(screen,tx,ty,s);
-   if !interactive{self.envelope.update(self.coat,scale);if let Some(q)=self.envelope.place((px,py),(tx,ty),12.*self.dpi+0.5,screen.top as f64+44.*self.dpi){(tx,ty)=q;}}
+   if !interactive{(tx,ty)=self.target_position(self.coat,scale,screen,(px,py),(tx,ty),12.*self.dpi+0.5,screen.top as f64+44.*self.dpi);}
    target_x=tx;target_y=ty;
-   let response=if self.drag{28.}else if self.tight.enabled{32.}else{15.};let mut follow=1.-(-dt*response).exp();
+   let response=if self.drag{28.}else if self.tight.enabled{32.}else{15.};let mut follow=(1.-(-dt*response).exp())*self.recovery_gain(t,(tx,ty),f64::from(size)*self.dpi);
    let r=&mut self.state;
    if r.fast_wake_launch{let launch=ease((t-r.follow_after)/FAST_LAUNCH);follow*=launch;if launch>=1.{r.rejoining=false;r.fast_wake_launch=false;self.last_move=t;}}
    else if r.rejoining{let distance=(tx-self.x).hypot(ty-self.y);let ramp=ease((t-r.follow_after)/0.22);let limit=if r.slow_wake_follow{SLOW_WAKE_SPEED*self.dpi}else{1100.*s};if distance>0.{follow=follow.min(limit*dt/distance)*ramp;}
@@ -429,7 +433,7 @@ impl Motion {
   let alpha=((u32::from(opacity.clamp(10,100))*255+50)/100)as u8;let cat=Draw{id,scale,frame:f,x:show_x,y:show_y,alpha,transient};
   let r=&mut self.state;
   if follow_branch&&dt>0.{let raw=(self.x-pre_x).hypot(self.y-pre_y)/(s*dt);
-   if !self.drag&&!r.rejoining&&!r.step_into_follow&&!active(self.action,t)&&raw<STOP_SPEED{self.x=target_x;self.y=target_y;r.travel_speed*=(-dt/0.02).exp();if r.travel_speed<STOP_SPEED{r.travel_speed=0.;}}
+   if !self.drag&&!r.rejoining&&!r.step_into_follow&&!active(self.action,t)&&!self.orbit_recovery.active()&&raw<STOP_SPEED{self.x=target_x;self.y=target_y;r.travel_speed*=(-dt/0.02).exp();if r.travel_speed<STOP_SPEED{r.travel_speed=0.;}}
    else{r.travel_speed+=(raw-r.travel_speed)*(1.-(-dt*18.).exp());}
    if r.step_into_follow&&(t-r.follow_after>=FOLLOW_STEP||r.travel_speed>WALK_SPEED){r.step_into_follow=false;}
   }

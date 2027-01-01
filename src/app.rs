@@ -1,11 +1,14 @@
 //! Native Rust application entry point, UI-thread state, event dispatch and timing.
 //! Native Rust runtime; original numerical rig and native Direct2D renderer.
-use crate::{config::{Settings,PointerMode,RateMode,COAT_ZH,COAT_EN,COAT_COUNT},desktop_policy::{self,QUIET_POLL},cursor::{Cursor,Dot,Single},pet::{Pet,BakeStatus},audio_native::Volume,host::{self,Event,H},input::{InputState,InputAction,InputEffects},pump::{Scheduler,Wake,drain_messages},settings_ui::SettingAction,modern_settings::{self,SettingsWindow as SettingsDialog}};
+use crate::{config::{Settings,PointerMode,RateMode,COAT_ZH,COAT_EN,COAT_COUNT},desktop_policy::{self,QUIET_POLL},cursor::{Cursor,Dot,Single},pet::{Pet,BakeStatus},audio_native::Volume,host::{self,Event,H},input::{InputState,InputAction,InputEffects,InputEvent},pump::{Scheduler,Wake,drain_messages},settings_ui::SettingAction,modern_settings::{self,SettingsWindow as SettingsDialog}};
 use std::{ptr::null_mut,time::Duration,io::Write};
 use windows::Win32::Foundation::{HWND,HINSTANCE,WPARAM,LPARAM,HANDLE};
 #[link(name="ole32")] extern "system"{fn CoInitializeEx(res:H,flags:u32)->i32;fn CoUninitialize();}
 struct Com;impl Com{fn new()->Result<Self,String>{let h=unsafe{CoInitializeEx(null_mut(),2)};if h<0{Err(format!("COM initialization failed: 0x{:08x}",h as u32))}else{Ok(Self)}}}impl Drop for Com{fn drop(&mut self){unsafe{CoUninitialize();}}}
 use crate::installation::startup_state;
+#[link(name="user32")] extern "system"{fn GetSystemMetrics(index:i32)->i32;fn GetDoubleClickTime()->u32;}
+fn primary_swap()->bool{unsafe{GetSystemMetrics(23)!=0}}
+fn double_click_seconds()->f64{f64::from(unsafe{GetDoubleClickTime()})/1000.}
 #[derive(Clone,Copy,PartialEq,Eq)] enum Mode{Normal,Bench,Baked,Idle,Sleep,Fps30,Auto}
 impl Mode{fn benchmark(self)->bool{self!=Self::Normal}}
 #[derive(Default)] struct SleepProbe{sleep_first:Option<f64>,wake_trigger:Option<f64>,wake_first_ms:Option<f64>,last_wake_done:Option<f64>,wake_max_ms:f64,deep_samples:u64,deep_cache_max_bytes:usize,deep_cache_max_entries:usize}
@@ -60,15 +63,16 @@ fn tray_shortcuts_and_native_menu_contract(){
 struct App{
  // Field drop order keeps every native resource alive until its owner is released.
  dialog:Option<SettingsDialog>,update_checker:crate::updates::Checker,update_ui:crate::update_ui::Controller,volume:Option<Volume>,pet:Pet,dot:Dot,cursor:Cursor,scheduler:Scheduler,host:host::Host,
- settings:Settings,save_debounce:SaveDebounce,input:InputState,mode:Mode,asset_init_ms:f64,paused:bool,quiet:bool,last_quiet_check:f64,rate_monitor:usize,display_hz:u32,dirty:bool,quit:bool,sleeping:bool,sleep_reclaim_at:Option<f64>,start:f64,last:f64,next:f64,next_probe:f64,last_repair:f64,last_tip:f64,last_ui_status:f64,measured_fps:Option<f64>,next_bake_poll:f64,bake:BakeStatus,frames:u64,total:u64,worst:f64,shortest:f64,sleep_frames:u64,rest_observed:bool,intervals:Vec<f64>,bench_drag:bool,bench_rolled:bool,sleep_probe:SleepProbe,
+ settings:Settings,save_debounce:SaveDebounce,input:InputState,input_screen:Option<crate::motion::Screen>,input_swapped:bool,input_double_seconds:f64,mode:Mode,asset_init_ms:f64,paused:bool,quiet:bool,last_quiet_check:f64,rate_monitor:usize,display_hz:u32,dirty:bool,quit:bool,sleeping:bool,sleep_reclaim_at:Option<f64>,start:f64,last:f64,next:f64,next_probe:f64,last_repair:f64,last_tip:f64,last_ui_status:f64,measured_fps:Option<f64>,next_bake_poll:f64,bake:BakeStatus,frames:u64,total:u64,worst:f64,shortest:f64,sleep_frames:u64,rest_observed:bool,intervals:Vec<f64>,bench_drag:bool,bench_rolled:bool,sleep_probe:SleepProbe,
 }
 impl App{
  fn new(mode:Mode)->Result<Self,String>{
   let benchmark=mode.benchmark();let host=host::Host::new(benchmark)?;let mut pet=Pet::new(host.cat,host.yarn)?;let mut settings=if benchmark{Settings::default()}else{Settings::load().unwrap_or_else(|_|{let mut s=Settings::default();s.updates=false;s})};
   if benchmark{settings.pointer=PointerMode::System;settings.sounds=false;settings.updates=false;settings.baked=mode==Mode::Baked;settings.rate=if mode==Mode::Fps30{RateMode::Fps30}else if mode==Mode::Auto{RateMode::Auto}else{RateMode::Fps60};settings.auto_quiet=false;}
   pet.config(&settings)?;let dot=Dot::new(host.dot)?;let scheduler=Scheduler::new().map_err(|e|e.to_string())?;
-  let volume=if benchmark{None}else{Volume::new(host.control)};pet.set_audible(volume.as_ref().map_or(false,|v|v.audible()));let t=host::now();let update_checker=crate::updates::Checker::new(host.control as usize,!benchmark&&settings.updates);let mut app=Self{dialog:None,update_checker,update_ui:crate::update_ui::Controller::new(),volume,pet,dot,cursor:Cursor::new(),scheduler,host,settings,save_debounce:SaveDebounce::default(),input:InputState::default(),mode,asset_init_ms:0.,paused:false,quiet:false,last_quiet_check:-10.,rate_monitor:0,display_hz:60,dirty:true,quit:false,sleeping:false,sleep_reclaim_at:None,start:t,last:t-1./60.,next:t,next_probe:t,last_repair:t,last_tip:t,last_ui_status:t-2.,measured_fps:None,next_bake_poll:t,bake:BakeStatus::default(),frames:0,total:0,worst:0.,shortest:f64::INFINITY,sleep_frames:0,rest_observed:false,intervals:Vec::new(),bench_drag:false,bench_rolled:false,sleep_probe:SleepProbe::default()};
-  app.refresh_rate(true);if !benchmark{host::listen(true)?;app.update_auto_quiet(t,true);if !app.quiet{app.apply_pointer(false);app.tooltip("ready");}}Ok(app)
+  let volume=if benchmark{None}else{Volume::new(host.control)};pet.set_audible(volume.as_ref().map_or(false,|v|v.audible()));let t=host::now();let update_checker=crate::updates::Checker::new(host.control as usize,!benchmark&&settings.updates);let mut app=Self{dialog:None,update_checker,update_ui:crate::update_ui::Controller::new(),volume,pet,dot,cursor:Cursor::new(),scheduler,host,settings,save_debounce:SaveDebounce::default(),input:InputState::default(),input_screen:None,input_swapped:false,input_double_seconds:0.5,mode,asset_init_ms:0.,paused:false,quiet:false,last_quiet_check:-10.,rate_monitor:0,display_hz:60,dirty:true,quit:false,sleeping:false,sleep_reclaim_at:None,start:t,last:t-1./60.,next:t,next_probe:t,last_repair:t,last_tip:t,last_ui_status:t-2.,measured_fps:None,next_bake_poll:t,bake:BakeStatus::default(),frames:0,total:0,worst:0.,shortest:f64::INFINITY,sleep_frames:0,rest_observed:false,intervals:Vec::new(),bench_drag:false,bench_rolled:false,sleep_probe:SleepProbe::default()};
+  app.input.set_enhanced(settings.enhanced_interaction);if settings.enhanced_interaction{app.input_swapped=primary_swap();app.input_double_seconds=double_click_seconds();}
+   app.refresh_rate(true);if !benchmark{host::listen(true)?;app.update_auto_quiet(t,true);if !app.quiet{app.apply_pointer(false);app.tooltip("ready");}}Ok(app)
  }
  fn tr<'a>(&self,zh:&'a str,en:&'a str)->&'a str{if self.settings.english{en}else{zh}}
  fn tooltip(&mut self,state:&str){let coat=if self.settings.english{COAT_EN}else{COAT_ZH}[usize::from(self.settings.coat.min((COAT_COUNT-1) as u8))];self.host.tooltip(&format!("ChasePaw {} · {coat} · {state}",env!("CARGO_PKG_VERSION")));}
@@ -98,8 +102,8 @@ impl App{
  fn refresh_rate(&mut self,force:bool){let key=self.pet.screen_key().filter(|&k|k!=0).unwrap_or_else(||host::cursor_pos().map(desktop_policy::monitor_at).unwrap_or(0));if !force&&key==self.rate_monitor{return;}let old_hz=self.hz();self.rate_monitor=key;self.display_hz=desktop_policy::query_monitor_hz(key);let hz=self.hz();self.pet.set_cap_hz(hz);if hz!=old_hz&&!self.sleeping&&!self.inactive(){self.next=self.last+1./f64::from(hz);}}
  fn refresh_status(&mut self){if self.paused{self.tooltip(self.tr("已暂停","Paused"));}else if self.quiet{self.tooltip(self.tr("全屏/游戏静默","Fullscreen quiet"));}else{self.tooltip(self.tr("运行中","Active"));}self.refresh_dialog();}
  // Both inactive states suppress all pet interaction and native cursor replacement.
- fn suspend(&mut self,t:f64){self.measured_fps=None;self.input.set_paused(true);self.pet.drag(false,t);let _=host::listen(false);self.pet.cancel_bake();self.bake=BakeStatus::default();self.pet.hide();self.dot.hide();self.pet.stop();self.pet.reset();self.pet.clear();self.pet.release_render_resources();self.sleep_reclaim_at=None;self.scheduler.disarm();if let Err(e)=self.cursor.restore(){self.quit=true;host::message(&format!("Could not restore the system pointer; exiting safely: {e}"));}}
- fn resume_active(&mut self,t:f64){if self.inactive(){return;}if let Err(e)=host::listen(true){self.paused=true;self.suspend(t);host::message(&e);return;}self.input.set_paused(false);self.pet.reset();self.refresh_rate(true);let hz=self.hz();self.pet.set_cap_hz(hz);self.last=t-self.interval();self.next=t;self.next_probe=t;self.next_bake_poll=t;self.last_tip=t;self.frames=0;self.worst=0.;self.dirty=true;self.sleeping=false;self.sleep_reclaim_at=None;self.refresh_audio(false);self.apply_pointer(false);self.poll_update();}
+ fn suspend(&mut self,t:f64){self.input_screen=None;self.measured_fps=None;self.input.set_paused(true);self.pet.drag(false,t);let _=host::listen(false);self.pet.cancel_bake();self.bake=BakeStatus::default();self.pet.hide();self.dot.hide();self.pet.stop();self.pet.reset();self.pet.clear();self.pet.release_render_resources();self.sleep_reclaim_at=None;self.scheduler.disarm();if let Err(e)=self.cursor.restore(){self.quit=true;host::message(&format!("Could not restore the system pointer; exiting safely: {e}"));}}
+ fn resume_active(&mut self,t:f64){if self.inactive(){return;}if let Err(e)=host::listen(true){self.paused=true;self.suspend(t);host::message(&e);return;}self.input.set_paused(false);self.input_screen=None;self.pet.reset();if self.settings.enhanced_interaction{self.input_swapped=primary_swap();self.input_double_seconds=double_click_seconds();}self.refresh_rate(true);let hz=self.hz();self.pet.set_cap_hz(hz);self.last=t-self.interval();self.next=t;self.next_probe=t;self.next_bake_poll=t;self.last_tip=t;self.frames=0;self.worst=0.;self.dirty=true;self.sleeping=false;self.sleep_reclaim_at=None;self.refresh_audio(false);self.apply_pointer(false);self.poll_update();}
  fn update_auto_quiet(&mut self,t:f64,force:bool){if self.mode.benchmark(){return;}if !self.quiet&&(self.paused||!self.settings.auto_quiet){return;}if !force&&t-self.last_quiet_check<QUIET_POLL{return;}self.last_quiet_check=t;let fg=desktop_policy::observe_foreground();if let Some(on)=desktop_policy::quiet_transition(self.quiet,self.paused,self.settings.auto_quiet,fg){self.quiet=on;if on{self.suspend(t);}else if !self.paused{self.resume_active(t);}self.refresh_status();}}
  // Preserve the established fail-closed behavior when turning updates on:
  // no network check until the setting has been durably committed.
@@ -138,6 +142,7 @@ impl App{
   self.settings=new;
   if matches!(a,SettingAction::Pointer(_)){self.apply_pointer(false);}
   if matches!(a,SettingAction::Coat(_)|SettingAction::Size(_)){
+    if self.settings.enhanced_interaction{self.cancel_enhanced_input(host::now());self.input_screen=None;}
    if self.inactive(){self.pet.cancel_bake();}
    self.bake=BakeStatus::default();self.next_bake_poll=host::now();
   }
@@ -148,9 +153,26 @@ impl App{
   self.settings==new
  }
  fn apply_settings(&mut self,new:Settings){let old=self.settings;if old==new{if self.save_debounce.failed{self.persist_settings(old.updates);}else{self.flush_pending_settings();}return;}let old_hz=self.hz();self.settings=new;if let Err(e)=self.pet.config(&self.settings){self.settings=old;let _=self.pet.config(&old);host::message(&e);self.refresh_status();return}if !self.settings.sounds{self.pet.stop()}
-  if self.inactive(){self.pet.cancel_bake();self.bake=BakeStatus::default();}let hz=self.hz();self.pet.set_cap_hz(hz);if hz!=old_hz&&!self.sleeping&&!self.inactive(){self.next=self.last+1./f64::from(hz);}if !self.settings.updates{self.update_checker.set_enabled(false);self.update_ui.cancel_auto();}let now=host::now();if !self.settings.auto_quiet&&self.quiet{self.quiet=false;if !self.paused{self.resume_active(now);}}else if self.settings.auto_quiet&&!old.auto_quiet{self.update_auto_quiet(now,true);}self.apply_pointer(false);self.persist_settings(old.updates);self.dirty=true;self.refresh_status();}
+  if self.inactive(){self.pet.cancel_bake();self.bake=BakeStatus::default();}let hz=self.hz();self.pet.set_cap_hz(hz);if hz!=old_hz&&!self.sleeping&&!self.inactive(){self.next=self.last+1./f64::from(hz);}if !self.settings.updates{self.update_checker.set_enabled(false);self.update_ui.cancel_auto();}let now=host::now();if old.enhanced_interaction!=self.settings.enhanced_interaction{self.input.set_enhanced(self.settings.enhanced_interaction);self.pet.drag(false,now);self.pet.set_orbit_blocked(false,now);self.input_screen=None;if self.settings.enhanced_interaction{self.input_swapped=primary_swap();self.input_double_seconds=double_click_seconds();}}if !self.settings.auto_quiet&&self.quiet{self.quiet=false;if !self.paused{self.resume_active(now);}}else if self.settings.auto_quiet&&!old.auto_quiet{self.update_auto_quiet(now,true);}self.apply_pointer(false);self.persist_settings(old.updates);self.dirty=true;self.refresh_status();}
  fn pause(&mut self){if self.mode.benchmark(){return;}let t=host::now();self.paused=!self.paused;if self.paused{self.suspend(t);}else if !self.quiet{self.update_auto_quiet(t,true);if !self.quiet{self.resume_active(t);}}self.refresh_status();}
- fn effects(&mut self,e:InputEffects,t:f64){self.dirty|=e.dirty;for a in e.actions{match a{InputAction::PawLeft=>self.pet.play(8,t),InputAction::PawRight=>self.pet.play(9,t),InputAction::PawBoth=>self.pet.play(10,t),InputAction::Roll=>self.pet.play(15,t),InputAction::DragStart=>{self.pet.drag(true,t);self.apply_pointer(false);},InputAction::Drop=>{self.pet.drag(false,t);self.apply_pointer(false);}}}}
+ // Enhanced input state owns no OS capture. The real physical button and DPI
+ // are sampled only when needed, and any stale hold is cancelled across
+ // monitor, system button-policy, pause or pet identity transitions.
+ fn cancel_enhanced_input(&mut self,t:f64){self.input.reset();self.pet.drag(false,t);self.pet.cancel_orbit(t);self.pet.set_orbit_blocked(false,t);self.apply_pointer(false);self.dirty=true;}
+ fn refresh_button_policy(&mut self,t:f64){if !self.settings.enhanced_interaction{return}let swap=primary_swap();if swap!=self.input_swapped{self.input_swapped=swap;self.cancel_enhanced_input(t);}self.input_double_seconds=double_click_seconds();}
+ fn input_dpi(&mut self,p:(i32,i32),t:f64)->f64{
+  // Monitor geometry is cached until the cursor actually crosses a boundary
+  // or WM_DISPLAYCHANGE/resume invalidates it. Avoid querying DPI per packet.
+  if self.input_screen.is_none_or(|q|p.0<q.left||p.0>=q.right||p.1<q.top||p.1>=q.bottom){let sc=crate::pet::screen(p);if self.input_screen.is_some_and(|q|q!=sc){self.cancel_enhanced_input(t);}self.input_screen=Some(sc);}
+  self.input_screen.map_or(1.,|q|q.dpi)
+ }
+ fn raw_input(&mut self,e:InputEvent,p:(i32,i32),t:f64){
+  let f=if self.settings.enhanced_interaction{if e.is_left_or_right_button(){self.refresh_button_policy(t);}let dpi=self.input_dpi(p,t);if e!=InputEvent::Move{self.pet.cancel_orbit(t);}self.input.apply_with_context_buttons(e,t,p,dpi,self.input_double_seconds,self.input_swapped)}else{self.input.apply(e,t,p)};self.effects(f,t);
+ }
+ fn poll_input(&mut self,p:(i32,i32),t:f64,probe:bool){
+  let f=if self.settings.enhanced_interaction{let dpi=self.input_dpi(p,t);let key=if self.input_swapped{2}else{1};self.input.sample_with_context_button_check(p,t,dpi,||(unsafe{host::GetAsyncKeyState(key)})<0)}else if probe{self.input.sample(p,None)}else{self.input.sample_with_button_check(p,||(unsafe{host::GetAsyncKeyState(1)})<0)};self.effects(f,t);
+ }
+ fn effects(&mut self,e:InputEffects,t:f64){self.dirty|=e.dirty;for a in e.actions{match a{InputAction::PawLeft=>self.pet.play(8,t),InputAction::PawRight=>self.pet.play(9,t),InputAction::PawBoth|InputAction::DoubleTap=>self.pet.play(10,t),InputAction::Roll=>self.pet.play(15,t),InputAction::DragStart=>{self.pet.drag(true,t);self.apply_pointer(false);},InputAction::Drop=>{self.pet.drag(false,t);self.apply_pointer(false);}}}if self.settings.enhanced_interaction{self.pet.set_orbit_blocked(self.input.held||self.input.dragging,t);}}
  fn repair_overlay(&mut self){
   if self.inactive(){return;}self.host.repair();if self.total==0{return}
   let cat_missing=!host::is_visible(self.host.cat);
@@ -167,8 +189,8 @@ impl App{
   self.pet.trim_audio();
  }
  fn event(&mut self,e:Event){match e{
-   Event::Quit=>self.quit=true,Event::Pause=>self.pause(),Event::Menu=>self.menu(),Event::Input(e,p,t)=>{if !self.inactive(){let f=self.input.apply(e,t,p);self.effects(f,t)}},
-   Event::Repair=>{self.update_auto_quiet(host::now(),true);self.repair_overlay()},Event::Resume|Event::Display=>{if matches!(e,Event::Resume){self.refresh_audio(true);}self.pet.reset();self.input.reset();self.pet.drag(false,host::now());self.refresh_rate(true);self.update_auto_quiet(host::now(),true);self.dirty=true;self.dot.hide();if !self.inactive(){self.apply_pointer(true);self.host.repair()}},
+   Event::Quit=>self.quit=true,Event::Pause=>self.pause(),Event::Menu=>self.menu(),Event::Input(e,p,t)=>{if !self.inactive(){self.raw_input(e,p,t)}},
+   Event::Repair=>{self.update_auto_quiet(host::now(),true);self.repair_overlay()},Event::Resume|Event::Display=>{if matches!(e,Event::Resume){self.refresh_audio(true);}self.pet.reset();self.input.reset();self.input_screen=None;self.pet.drag(false,host::now());self.pet.set_orbit_blocked(false,host::now());self.refresh_rate(true);self.update_auto_quiet(host::now(),true);self.dirty=true;self.dot.hide();if !self.inactive(){self.apply_pointer(true);self.host.repair()}},
    Event::TrayRestart=>{self.host.restore_tray();self.refresh_status();self.dirty=true},Event::Volume(up,g)=>{if !self.inactive()&&self.volume.as_ref().is_some_and(|v|v.accepts(g)){let audible=self.volume.as_ref().map_or(false,|v|v.audible());self.pet.volume(up,audible,host::now());self.dirty=true}},Event::Mute(g)=>{if self.volume.as_ref().is_some_and(|v|v.accepts(g)){self.pet.stop();self.pet.set_audible(self.volume.as_ref().map_or(false,|v|v.audible()));}},Event::Device=>self.refresh_audio(true),Event::Bake=>{if !self.inactive(){self.poll_bake()}},
    Event::Update=>self.poll_update(),
    Event::Settings(w,l)=>{
@@ -226,14 +248,19 @@ impl App{
    if !self.inactive()&&(t>=self.next_bake_poll||self.pet.bake_delay_remaining().is_some_and(|d|d.is_zero())){self.next_bake_poll=t+0.25;self.poll_bake()}
    if !self.mode.benchmark()&&!self.cursor.alive(){let _=self.cursor.restore();return Err("cursor recovery stopped; application exits safely".into())}
    if !self.inactive(){
-    if t-self.last_repair>=2.{self.repair_overlay();self.refresh_rate(true);self.refresh_audio(false);self.last_repair=t;}
+    let maintenance_text=t-self.last_repair>=2.;if maintenance_text{self.repair_overlay();self.refresh_rate(true);self.refresh_audio(false);self.refresh_button_policy(t);self.last_repair=t;}
+     if self.input.hold_deadline().is_some_and(|d|t>=d){if let Some(p)=host::cursor_pos(){self.poll_input(p,t,false);}else{self.cancel_enhanced_input(t);}}
     if self.sleeping&&self.sleep_reclaim_at.is_some_and(|deadline|t>=deadline){self.pet.release_render_resources();self.sleep_reclaim_at=Some(f64::INFINITY);}
-    if self.sleeping&&t>=self.next_probe{self.next_probe=t+1.;if self.mode==Mode::Idle {if t-self.start>=18.{self.dirty=true}}else if !self.mode.benchmark(){if let Some(p)=host::cursor_pos(){if self.input.cursor_changed(p){let f=self.input.sample(p,None);self.effects(f,t);}}}}
+    if self.sleeping&&t>=self.next_probe{self.next_probe=t+1.;if self.mode==Mode::Idle {if t-self.start>=18.{self.dirty=true}}else if !self.mode.benchmark(){if let Some(p)=host::cursor_pos(){if self.input.cursor_changed(p){self.poll_input(p,t,true);}}}}
     if self.mode==Mode::Sleep&&self.sleep_probe.wake_trigger.is_none()&&t-self.start>=60.{self.sleep_probe.wake_trigger=Some(host::now());self.dirty=true;}
     if self.dirty{if self.sleeping{self.frames=0;self.last_tip=t;self.worst=0.;self.sleeping=false;}self.next=self.next.min(self.last+self.interval());self.dirty=false;}
-    if !self.sleeping&&t>=self.next{
+    let render_now=!self.sleeping&&t>=self.next;
+     // A stationary text-role change or fade deadline reuses the retained
+     // layered DIB. A regular frame uses the same newly sampled factor once.
+     if self.settings.enhanced_interaction&&!render_now&&(maintenance_text||self.pet.next_fade_deadline().is_some_and(|d|t>=d)){self.pet.observe_text(t,true)?;}
+     if render_now{
      let p=if self.mode.benchmark(){self.benchmark_position(t)}else{host::cursor_pos().unwrap_or_else(||{let p=self.pet.state();(p.x,p.y)})};
-     if !self.mode.benchmark(){let f=self.input.sample_with_button_check(p,||(unsafe{host::GetAsyncKeyState(1)})<0);self.effects(f,t);}
+     if !self.mode.benchmark(){self.poll_input(p,t,false);if self.settings.enhanced_interaction{self.pet.observe_text(t,false)?;}}
      self.pet.set_audible(self.volume.as_ref().map_or(false,|v|v.audible()));let dt=(t-self.last).clamp(0.001,0.1);let slot=self.next;if self.mode==Mode::Idle&&(9.0..18.0).contains(&(t-self.start)){self.sleep_frames+=1;self.rest_observed|=self.pet.rest_observed();}let period=self.pet.render(p,t,dt)?;if self.settings.baked&&self.bake.state==0{self.poll_bake();}if self.mode==Mode::Sleep{self.sleep_probe.frame(host::now(),self.start,self.pet.deep_sleep(),self.pet.diagnostic_cache());}self.refresh_rate(false);
      if !self.mode.benchmark()&&self.settings.pointer==PointerMode::SystemDot&&!self.input.dragging{self.dot.show(p)?}else{self.dot.hide()}
      if self.total>0{let gap=t-self.last;self.shortest=self.shortest.min(gap);self.worst=self.worst.max(gap);if self.mode.benchmark(){self.intervals.push(gap)}}
@@ -263,6 +290,8 @@ impl App{
      active.then_some(self.last_repair+2.),
      (active&&self.sleeping).then_some(self.next_probe),
      if active&&self.sleeping{self.sleep_reclaim_at}else{None},
+      if active{self.input.hold_deadline()}else{None},
+      if active&&self.settings.enhanced_interaction{self.pet.next_fade_deadline()}else{None},
      self.dialog.as_ref().filter(|d|d.is_open()).map(|_|self.last_ui_status+1.),
      (self.mode==Mode::Sleep&&self.sleep_probe.wake_trigger.is_none()).then_some(self.start+60.),
      deferred,

@@ -7,7 +7,7 @@ const COAT:i32=1001;const SIZE:i32=1002;const OPACITY:i32=1003;const OPACITY_TEX
 const POINTER:i32=1005;const SHAPES:i32=1006;const SOUNDS:i32=1007;const BAKED:i32=1008;
 const STARTUP:i32=1009;const PAUSE:i32=1010;const CLOSE:i32=1011;const HINT:i32=1012;
 const LANGUAGE:i32=1013;const L_LANGUAGE:i32=1014;const L_COAT:i32=1015;const L_SIZE:i32=1016;const L_OPACITY:i32=1017;const L_POINTER:i32=1018;const UPDATES:i32=1019;const RATE:i32=1020;const L_RATE:i32=1021;const AUTO_QUIET:i32=1022;
-const TIGHT_FIRST:i32=1030;const TIGHT_LAST:i32=1036;
+const ENHANCED:i32=1023;const TIGHT_FIRST:i32=1030;const TIGHT_LAST:i32=1036;
 const GWLP_USERDATA:i32=-21;const DWLP_USER:i32=(2*std::mem::size_of::<isize>()) as i32;
 const WM_INITDIALOG:u32=0x0110;const WM_COMMAND:u32=0x0111;const WM_HSCROLL:u32=0x0114;const WM_CLOSE:u32=0x0010;const WM_DESTROY:u32=0x0002;const WM_NCDESTROY:u32=0x0082;
 const CB_ADDSTRING:u32=0x0143;const CB_GETCURSEL:u32=0x0147;const CB_RESETCONTENT:u32=0x014b;const CB_SETCURSEL:u32=0x014e;
@@ -36,10 +36,10 @@ type Raw=*mut c_void;
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(std::iter::once(0)).collect()}
 fn tr<'a>(en:bool,zh:&'a str,eng:&'a str)->&'a str {if en{eng}else{zh}}
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub enum SettingAction {Coat(u8),Size(u16),Opacity(u8),Pointer(PointerMode),Shapes(bool),Sounds(bool),Baked(bool),Startup(bool),Updates(bool),English(bool),Pause,Closed(HWND),Rate(RateMode),AutoQuiet(bool),Tight(usize,bool)}
+pub enum SettingAction {Coat(u8),Size(u16),Opacity(u8),Pointer(PointerMode),Shapes(bool),Sounds(bool),Baked(bool),Startup(bool),Updates(bool),English(bool),Pause,Closed(HWND),Rate(RateMode),AutoQuiet(bool),Tight(usize,bool),Enhanced(bool)}
 impl SettingAction {
- pub fn decode(w:WPARAM,l:LPARAM)->Option<Self>{let n=l.0;let b=n!=0;match w.0{1 if (0..COAT_COUNT as isize).contains(&n)=>Some(Self::Coat(n as u8)),2 if matches!(n,55|78|116)=>Some(Self::Size(n as u16)),3 if (10..=100).contains(&n)=>Some(Self::Opacity(n as u8)),4 if (0..=2).contains(&n)=>Some(Self::Pointer(PointerMode::from_index(n as i32))),5=>Some(Self::Shapes(b)),6=>Some(Self::Sounds(b)),7=>Some(Self::Baked(b)),8=>Some(Self::Startup(b)),9=>Some(Self::Updates(b)),10=>Some(Self::English(b)),11=>Some(Self::Pause),12=>Some(Self::Closed(HWND(n as Raw))),13 if (0..=2).contains(&n)=>Some(Self::Rate(RateMode::from_index(n as i32))),14=>Some(Self::AutoQuiet(b)),17..=23=>Some(Self::Tight(w.0-17,b)),_=>None}}
- pub fn apply(&self,s:&mut Settings)->bool{let before=*s;match *self{Self::Coat(v) if usize::from(v)<COAT_COUNT=>s.coat=v,Self::Size(v) if matches!(v,55|78|116)=>s.size=v,Self::Opacity(v)=>s.opacity=v.clamp(10,100),Self::Pointer(v)=>s.pointer=v,Self::Shapes(v)=>s.shapes=v,Self::Sounds(v)=>s.sounds=v,Self::Baked(v)=>s.baked=v,Self::Updates(v)=>s.updates=v,Self::English(v)=>s.english=v,Self::Rate(v)=>s.rate=v,Self::AutoQuiet(v)=>s.auto_quiet=v,Self::Tight(i,v) if s.tight_available()&&(i==0||s.tight_follow)=>s.set_tight_option(i,v),_=>{}}before!=*s}
+ pub fn decode(w:WPARAM,l:LPARAM)->Option<Self>{let n=l.0;let b=n!=0;match w.0{1 if (0..COAT_COUNT as isize).contains(&n)=>Some(Self::Coat(n as u8)),2 if matches!(n,55|78|116)=>Some(Self::Size(n as u16)),3 if (10..=100).contains(&n)=>Some(Self::Opacity(n as u8)),4 if (0..=2).contains(&n)=>Some(Self::Pointer(PointerMode::from_index(n as i32))),5=>Some(Self::Shapes(b)),6=>Some(Self::Sounds(b)),7=>Some(Self::Baked(b)),8=>Some(Self::Startup(b)),9=>Some(Self::Updates(b)),10=>Some(Self::English(b)),11=>Some(Self::Pause),12=>Some(Self::Closed(HWND(n as Raw))),13 if (0..=2).contains(&n)=>Some(Self::Rate(RateMode::from_index(n as i32))),14=>Some(Self::AutoQuiet(b)),17..=23=>Some(Self::Tight(w.0-17,b)),26 if matches!(n,0|1)=>Some(Self::Enhanced(b)),_=>None}}
+ pub fn apply(&self,s:&mut Settings)->bool{let before=*s;match *self{Self::Coat(v) if usize::from(v)<COAT_COUNT=>s.coat=v,Self::Size(v) if matches!(v,55|78|116)=>s.size=v,Self::Opacity(v)=>s.opacity=v.clamp(10,100),Self::Pointer(v)=>s.pointer=v,Self::Shapes(v)=>s.shapes=v,Self::Sounds(v)=>s.sounds=v,Self::Baked(v)=>s.baked=v,Self::Updates(v)=>s.updates=v,Self::English(v)=>s.english=v,Self::Rate(v)=>s.rate=v,Self::AutoQuiet(v)=>s.auto_quiet=v,Self::Enhanced(v)=>s.enhanced_interaction=v,Self::Tight(i,v) if s.tight_available()&&(i==0||s.tight_follow)=>s.set_tight_option(i,v),_=>{}}before!=*s}
 }
 unsafe fn set_text(h:Raw,id:i32,s:&str){let a=wide(s);SetDlgItemTextW(h,id,a.as_ptr());}
 unsafe fn combo(h:Raw,id:i32,items:&[&str]){SendDlgItemMessageW(h,id,CB_RESETCONTENT,0,0);for s in items{let a=wide(s);SendDlgItemMessageW(h,id,CB_ADDSTRING,0,a.as_ptr() as isize);}}
@@ -56,7 +56,7 @@ unsafe extern "system" fn dialog_proc(h:Raw,msg:u32,wp:usize,lp:isize)->isize{
  if msg!=WM_COMMAND{return 0;}
  let id=(wp&0xffff) as i32;let code=((wp>>16)&0xffff) as u16;
  if code==1{let v=SendDlgItemMessageW(h,id,CB_GETCURSEL,0,0);if v<0{return 0;}match id{COAT if v<COAT_COUNT as isize=>post(h,1,v),SIZE if v<3=>post(h,2,[55isize,78,116][v as usize]),POINTER if v<3=>post(h,4,v),LANGUAGE if v<2=>post(h,10,v),RATE if v<3=>post(h,13,v),_=>return 0}return 1;}
- if code==0{let v=if IsDlgButtonChecked(h,id)==1{1}else{0};match id{SHAPES=>post(h,5,v),SOUNDS=>post(h,6,v),BAKED=>post(h,7,v),STARTUP=>post(h,8,v),UPDATES=>post(h,9,v),AUTO_QUIET=>post(h,14,v),TIGHT_FIRST..=TIGHT_LAST=>post(h,17+(id-TIGHT_FIRST)as usize,v),PAUSE=>post(h,11,0),CLOSE|2=>{DestroyWindow(h);},_=>return 0}return 1;}
+ if code==0{let v=if IsDlgButtonChecked(h,id)==1{1}else{0};match id{SHAPES=>post(h,5,v),SOUNDS=>post(h,6,v),BAKED=>post(h,7,v),STARTUP=>post(h,8,v),UPDATES=>post(h,9,v),AUTO_QUIET=>post(h,14,v),ENHANCED=>post(h,26,v),TIGHT_FIRST..=TIGHT_LAST=>post(h,17+(id-TIGHT_FIRST)as usize,v),PAUSE=>post(h,11,0),CLOSE|2=>{DestroyWindow(h);},_=>return 0}return 1;}
  0
 }
 pub struct SettingsDialog {hwnd:HWND,owner:HWND,populated:bool,english:bool}
@@ -66,7 +66,7 @@ impl SettingsDialog {
   let h=CreateDialogParamW(instance.0,DIALOG as *const u16,owner.0,Some(dialog_proc),owner.0 as isize);
   if h.is_null(){return Err(io::Error::last_os_error());}
   let mut d=Self{hwnd:HWND(h),owner,populated:false,english:s.english};
-  if [COAT,SIZE,OPACITY,POINTER,SHAPES,SOUNDS,BAKED,STARTUP,PAUSE,CLOSE,HINT,LANGUAGE,UPDATES,RATE,L_RATE,AUTO_QUIET].into_iter().chain(TIGHT_FIRST..=TIGHT_LAST).any(|id|GetDlgItem(h,id).is_null()) {d.close();return Err(io::Error::new(io::ErrorKind::InvalidData,"settings dialog resource is incomplete"));}
+  if [COAT,SIZE,OPACITY,POINTER,SHAPES,SOUNDS,BAKED,STARTUP,PAUSE,CLOSE,HINT,LANGUAGE,UPDATES,RATE,L_RATE,AUTO_QUIET,ENHANCED].into_iter().chain(TIGHT_FIRST..=TIGHT_LAST).any(|id|GetDlgItem(h,id).is_null()) {d.close();return Err(io::Error::new(io::ErrorKind::InvalidData,"settings dialog resource is incomplete"));}
   d.refresh(s,paused,startup,hint);d.focus();Ok(d)
  }}
  pub fn hwnd(&self)->HWND{self.hwnd}
@@ -78,7 +78,7 @@ impl SettingsDialog {
   SetWindowLongPtrW(h,DWLP_USER,1);
   if !self.populated||self.english!=en{
    let title=wide(tr(en,"ChasePaw · 设置","ChasePaw · Settings"));SetWindowTextW(h,title.as_ptr());
-   for(id,zh,eng)in[(L_LANGUAGE,"语言","Language"),(L_COAT,"动物","Animal"),(L_SIZE,"大小","Size"),(L_OPACITY,"动物和毛线球不透明度","Pet and Yarn Opacity"),(L_POINTER,"指针模式","Pointer Mode"),(L_RATE,"帧率上限","Frame rate"),(AUTO_QUIET,"全屏/游戏自动静默","Auto-Quiet in Fullscreen/Games"),(SHAPES,"指针形状随场景变化","Adaptive Pointer Shapes"),(SOUNDS,"动物音效","Animal Sounds"),(BAKED,"使用本地烘焙数据（低 CPU）","Use Local Baked Frames (Low CPU)"),(STARTUP,"开机静默自启","Launch Silently at Login"),(UPDATES,"更新提醒","Update Notifications"),(CLOSE,"关闭","Close")]{set_text(h,id,tr(en,zh,eng));}
+   for(id,zh,eng)in[(L_LANGUAGE,"语言","Language"),(L_COAT,"动物","Animal"),(L_SIZE,"大小","Size"),(L_OPACITY,"动物和毛线球不透明度","Pet and Yarn Opacity"),(L_POINTER,"指针模式","Pointer Mode"),(L_RATE,"帧率上限","Frame rate"),(AUTO_QUIET,"全屏/游戏自动静默","Auto-Quiet in Fullscreen/Games"),(SHAPES,"指针形状随场景变化","Adaptive Pointer Shapes"),(SOUNDS,"动物音效","Animal Sounds"),(BAKED,"使用本地烘焙数据（低 CPU）","Use Local Baked Frames (Low CPU)"),(STARTUP,"开机静默自启","Launch Silently at Login"),(UPDATES,"更新提醒","Update Notifications"),(ENHANCED,"互动增强（实验）","Enhanced Interactions (Experimental)"),(CLOSE,"关闭","Close")]{set_text(h,id,tr(en,zh,eng));}
    let labels=[tr(en,"紧密跟随","Tight Follow"),tr(en,"坐姿后直接跟随","Follow Directly After Sitting"),tr(en,"趴姿后直接跟随","Follow Directly After Lying"),tr(en,"睡醒后跳过伸展和慢追","Skip Stretch and Slow Follow on Wake"),tr(en,"停步后就近休息","Rest Nearby After Stopping"),tr(en,"眩晕转圈时继续跟随","Keep Following While Dizzy"),tr(en,"三花德文加快下板","Devon Leaves the Board Faster")];
    for(i,t)in labels.iter().enumerate(){set_text(h,TIGHT_FIRST+i as i32,t);}
    combo(h,LANGUAGE,&["简体中文","English"]);combo(h,COAT,if en{&COAT_EN}else{&COAT_ZH});combo(h,SIZE,&[tr(en,"小","Small"),tr(en,"中","Medium"),tr(en,"大","Large")]);combo(h,POINTER,&[tr(en,"激光光标","Laser Cursor"),tr(en,"系统指针","System Pointer"),tr(en,"系统指针和红点","System Pointer and Laser Dot")]);combo(h,RATE,&[tr(en,"自动高刷（推荐）","Auto High Refresh (Recommended)"),tr(en,"60 FPS（低占用）","60 FPS (Low CPU)"),tr(en,"30 FPS（极省电）","30 FPS (Battery Saver)")]);self.populated=true;self.english=en;
@@ -87,7 +87,7 @@ impl SettingsDialog {
   for(id,on)in (TIGHT_FIRST..=TIGHT_LAST).zip(s.tight_options()){check(h,id,on);EnableWindow(GetDlgItem(h,id),(s.tight_available()&&(id==TIGHT_FIRST||s.tight_follow)) as i32);}
   SendDlgItemMessageW(h,OPACITY,TBM_SETPOS,1,isize::from(s.opacity.clamp(10,100)));set_text(h,OPACITY_TEXT,&format!("{}%",s.opacity.clamp(10,100)));
   check(h,SHAPES,s.shapes);EnableWindow(GetDlgItem(h,SHAPES),if s.pointer==PointerMode::Laser{1}else{0});check(h,SOUNDS,s.sounds);check(h,BAKED,s.baked);check(h,STARTUP,startup);
-  check(h,UPDATES,s.updates);EnableWindow(GetDlgItem(h,UPDATES),1);
+  check(h,UPDATES,s.updates);check(h,ENHANCED,s.enhanced_interaction);EnableWindow(GetDlgItem(h,UPDATES),1);
   set_text(h,PAUSE,if paused{tr(en,"恢复","Resume")}else{tr(en,"暂停","Pause")});let desc=if hint.is_empty(){tr(en,"更改即时生效；独立版配置与旧版分离。","Changes apply instantly; Rust settings are separate.")}else{hint};set_text(h,HINT,desc);
   SetWindowLongPtrW(h,DWLP_USER,0);
  }}

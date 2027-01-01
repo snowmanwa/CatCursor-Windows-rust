@@ -38,24 +38,26 @@ fn refresh_draft(draft:&mut Settings,old:&Settings,new:&Settings,live:&LiveDraft
  // replace staged preference edits. While Apply is in flight, even an edit
  // back to the old applied value counts as a new draft until its ACK arrives.
  if !pref_pending{macro_rules! adopt{($($f:ident),+)=>{$(if draft.$f==old.$f{draft.$f=new.$f;})+}}
-  adopt!(shapes,sounds,baked,updates,english,rate,auto_quiet,tight_follow,tight_sit,tight_prone,tight_wake,tight_rest,tight_dizzy,tight_board);
+  adopt!(shapes,sounds,baked,updates,english,rate,auto_quiet,tight_follow,tight_sit,tight_prone,tight_wake,tight_rest,tight_dizzy,tight_board,enhanced_interaction);
  }
  for w in 1..=4{if !live.waiting(w){set_appearance(draft,w,appearance_value(new,w).unwrap());}}
 }
 // Packed, bounded value only; never a pointer received through WM_APP.
 pub fn encode_apply(s:&Settings)->isize{
- let z=match s.size{55=>0,116=>2,_=>1}; let mut v=u32::from(s.coat.min((COAT_COUNT-1) as u8))|(z<<4)|(u32::from(s.opacity.clamp(10,100))<<6)|((s.pointer as u32)<<13);
- for(bit,b)in[(15,s.shapes),(16,s.sounds),(17,s.baked),(18,s.updates),(19,s.english),(22,s.auto_quiet)]{v|=u32::from(b)<<bit}
+ let z=match s.size{55=>0,116=>2,_=>1}; let mut v=u64::from(s.coat.min((COAT_COUNT-1) as u8))|(z<<4)|(u64::from(s.opacity.clamp(10,100))<<6)|((s.pointer as u64)<<13);
+ for(bit,b)in[(15,s.shapes),(16,s.sounds),(17,s.baked),(18,s.updates),(19,s.english),(22,s.auto_quiet)]{v|=u64::from(b)<<bit}
  // Bit 30 marks the extended, bounded settings payload. Legacy messages
  // retain the existing default values for the new settings.
- for(i,on)in s.tight_options().iter().enumerate(){v|=u32::from(*on)<<(23+i);}
- (v|((s.rate as u32)<<20)|(1<<30))as isize
+ for(i,on)in s.tight_options().iter().enumerate(){v|=u64::from(*on)<<(23+i);}
+ // Bit 32 is the opt-in interaction flag. All existing payloads decode as disabled;
+ // keep bit 31 reserved and reject every other unrecognized bit. Windows builds are x64/ARM64.
+ (v|((s.rate as u64)<<20)|(1<<30)|(u64::from(s.enhanced_interaction)<<32))as isize
 }
 pub fn decode_apply(raw:isize)->Option<Settings>{
- let v=u32::try_from(raw).ok()?;if v&!0x7fffffff!=0 || (v&(1<<30)==0 && v&!0x7fffff!=0){return None}
+ let v=u64::try_from(raw).ok()?;if v&!0x17fffffff!=0 || (v&(1<<30)==0 && v&!0x7fffff!=0){return None}
  let coat=(v&15)as u8;let size=match(v>>4)&3{0=>55,1=>78,2=>116,_=>return None};let opacity=((v>>6)&127)as u8;let ptr=((v>>13)&3)as i32;let rate=((v>>20)&3)as i32;if usize::from(coat)>=COAT_COUNT||!(10..=100).contains(&opacity)||ptr>2||rate>2{return None}
- let mut s=Settings::default();s.coat=coat;s.size=size;s.opacity=opacity;s.pointer=PointerMode::from_index(ptr);s.rate=RateMode::from_index(rate);let bit=|n:u32| (v&(1u32<<n))!=0u32;
- s.shapes=bit(15);s.sounds=bit(16);s.baked=bit(17);s.updates=bit(18);s.english=bit(19);s.auto_quiet=bit(22);if bit(30){for i in 0..7{s.set_tight_option(i,bit(23+i as u32));}}Some(s)
+ let mut s=Settings::default();s.coat=coat;s.size=size;s.opacity=opacity;s.pointer=PointerMode::from_index(ptr);s.rate=RateMode::from_index(rate);let bit=|n:u32| (v&(1u64<<n))!=0u64;
+ s.shapes=bit(15);s.sounds=bit(16);s.baked=bit(17);s.updates=bit(18);s.english=bit(19);s.auto_quiet=bit(22);if bit(30){for i in 0..7{s.set_tight_option(i,bit(23+i as u32));}s.enhanced_interaction=bit(32);}Some(s)
 }
 const MAIN:&str="CatCursorRust.ModernSettings.v4";const PANEL:&str="CatCursorRust.ModernSettings.Panel.v4";
 pub const CARD_FIRST:i32=2100;pub const POINTER_FIRST:i32=2120;pub const SIZE_FIRST:i32=2130;pub const RATE_FIRST:i32=2140;
@@ -63,7 +65,8 @@ pub const OPACITY_ID:i32=2150;pub const SHAPES_ID:i32=2160;pub const SOUNDS_ID:i
 pub const LANGUAGE_ID:i32=2170;pub const RESET_ID:i32=2171;pub const APPLY_ID:i32=2172;pub const PREVIEW_ID:i32=2173;pub const PAUSE_ID:i32=2174;
 pub const CARD_LAST:i32=CARD_FIRST+COAT_COUNT as i32-1;
 pub const TIGHT_FIRST:i32=2180;pub const TIGHT_LAST:i32=TIGHT_FIRST+6;
-const TOGGLES:[i32;6]=[SHAPES_ID,SOUNDS_ID,BAKED_ID,QUIET_ID,STARTUP_ID,UPDATES_ID];
+pub const ENHANCED_ID:i32=2166;
+const TOGGLES:[i32;7]=[SHAPES_ID,SOUNDS_ID,BAKED_ID,QUIET_ID,STARTUP_ID,UPDATES_ID,ENHANCED_ID];
 const WS_CHILD:u32=0x40000000;const WS_VISIBLE:u32=0x10000000;const WS_TABSTOP:u32=0x10000;const WS_CLIPCHILDREN:u32=0x02000000;const WS_VSCROLL:u32=0x00200000;const GWLP_USERDATA:i32=-21;
 // Move all controls without synchronous drawing or copying stale client bits.
 const LAYOUT_MOVE_FLAGS:u32=0x4|0x10|0x8|0x100; // NOZORDER | NOACTIVATE | NOREDRAW | NOCOPYBITS
@@ -361,8 +364,8 @@ impl State{
    self.tr("眩晕转圈时继续跟随","Keep Following While Dizzy"),
    self.tr("三花德文加快下板","Devon Leaves the Board Faster")
   ][(id-TIGHT_FIRST) as usize].into(),
-  UPDATES_ID=>self.tr("更新提醒","Update notifications").into(),RESET_ID=>self.tr("恢复默认","Reset defaults").into(),APPLY_ID=>if self.save_failed&&preferences_equal(&self.draft,&self.applied){self.tr("重试保存","Retry save").into()}else{self.tr("应用","Apply").into()},PREVIEW_ID=>self.tr("试听音效","Test sound").into(),PAUSE_ID=>if self.paused{self.tr("恢复","Resume").into()}else{self.tr("暂停","Pause").into()},_=>String::new()}}
- fn on(&self,id:i32)->bool{match id{CARD_FIRST..=CARD_LAST=>self.draft.coat as i32==id-CARD_FIRST,POINTER_FIRST..=2122=>self.draft.pointer as i32==id-POINTER_FIRST,SIZE_FIRST..=2132=>id==SIZE_FIRST+match self.draft.size{55=>0,116=>2,_=>1},RATE_FIRST..=2142=>self.draft.rate as i32==id-RATE_FIRST,SHAPES_ID=>self.draft.shapes,SOUNDS_ID=>self.draft.sounds,BAKED_ID=>self.draft.baked,QUIET_ID=>self.draft.auto_quiet,STARTUP_ID=>self.startup_draft,UPDATES_ID=>self.draft.updates,TIGHT_FIRST..=TIGHT_LAST=>self.draft.tight_options()[(id-TIGHT_FIRST)as usize],_=>false}}
+  ENHANCED_ID=>self.tr("互动增强（实验）","Enhanced interactions (experimental)").into(),UPDATES_ID=>self.tr("更新提醒","Update notifications").into(),RESET_ID=>self.tr("恢复默认","Reset defaults").into(),APPLY_ID=>if self.save_failed&&preferences_equal(&self.draft,&self.applied){self.tr("重试保存","Retry save").into()}else{self.tr("应用","Apply").into()},PREVIEW_ID=>self.tr("试听音效","Test sound").into(),PAUSE_ID=>if self.paused{self.tr("恢复","Resume").into()}else{self.tr("暂停","Pause").into()},_=>String::new()}}
+ fn on(&self,id:i32)->bool{match id{CARD_FIRST..=CARD_LAST=>self.draft.coat as i32==id-CARD_FIRST,POINTER_FIRST..=2122=>self.draft.pointer as i32==id-POINTER_FIRST,SIZE_FIRST..=2132=>id==SIZE_FIRST+match self.draft.size{55=>0,116=>2,_=>1},RATE_FIRST..=2142=>self.draft.rate as i32==id-RATE_FIRST,SHAPES_ID=>self.draft.shapes,SOUNDS_ID=>self.draft.sounds,BAKED_ID=>self.draft.baked,QUIET_ID=>self.draft.auto_quiet,STARTUP_ID=>self.startup_draft,UPDATES_ID=>self.draft.updates,ENHANCED_ID=>self.draft.enhanced_interaction,TIGHT_FIRST..=TIGHT_LAST=>self.draft.tight_options()[(id-TIGHT_FIRST)as usize],_=>false}}
  fn access_name(&self,id:i32)->String{
   let label=if id==OPACITY_ID{self.tr("透明度","Opacity").into()}else{self.label(id)};
   // The owner's painted text remains unchanged. Supply the native control name
@@ -468,7 +471,7 @@ impl State{
  unsafe fn scroll_msg(&mut self,code:usize){let old=self.scroll;let mut s=ScrollInfo{size:std::mem::size_of::<ScrollInfo>()as u32,mask:0x10,min:0,max:0,page:0,pos:0,track:0};GetScrollInfo(self.panel,1,&mut s);let n=match code&0xffff{0=>old-28,1=>old+28,2=>old-self.view_h+32,3=>old+self.view_h-32,4|5=>s.track,6=>0,7=>self.scroll_max,_=>old};self.scroll_to(n);}
  unsafe fn button(&mut self,id:i32,notify:u16){if id==LANGUAGE_ID&&notify==1{self.draft.english=SendMessageW(self.child(id),0x147,0,0)==1;self.sync();return}if notify!=0{return}
   match id{CARD_FIRST..=CARD_LAST=>{self.live_change(1,(id-CARD_FIRST)as isize);return},POINTER_FIRST..=2122=>{self.live_change(4,(id-POINTER_FIRST)as isize);return},SIZE_FIRST..=2132=>{self.live_change(2,[55,78,116][(id-SIZE_FIRST)as usize]);return},RATE_FIRST..=2142=>self.draft.rate=RateMode::from_index(id-RATE_FIRST),
-  SHAPES_ID if self.draft.pointer==PointerMode::Laser=>self.draft.shapes=!self.draft.shapes,SOUNDS_ID=>self.draft.sounds=!self.draft.sounds,BAKED_ID=>self.draft.baked=!self.draft.baked,QUIET_ID=>self.draft.auto_quiet=!self.draft.auto_quiet,STARTUP_ID=>self.startup_draft=!self.startup_draft,UPDATES_ID=>self.draft.updates=!self.draft.updates,
+  SHAPES_ID if self.draft.pointer==PointerMode::Laser=>self.draft.shapes=!self.draft.shapes,SOUNDS_ID=>self.draft.sounds=!self.draft.sounds,BAKED_ID=>self.draft.baked=!self.draft.baked,QUIET_ID=>self.draft.auto_quiet=!self.draft.auto_quiet,STARTUP_ID=>self.startup_draft=!self.startup_draft,UPDATES_ID=>self.draft.updates=!self.draft.updates,ENHANCED_ID=>self.draft.enhanced_interaction=!self.draft.enhanced_interaction,
   TIGHT_FIRST..=TIGHT_LAST if self.draft.tight_available()&&(id==TIGHT_FIRST||self.draft.tight_follow)=>{let i=(id-TIGHT_FIRST)as usize;self.draft.set_tight_option(i,!self.draft.tight_options()[i]);},
   RESET_ID=>{let defaults=Settings::default();self.action_failed=false;let mut any_failed=false;for w in 1..=4{self.live_change(w,appearance_value(&defaults,w).unwrap());any_failed|=self.action_failed;}self.action_failed=any_failed;copy_preferences(&mut self.draft,&defaults);self.startup_draft=false;},
   APPLY_ID=>{
@@ -730,7 +733,7 @@ impl SettingsWindow{
  assert_eq!(glass_pixel(0xffffff,0),0);assert_eq!(glass_pixel(0,0xffffff),0xff000000);assert_eq!(glass_pixel(0xffffff,0xffffff),0xffffffff);
  for a in [A_BASE,A_SURFACE,A_CARD,A_BORDER,A_SELECTED,A_STATUS,255]{let q=glass_pixel(0x00abcdef,alpha_color(a));assert_eq!(q>>24,a);assert!((q&255)<=a&&((q>>8)&255)<=a&&((q>>16)&255)<=a);}
  assert!(A_SURFACE>0&&A_SURFACE<200&&A_CARD<220&&A_SELECTED<230&&A_STATUS<220);
-}#[test]fn layout_repaint_is_deferred_and_covers_children(){assert_eq!(LAYOUT_MOVE_FLAGS&0x11c,0x11c);assert_eq!(LAYOUT_INVALIDATE_FLAGS&0x481,0x481);assert_eq!(LAYOUT_INVALIDATE_FLAGS&(0x100|0x200),0);}#[test]fn packed_roundtrip_and_invalid_inputs(){for c in 0..COAT_COUNT as u8{for size in [55,78,116]{for o in [10,55,100]{let mut s=Settings::default();s.coat=c;s.size=size;s.opacity=o;s.pointer=PointerMode::SystemDot;s.rate=RateMode::Fps30;s.auto_quiet=false;s.english=true;s.tight_follow=true;s.tight_sit=false;s.tight_prone=false;s.tight_wake=false;s.tight_rest=true;s.tight_dizzy=true;s.tight_board=true;assert_eq!(decode_apply(encode_apply(&s)),Some(s));}}}assert_eq!(decode_apply(encode_apply(&Settings::default())&0x7fffff),Some(Settings::default()));assert!(decode_apply(-1).is_none());assert!(decode_apply(1isize<<31).is_none());assert!(decode_apply(1<<23).is_none());assert!(decode_apply(0).is_none());}}
+}#[test]fn layout_repaint_is_deferred_and_covers_children(){assert_eq!(LAYOUT_MOVE_FLAGS&0x11c,0x11c);assert_eq!(LAYOUT_INVALIDATE_FLAGS&0x481,0x481);assert_eq!(LAYOUT_INVALIDATE_FLAGS&(0x100|0x200),0);}#[test]fn packed_roundtrip_and_invalid_inputs(){for c in 0..COAT_COUNT as u8{for size in [55,78,116]{for o in [10,55,100]{let mut s=Settings::default();s.coat=c;s.size=size;s.opacity=o;s.pointer=PointerMode::SystemDot;s.rate=RateMode::Fps30;s.auto_quiet=false;s.english=true;s.tight_follow=true;s.tight_sit=false;s.tight_prone=false;s.tight_wake=false;s.tight_rest=true;s.tight_dizzy=true;s.tight_board=true;s.enhanced_interaction=true;assert_eq!(decode_apply(encode_apply(&s)),Some(s));}}}assert_eq!(decode_apply(encode_apply(&Settings::default())&0x7fffff),Some(Settings::default()));assert!(decode_apply(-1).is_none());assert!(decode_apply(1isize<<31).is_none());assert!(decode_apply(1isize<<32).is_none());assert!(decode_apply(1isize<<33).is_none());assert!(decode_apply(1<<23).is_none());assert!(decode_apply(0).is_none());}}
 
 #[cfg(test)]mod live_settings_tests{
  use super::*;

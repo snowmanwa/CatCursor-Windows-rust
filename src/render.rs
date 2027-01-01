@@ -22,6 +22,7 @@ pub(crate) fn dib_extent(request:(u32,u32),previous:Option<(u32,u32)>,exact:bool
 #[derive(Clone,Debug)]
 pub struct Frame {pub width:u32,pub height:u32,pub x:i32,pub y:i32,pub pixels:Vec<u8>,edge:Vec<(f32,f32)>,top:f32}
 impl Frame{
+ pub(crate) fn placement_geometry(&self)->(&[(f32,f32)],f32){(&self.edge,self.top)}
  /// Retained heap cost for the raster and collision outline, excluding bounded LRU bookkeeping.
  pub(crate) fn allocated_bytes(&self)->usize{self.pixels.capacity().saturating_add(self.edge.capacity().saturating_mul(std::mem::size_of::<(f32,f32)>())).saturating_add(std::mem::size_of::<Self>()).saturating_add(2*std::mem::size_of::<usize>())}
  pub fn from_pixels(width:u32,height:u32,x:i32,y:i32,pixels:Vec<u8>)->Result<Self,String>{
