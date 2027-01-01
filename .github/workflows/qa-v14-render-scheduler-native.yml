@@ -1,0 +1,119 @@
+name: v1.4 rendering scheduler independent native QA (never publish)
+on:
+  push:
+    branches: ['qa/v14-render-scheduler-native']
+    paths: ['.github/workflows/qa-v14-render-scheduler-native.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native:
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-2025, arch: x64, target: x86_64-pc-windows-msvc}
+          - {os: windows-11-arm, arch: arm64, target: aarch64-pc-windows-msvc}
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+      ARCH: ${{ matrix.arch }}
+      PRODUCT: 6c07e7a409ee0e0f8ef413ecee899b2f26d736dd
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Native exact product source build and binary proof
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse 'v1.3.0^{commit}').Trim() -ne '64373b1ba99581bf34964a45234b0db642bc57a2'){throw 'baseline tag mismatch'}
+          git diff --exit-code $env:PRODUCT HEAD -- src/ Cargo.toml Cargo.lock build.rs resources/ assets/
+          if($LASTEXITCODE){throw 'QA branch product source mismatch'}
+          $changed=@(git diff --name-only 'v1.3.0' $env:PRODUCT)
+          if($changed.Count -ne 3 -or @($changed|Where-Object {$_ -notin @('src/app.rs','src/pet.rs','src/desktop_policy.rs')}).Count -ne 0){throw 'unexpected product scope'}
+          ./tools/init-msvc.ps1 -TargetArch $env:ARCH
+          rustup toolchain install "1.101.0-$env:TARGET" --profile minimal
+          if($LASTEXITCODE){throw 'native toolchain install failed'}
+          $toolchain="+1.101.0-$env:TARGET"
+          $v=rustc $toolchain -vV
+          if(($v|Where-Object {$_ -match '^host: '}) -ne "host: $env:TARGET"){throw 'wrong native compiler'}
+          cargo $toolchain build --release --locked --target $env:TARGET --bin CatCursorRust
+          if($LASTEXITCODE){throw 'native build failed'}
+          New-Item candidate -ItemType Directory|Out-Null
+          $exe="candidate/ChasePaw-v14-render-scheduler-$env:ARCH.exe"
+          Copy-Item -LiteralPath "target/$env:TARGET/release/CatCursorRust.exe" -Destination $exe
+          $sha=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          @("source_commit=$env:PRODUCT","architecture=$env:ARCH","target=$env:TARGET","filename=$(Split-Path -Leaf $exe)","sha256=$sha","bytes=$((Get-Item $exe).Length)","cargo build --release --locked --target $env:TARGET --bin CatCursorRust")+$v|Set-Content -Encoding ASCII candidate/build-proof.txt
+          Get-Content candidate/build-proof.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v14-render-scheduler-exe-${{ matrix.arch }}
+          path: candidate/
+          if-no-files-found: error
+      - name: Actual native positions, visible crop SHA, fallback and adaptive scheduler tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          ./tools/init-msvc.ps1 -TargetArch $env:ARCH
+          $toolchain="+1.101.0-$env:TARGET"
+          cargo $toolchain test --release --locked --target $env:TARGET --bin CatCursorRust desktop_policy::tests -- --nocapture --test-threads=1 2>&1|Tee-Object scheduler-tests.log
+          if($LASTEXITCODE){throw 'adaptive/quiet/timing logic failed'}
+          cargo $toolchain test --release --locked --target $env:TARGET --bin CatCursorRust dib_native_tests -- --nocapture --test-threads=1 2>&1|Tee-Object dib-native-tests.log
+          if($LASTEXITCODE){throw 'native layered window regression failed'}
+          if(!(Select-String -SimpleMatch 'POSITION_NATIVE_PROOF samples=270' dib-native-tests.log)){throw 'actual native position parity evidence absent'}
+          cargo $toolchain test --release --locked --target $env:TARGET --bin CatCursorRust motion::tests:: -- --nocapture --test-threads=1 2>&1|Tee-Object motion-tests.log
+          if($LASTEXITCODE){throw 'existing motion tests failed'}
+      - name: Same x64 host previous exact release and earlier exact baked cache (no new bake)
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory -Path baseline|Out-Null
+          curl.exe -fLsS --retry 2 'https://github.com/snowmanwa/ChasePaw/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-x64.exe' -o baseline/ChasePaw-v1.3.0-Windows-x64.exe
+          if($LASTEXITCODE -ne 0 -or (Get-Item baseline/ChasePaw-v1.3.0-Windows-x64.exe).Length -ne 5733888 -or (Get-FileHash baseline/ChasePaw-v1.3.0-Windows-x64.exe).Hash.ToLowerInvariant() -ne '9704f8870d34f4cd6d8ea6c20d811417ed08230248c859a66bb07e2c327341fe'){throw 'exact published baseline unavailable'}
+          @'
+          import io,hashlib,zipfile,subprocess,pathlib as P,os,struct
+          def sha(b): return hashlib.sha256(b).hexdigest()
+          zdata=subprocess.check_output(['gh','api',f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts/18414223625/zip"])
+          assert sha(zdata)=='c7edf7305c4a5c5e5dfe2f10367cb15ce868bc38b06f4205de7a5370a54672e0'
+          with zipfile.ZipFile(io.BytesIO(zdata)) as z:
+            assert z.testzip() is None
+            n=[x for x in z.namelist() if x.endswith('cat-0-3fd8f5c28f5c28f6.ccrp')]
+            assert len(n)==1
+            cache=z.read(n[0]);assert len(cache)==28820844 and sha(cache)=='833a27e6be5e7fa0a3264a90d0f23c7e907a9cddc7d9e7b6480e0458aa95c810'
+            assert cache[:8]==b'CCRP0009' and struct.unpack_from('<IQI',cache,8)==(0,0x3fd8f5c28f5c28f6,5192)
+            assert cache[24:88]==b'ee308dd4f1e6eba407d1772a8059b5c6f21d306ec557a9655b1f90bc3854894f'
+            P.Path('baseline/seed.ccrp').write_bytes(cache)
+            print('REUSED EXACT REAL WARM CACHE',len(cache),sha(cache))
+          '@ | Set-Content verify-seed.py
+          python verify-seed.py
+          if($LASTEXITCODE){throw 'warm seed identity gate failed'}
+          git checkout 2db91a079b46cd8f24af2827c13d00fc72de0675 -- qa/v101/warm-long-driver.cs
+          if($LASTEXITCODE){throw 'previous owned-normal-motion harness not available'}
+          $tokens=$null;$errs=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path qa/v14-render/same-host-ab.ps1).Path,[ref]$tokens,[ref]$errs)
+          if(@($errs).Count){$errs|Format-List;throw 'AB PowerShell parser failed'}
+          $exe="candidate/ChasePaw-v14-render-scheduler-x64.exe";$sha=(Get-FileHash $exe).Hash.ToLowerInvariant()
+          ./qa/v14-render/same-host-ab.ps1 -Baseline baseline/ChasePaw-v1.3.0-Windows-x64.exe -Candidate $exe -CandidateSha $sha -SeedCache baseline/seed.ccrp -OutDir ab-proof
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v14-render-scheduler-proof-${{ matrix.arch }}
+          path: |
+            scheduler-tests.log
+            dib-native-tests.log
+            motion-tests.log
+            candidate/build-proof.txt
+            ab-proof/all-results.json
+            ab-proof/**/result.json
+            ab-proof/**/benchmark.txt
+            ab-proof/**/samples.csv
+          if-no-files-found: warn
