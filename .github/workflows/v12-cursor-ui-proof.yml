@@ -1,0 +1,79 @@
+name: v1.2 fourth cursor mode settings proof (QA only)
+on:
+  push:
+    branches: ['dev/v1.2-cursor-ui']
+    paths: ['src/config.rs', 'src/settings_ui.rs', 'src/modern_settings.rs', '.github/workflows/v12-cursor-ui-proof.yml']
+permissions:
+  contents: read
+jobs:
+  config:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify all current config tests and independently compile old parser
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir evidence
+          git rev-parse HEAD > evidence/source.txt
+          rustc --version --verbose | tee evidence/toolchain.txt
+          sha256sum src/config.rs src/settings_ui.rs src/modern_settings.rs | tee evidence/source-sha256.txt
+          rustc --edition=2021 --test src/config.rs -o evidence/config-tests
+          evidence/config-tests --test-threads=1 | tee evidence/config.log
+          git show b85b79dfb9852560ae0c005215dededdd64bb214:src/config.rs > evidence/old_config.rs
+          cat > evidence/old_parser_check.rs <<'RS'
+          #[allow(dead_code)]
+          #[path="old_config.rs"] mod old;
+          fn main(){
+            use old::{PointerMode,Settings};
+            assert_eq!(Settings::parse("pointer=3\npointer_theme_schema=1\n").pointer,PointerMode::System);
+            for (i,p) in [PointerMode::Laser,PointerMode::System,PointerMode::SystemDot].into_iter().enumerate(){
+              assert_eq!(Settings::parse(&format!("pointer={i}\npointer_theme_schema=1\n")).pointer,p);
+            }
+            println!("PASS independently compiled v1.1 legacy parser: old 0/1/2 unchanged; new 3 falls back to System");
+          }
+          RS
+          rustc --edition=2021 evidence/old_parser_check.rs -o evidence/old-parser
+          evidence/old-parser | tee evidence/old-parser.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v12-cursor-config-proof
+          path: |
+            evidence/*.txt
+            evidence/*.log
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile actual Win32 UI module and run new and existing contracts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          New-Item -ItemType Directory evidence|Out-Null
+          (git rev-parse HEAD).Trim()|Set-Content evidence/source.txt
+          ./qa/v092/init-msvc.ps1 -TargetArch x64
+          rustc --version --verbose|Tee-Object evidence/toolchain.txt
+          Get-FileHash src/config.rs,src/settings_ui.rs,src/modern_settings.rs|ConvertTo-Json|Set-Content evidence/source-sha256.json
+          $target='x86_64-pc-windows-msvc'
+          foreach($test in @('v12_','modern_settings::tests','modern_settings::live_settings_tests','modern_settings::v101_settings_tests','settings_ui::tests')){
+            $filename=$test.Replace('::','-')+'.log'
+            cargo test --locked --release --target $target --bin CatCursorRust $test -- --test-threads=1 2>&1|Tee-Object "evidence/$filename"
+            if($LASTEXITCODE -ne 0){throw "Failed $test"}
+          }
+          if(!(Select-String -Path evidence/v12_.log -Pattern 'test result: ok. 6 passed; 0 failed')){throw 'New six-contract suite proof missing'}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v12-cursor-native-ui-contracts
+          path: |
+            evidence/*.txt
+            evidence/*.log
+            evidence/*.json
