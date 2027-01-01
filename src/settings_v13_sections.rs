@@ -11,6 +11,8 @@ const BAKED_ID: i32 = 2162;
 const STARTUP_ID: i32 = 2164;
 const UPDATES_ID: i32 = 2165;
 const TIGHT_FIRST: i32 = 2180;
+const CACHE_LIVE_ID:i32=2230;const CACHE_INSTANT_ID:i32=2231;
+const EXTRA_FIRST:i32=2232;const EXTRA_LAST:i32=2238;
 
 // ENHANCED (2166), SOUNDS (2161), and QUIET (2163) live in the common
 // footer, which is always reachable. Their pages have read-only explanations.
@@ -175,6 +177,24 @@ pub fn interaction_layout(panel_w: i32) -> PageLayout {
     ));
     b.end_card();
 
+    b.begin_card(("新增互动 · 可选实验", "New opt-in interactions"));
+    b.note(("以下各项默认关闭，点击应用后生效。不改变旧动作及系统指针设置。","All options below are off by default. Select Apply. Existing actions and system pointer settings are preserved."));
+    b.toggle(EXTRA_FIRST, false);
+    b.note(("快捷键 Ctrl+Alt+P。若被其他软件占用，会报告失败。","Ctrl+Alt+P. A conflict with another program is reported."));
+    b.toggle(EXTRA_FIRST+1, false);
+    b.note(("Windows 10 2004 及以上支持的捕获接口；不能防止所有录屏或相机拍摄。","Supported capture APIs on Windows 10 2004 or newer. Not protection from all capture methods or cameras."));
+    b.toggle(EXTRA_FIRST+2, false);
+    b.note(("仅普通系统指针模式、猫系主题关闭时显示弹性逗猫棒。不会移动点击位置。","Elastic wand appears only in System pointer mode with the cursor theme off. Click hotspot is unchanged."));
+    b.toggle(EXTRA_FIRST+3, false);
+    b.note(("爪印仅在能从真实步态得到落脚点时生成，数量和存活时间有限。","Prints appear at actual supported gait contacts; their count and lifetime are bounded."));
+    b.toggle(EXTRA_FIRST+4, false);
+    b.note(("黑猫原创蓄力扑、舔爪、追尾、扒墙动作实验；尚未适配其他宠物。","Experimental original pounce, groom, tail chase and wall scratch for the black cat; other pets are not yet supported."));
+    b.toggle(EXTRA_FIRST+5, false);
+    b.note(("增强文字及候选框避让；不读取文本、键盘内容或剪贴板。","Additional text and candidate-window avoidance. Reads no text, key content or clipboard."));
+    b.toggle(EXTRA_LAST, false);
+    b.note(("区别可识别的拖拽情境；无法确定时保留普通行为。","Distinguishes detectable drag contexts. Unknown contexts retain the normal behavior."));
+    b.end_card();
+
     b.begin_card(("紧密跟随", "Tight follow"));
     b.note((ROLES_NOTE_ZH, ROLES_NOTE_EN));
     b.toggle(TIGHT_FIRST, false);
@@ -217,10 +237,14 @@ pub fn performance_layout(panel_w: i32) -> PageLayout {
             b.y += if b.cw < 170 { 84 } else { 66 };
         }
     }
+    for (title,field) in [(("活跃帧间隔 P95","Active frame interval P95"),DynamicField::FrameP95),(("最大活跃帧间隔","Maximum active frame interval"),DynamicField::FrameMax)]{
+        let y=b.y;b.metric(b.x,y,b.cw,title,field,32);b.y+=(if b.cw<170{44}else{26})+2+32+8;
+    }
     let value_h = if b.cw < 290 { 72 } else { 52 };
     for (title, field) in [
         (("渲染模式 · 已应用", "Applied render mode"), DynamicField::RenderMode),
         (("当前运行 / 缓存状态", "Runtime / cache status"), DynamicField::CacheStatus),
+        (("本地缓存磁盘状态","Disk cache status"),DynamicField::DiskCacheStatus),
     ] {
         let y = b.y;
         b.metric(b.x, y, b.cw, title, field, value_h);
@@ -247,10 +271,13 @@ pub fn performance_layout(panel_w: i32) -> PageLayout {
             b.y += 44;
         }
     }
-    b.toggle(BAKED_ID, false);
+    b.label(("缓存模式","Cache mode"));
+    for id in [CACHE_LIVE_ID,BAKED_ID,CACHE_INSTANT_ID]{
+        b.out.controls.push((id,DipRect::new(b.x,b.y,b.cw,44)));b.y+=48;
+    }
     b.note((
-        "关闭缓存使用实时渲染；开启后优先使用本地烘焙帧。帧烘焙缓存的 16 MiB 是内存预算，不是程序实际内存占用上限。",
-        "Off uses live rendering; On uses local baked frames when available. The baked-frame memory budget is 16 MiB, not the application's total memory limit.",
+        "实时不落盘；完整烘焙预生成当前规格；即时缓存按需生成及复用帧。16 MiB 是热缓存预算，不是程序实际内存上限。",
+        "Live does not write cached frames. Full bake prepares the selected size and coat. On demand stores and reuses frames as needed. 16 MiB is the hot frame budget, not total app memory limit.",
     ));
     b.note((
         "此页不提供缓存清理或线程数调节。",
@@ -315,15 +342,15 @@ mod tests {
             let a = interaction_layout(w);
             let b = performance_layout(w);
             assert_eq!(a.controls.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-                (2180..=2186).collect::<Vec<_>>());
+                (2232..=2238).chain(2180..=2186).collect::<Vec<_>>());
             assert_eq!(b.controls.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-                vec![2140, 2141, 2142, 2162, 2164, 2165]);
+                vec![2140, 2141, 2142, 2230, 2162, 2231, 2164, 2165]);
             for p in [&a, &b] {
                 assert!(!p.controls.iter().any(|(id, _)| [2161, 2163, 2166].contains(id)));
             }
             assert_eq!(a.dynamic.len(), 0);
-            assert_eq!(b.dynamic.len(), 5);
-            let mut fields = [false; 5];
+            assert_eq!(b.dynamic.len(), 8);
+            let mut fields = [false; 8];
             for (f, _) in b.dynamic {
                 let i = match f {
                     DynamicField::Fps => 0,
@@ -331,6 +358,9 @@ mod tests {
                     DynamicField::WorkingSet => 2,
                     DynamicField::RenderMode => 3,
                     DynamicField::CacheStatus => 4,
+                    DynamicField::FrameP95 => 5,
+                    DynamicField::FrameMax => 6,
+                    DynamicField::DiskCacheStatus => 7,
                     _ => panic!("unexpected field"),
                 };
                 assert!(!fields[i]);
