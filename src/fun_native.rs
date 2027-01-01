@@ -182,3 +182,28 @@ fn draw_print(p:&mut tiny_skia::Pixmap,x:f32,y:f32,scale:f32,a:u8){
  let s=scale.min(2.0);let rgba=[116,91,77,a];disk(p,x,y+1.2*s,3.6*s,rgba);
  for (dx,dy) in [(-4.,-3.),(-1.5,-5.),(1.5,-5.),(4.,-3.)]{disk(p,x+dx*s,y+dy*s,1.8*s,rgba);}
 }
+
+#[cfg(test)]mod real_native_tests{
+ use super::*;
+ #[test]fn real_bounded_overlays_registration_and_capture_readback(){
+  let h=host::Host::new(true).expect("native test host");let mut x=NativeExtras::new(h.control);let mut s=Settings::default();
+  s.pause_hotkey=true;let errors=x.reconcile(&mut s,&[h.cat,h.yarn]);
+  if s.pause_hotkey{assert!(errors.is_empty());assert!(x.pause_hotkey_registered());let mut second=NativeExtras::new(h.cat);let mut s2=Settings::default();s2.pause_hotkey=true;assert!(!second.reconcile(&mut s2,&[h.cat,h.yarn]).is_empty());assert!(!s2.pause_hotkey);println!("HOTKEY actual RegisterHotKey and conflict rejection PASS");}
+  else{assert!(!errors.is_empty());println!("UNTESTED hotkey success (host already reserved): {errors:?}");}
+  s.pause_hotkey=false;assert!(x.reconcile(&mut s,&[h.cat,h.yarn]).is_empty());assert!(!x.pause_hotkey_registered());
+  s.hide_capture=true;let errors=x.reconcile(&mut s,&[h.cat,h.yarn]);
+  if s.hide_capture{assert!(errors.is_empty());assert_eq!(NativeExtras::affinity(h.cat).unwrap(),WDA_EXCLUDEFROMCAPTURE);assert_eq!(NativeExtras::affinity(h.yarn).unwrap(),WDA_EXCLUDEFROMCAPTURE);println!("WDA actual own overlay readback PASS, recorder output not tested");}
+  else{assert!(!errors.is_empty());println!("UNTESTED WDA successful exclusion: {errors:?}");}
+  s.cat_wand=true;let result=x.tick_decorations(&h,&s,(500,500),1.,1./60.,1.,false,None);
+  assert!(result.is_empty(),"{result:?}");
+  let layer=x.wand_layer.as_ref().unwrap();assert_ne!(layer.hwnd as usize,0);
+  #[link(name="user32")]extern "system"{fn GetWindowLongPtrW(w:H,i:i32)->isize;fn SendMessageW(w:H,m:u32,wp:usize,lp:isize)->isize;}
+  let flags=unsafe{GetWindowLongPtrW(layer.hwnd,-20)}as u32;
+  assert_eq!(flags&(0x08000000|0x20|0x80000),0x08000000|0x20|0x80000);
+  assert_eq!(unsafe{SendMessageW(layer.hwnd,0x84,0,0)},-1);
+  if s.hide_capture{assert_eq!(NativeExtras::affinity(layer.hwnd).unwrap(),WDA_EXCLUDEFROMCAPTURE);}
+  s.hide_capture=false;assert!(x.reconcile(&mut s,&[h.cat,h.yarn]).is_empty());if supports_exclusion(){if let Ok(v)=NativeExtras::affinity(h.cat){assert_eq!(v,WDA_NONE)}}
+  s.cat_wand=false;assert!(x.tick_decorations(&h,&s,(500,500),1.1,1./60.,1.,false,None).is_empty());assert!(!x.decorations_active());
+  println!("Native layered decoration, no-activate, hit transparent and teardown PASS");
+ }
+}
