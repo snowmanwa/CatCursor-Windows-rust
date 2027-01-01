@@ -441,13 +441,13 @@ impl App{
  fn input_dpi(&mut self,p:(i32,i32),t:f64)->f64{
   // Monitor geometry is cached until the cursor actually crosses a boundary
   // or WM_DISPLAYCHANGE/resume invalidates it. Avoid querying DPI per packet.
-  if self.input_screen.is_none_or(|q|p.0<q.left||p.0>=q.right||p.1<q.top||p.1>=q.bottom){let sc=crate::pet::screen(p);if self.input_screen.is_some_and(|q|q!=sc){self.cancel_enhanced_input(t);}self.input_screen=Some(sc);}
+  if self.input_screen.is_none_or(|q|p.0<q.left||p.0>=q.right||p.1<q.top||p.1>=q.bottom){let sc=crate::pet::screen(p);if self.input_screen.is_some_and(|q|q!=sc){if self.settings.enhanced_interaction||self.settings.contextual_drag{self.cancel_enhanced_input(t);}else{self.input_context.reset();}}self.input_screen=Some(sc);}
   self.input_screen.map_or(1.,|q|q.dpi)
  }
  fn context_options(&self)->ContextOptions{
   let dpi=self.input_screen.map_or(self.pet.state().dpi,|s|s.dpi);
   ContextOptions{advanced_text:self.settings.advanced_text_avoidance,contextual_drag:self.settings.contextual_drag,
-   theme_active:wants_cursor_theme(&self.settings,self.inactive()),dpi:if dpi.is_finite()&&dpi>0.{(dpi*96.).round().clamp(48.,768.)as u32}else{96}}
+   theme_active:wants_cursor_theme(&self.settings,self.inactive())||theme_journal_pending(self.cursor.theme_recovery_state()),dpi:if dpi.is_finite()&&dpi>0.{(dpi*96.).round().clamp(48.,768.)as u32}else{96}}
  }
  fn context_press_edge(&mut self,was_held:bool,p:(i32,i32),t:f64){
   if !self.settings.contextual_drag{return}
@@ -457,7 +457,7 @@ impl App{
  fn raw_input(&mut self,e:InputEvent,p:(i32,i32),t:f64){
   let context_buttons=self.settings.enhanced_interaction||self.settings.contextual_drag;
   if context_buttons&&e.is_left_or_right_button(){self.refresh_button_policy(t);}
-  let dpi=if context_buttons{self.input_dpi(p,t)}else{1.};
+  let dpi=if context_buttons||self.settings.advanced_text_avoidance{self.input_dpi(p,t)}else{1.};
   let held=self.input.held;
   let f=if self.settings.enhanced_interaction{
    if e!=InputEvent::Move{self.pet.cancel_orbit(t);}
@@ -468,6 +468,7 @@ impl App{
   self.context_press_edge(held,p,t);self.effects(f,t);
  }
  fn poll_input(&mut self,p:(i32,i32),t:f64,probe:bool){
+  if self.settings.advanced_text_avoidance&&!self.settings.enhanced_interaction&&!self.settings.contextual_drag{let _=self.input_dpi(p,t);}
   let held=self.input.held;
   let f=if self.settings.enhanced_interaction{let dpi=self.input_dpi(p,t);let key=if self.input_swapped{2}else{1};self.input.sample_with_context_button_check(p,t,dpi,||(unsafe{host::GetAsyncKeyState(key)})<0)}
    else if self.settings.contextual_drag{let _=self.input_dpi(p,t);let key=if self.input_swapped{2}else{1};self.input.sample_with_button_check(p,||(unsafe{host::GetAsyncKeyState(key)})<0)}
@@ -485,6 +486,9 @@ impl App{
   let Some(p)=p else{self.input_context.reset();return if self.settings.advanced_text_avoidance{
    self.pet.observe_text_context(t,present,crate::text_fade::CursorTextRole::Unavailable)
   }else if self.settings.enhanced_interaction{self.pet.observe_text(t,present)}else{Ok(())};};
+  // The pointer's monitor may lead the pet across a mixed-DPI boundary.
+  // Cache against the actual pointer monitor, not the animation's source.
+  if self.settings.advanced_text_avoidance{let _=self.input_dpi(p,t);}
   let options=self.context_options();
   let bounds=if options.advanced_text{self.pet.visible_context_bounds()}else{None};
   let before=self.input_context.drag_context();
@@ -800,7 +804,16 @@ pub fn entry()->i32{
    app.cancel_enhanced_input(7.1);
    assert!(!app.input.held&&!app.pet.contextual_reach_for_test());
    assert_eq!(app.input_context.drag_context(),DragContext::Ball);
-   println!("NATIVE_APP_CONTEXT production App raw_input/effects/motion handoff: Ball/Text/File/Resize/Ball and cancel; synthetic context evidence, no OS cursor mutation");
+   // Independent advanced text must use the pointer monitor's actual DPI,
+   // never the pet's previous animation screen. A synthetic prior monitor
+   // mismatch clears only context, not existing legacy physical drag state.
+   app.settings.enhanced_interaction=false;app.settings.contextual_drag=false;app.settings.advanced_text_avoidance=true;
+   app.input.set_enhanced(false);app.pet.config(&app.settings).unwrap();
+   app.input_screen=Some(crate::motion::Screen{key:usize::MAX,left:-9000,top:-9000,right:-8990,bottom:-8990,dpi:8.});
+   app.raw_input(InputEvent::LeftDown,p,8.);assert!(app.input.held);
+   assert_eq!(app.context_options().dpi,(crate::pet::screen(p).dpi*96.).round().clamp(48.,768.)as u32);
+   app.raw_input(InputEvent::LeftUp,p,8.1);assert!(!app.input.held);
+   println!("NATIVE_APP_CONTEXT production App raw_input/effects/motion handoff: Ball/Text/File/Resize/Ball and cancel; actual pointer DPI replaces synthetic stale monitor; synthetic context evidence, no OS cursor mutation");
  }
  #[test]fn only_four_appearance_actions(){
   assert!(appearance_action(SettingAction::Coat(0)));assert!(appearance_action(SettingAction::Size(55)));
