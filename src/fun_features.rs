@@ -44,7 +44,7 @@ impl Footprints{
  pub fn sample(&mut self,f:Option<FunFrame>,t:f64){
   self.expire(t);let Some(f)=f else{self.last=None;return};
   if !t.is_finite(){self.reset();return}
-  if self.last.is_some_and(|(id,x,y,s,_)|id==f.id&&s==f.scale&&(x-f.x).hypot(y-f.y)<1.){return}
+  if let Some((id,x,y,s,previous))=self.last{if id==f.id&&s==f.scale&&!f.transient&&(x-f.x).hypot(y-f.y)<(100.*s).max(30.){let translated=previous.map(|mut v|{v.x+=f.x-x;v.y+=f.y-y;v});self.last=Some((id,f.x,f.y,s,translated));return;}}
   let Some(current)=gait_foot_samples(f) else{self.last=None;return};
   self.record(f,current,t);
  }
@@ -60,6 +60,7 @@ impl Footprints{
 #[derive(Default)]pub struct Wand{tip:Option<(f64,f64)>,vel:(f64,f64)}
 impl Wand{
  pub fn reset(&mut self){*self=Self::default();}
+ pub fn tip(&self)->Option<(f64,f64)>{self.tip}
  pub fn tick(&mut self,p:(i32,i32),dt:f64,dpi:f64)->(f64,f64){
   let d=dpi.clamp(0.75,4.);let p=(f64::from(p.0),f64::from(p.1));let target=(p.0+29.*d,p.1+37.*d);
   let Some(mut q)=self.tip else{self.tip=Some(target);return target};
