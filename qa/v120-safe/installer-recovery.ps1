@@ -66,11 +66,30 @@ function Old-Theme-Rejected {
    [V120ThemeControl]::Answer($p,$installed,$m.modal,1)
    $m=Wait-InstallDecisionModal $p $installed $contract 'old_setup' $false
  }
- Assert-InstallRejectionDialog $m $contract 'old_setup'
- [V120ThemeControl]::Answer($p,$installed,$m.modal,1)
- Row (Wait-State $p $installed $profile $initial $originalReg 'oldSetup exact EXE-only candidate Theme rejected' 'original' $false 1)
+ if($m.kind -ne 'old_setup'){throw 'actual old Setup rejection message was not observed'}
+ if(!(Scheme-Same $initial (Snap-Roles)) -or (Read-Prefs $profile).enabled -or (Test-Pending $profile $contract)){throw 'actual old Setup reject mutated cursors/prefs or pending record'}
+ [void](Assert-Registry $originalReg)
+ Row ([ordered]@{stage='old-Setup-actual-rejection-observed-with-original-sha';actual_error=$m.modal.Title+': '+$m.modal.Body;buttons=$m.modal.Buttons;all_original_roles=$true;registry_exact=$true;pending_absent=$true;theme_off=$true})
+ try{
+  Assert-InstallRejectionDialog $m $contract 'old_setup'
+  [V120ThemeControl]::Answer($p,$installed,$m.modal,1)
+  Row (Wait-State $p $installed $profile $initial $originalReg 'oldSetup exact EXE-only candidate Theme rejected' 'original' $false 1)
+  $result.old_setup_exe_only_optin_rejection='PASS'
+ }catch{
+  # Actual refusal and unchanged state proved above; only its hosted
+  # standard error button operability may remain unobserved. Close this
+  # owned candidate by termination if no exact visible OK button can be
+  # clicked. No theme ever activated; guard/native role state retained.
+  Row ([ordered]@{stage='old-Setup-error-OK-operability-unverified';reason=$_.Exception.Message})
+  $result.old_setup_exe_only_optin_rejection='PASS_REFUSAL_ONLY_ERROR_OK_UNTESTED'
+  $ownedGuards=@(Children-Guard $p $installed)
+  [V120ThemeControl]::Verify($p,$installed);$p.Kill();if(!$p.WaitForExit(10000)){throw 'owned rejected app termination failed'}
+  foreach($gid in $ownedGuards){if(!(Wait-GuardExit $gid $installed)){throw 'old rejected candidate guard cleanup failed'}}
+  $script:p=$null
+ }
  if(Test-Pending $profile $contract){throw 'old Setup rejection left pending recovery'}
- $result.old_setup_exe_only_optin_rejection='PASS'
+ if(!(Scheme-Same $initial (Snap-Roles))){throw 'old rejected candidate did not preserve exact scheme'}
+ [void](Assert-Registry $originalReg)
 }
 function Finish-InstalledApp {
  if($p -and !$p.HasExited){

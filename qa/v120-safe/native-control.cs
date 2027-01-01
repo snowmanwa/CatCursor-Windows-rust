@@ -162,18 +162,51 @@ public static class V120ThemeControl {
   public static bool PostEvent(Process p,string expected,uint w,int l){
     var h=Control(p,expected);return h!=IntPtr.Zero&&PostMessageW(h,WM_SETTINGS,new UIntPtr(w),new IntPtr(l));
   }
+  public sealed class ModalButton {
+    public long Hwnd;public int Id;public string Text;public bool Visible,Enabled;public long Style;
+  }
   public sealed class ModalProof {
     public long Hwnd;public string Title,Body;public bool HasOk,HasCancel,HasYes,HasNo;public int DefaultButton;
+    public ModalButton[] Buttons;
+  }
+  static string ButtonText(string t){return (t??"").Replace("&","").Trim();}
+  static bool Semantic(ModalButton b,int id){
+    if(!b.Visible||!b.Enabled)return false;
+    string t=ButtonText(b.Text);
+    if(id==1)return t.Equals("OK",StringComparison.OrdinalIgnoreCase)||t=="确定"||t=="確認";
+    if(id==2)return t.Equals("Cancel",StringComparison.OrdinalIgnoreCase)||t=="取消";
+    if(id==6)return t.Equals("Yes",StringComparison.OrdinalIgnoreCase)||t=="是";
+    if(id==7)return t.Equals("No",StringComparison.OrdinalIgnoreCase)||t=="否";
+    return false;
+  }
+  static ModalButton FindModalButton(ModalProof m,int id){
+    var exact=new List<ModalButton>();var visible=new List<ModalButton>();
+    foreach(var b in m.Buttons){if(b.Visible&&b.Enabled){visible.Add(b);if(b.Id==id&&Semantic(b,id))exact.Add(b);}}
+    if(exact.Count==1)return exact[0];
+    // Standard unowned production error MessageBox: one actual visible
+    // native Button with unambiguous OK label; do not infer it from
+    // static/hidden controls or arbitrary numeric IDs.
+    if(id==1&&m.Title=="ChasePaw"&&visible.Count==1&&Semantic(visible[0],1))return visible[0];
+    return null;
   }
   public static ModalProof[] Modals(Process p,string expected){
     Verify(p,expected);var list=new List<ModalProof>();
     EnumWindows(delegate(IntPtr w,IntPtr state){
       uint pid;GetWindowThreadProcessId(w,out pid);
       if(pid!=(uint)p.Id||!IsWindowVisible(w)||Class(w)!="#32770")return true;
-      var info=new ModalProof{Hwnd=w.ToInt64(),Title=Text(w),HasOk=GetDlgItem(w,1)!=IntPtr.Zero,HasCancel=GetDlgItem(w,2)!=IntPtr.Zero,HasYes=GetDlgItem(w,6)!=IntPtr.Zero,HasNo=GetDlgItem(w,7)!=IntPtr.Zero};
-      var b=new List<string>();EnumChildWindows(w,delegate(IntPtr c,IntPtr n){if(Class(c).Equals("static",StringComparison.OrdinalIgnoreCase)){string t=Text(c);if(!String.IsNullOrWhiteSpace(t))b.Add(t.Trim());}return true;},IntPtr.Zero);info.Body=String.Join("\n",b);
+      var info=new ModalProof{Hwnd=w.ToInt64(),Title=Text(w)};
+      var b=new List<string>();var buttons=new List<ModalButton>();
+      EnumChildWindows(w,delegate(IntPtr c,IntPtr n){
+        uint childPid;GetWindowThreadProcessId(c,out childPid);
+        if(childPid!=(uint)p.Id||GetAncestor(c,2)!=w)return true;
+        string cls=Class(c);if(cls.Equals("static",StringComparison.OrdinalIgnoreCase)){string t=Text(c);if(!String.IsNullOrWhiteSpace(t))b.Add(t.Trim());}
+        else if(cls.Equals("button",StringComparison.OrdinalIgnoreCase)){buttons.Add(new ModalButton{Hwnd=c.ToInt64(),Id=GetDlgCtrlID(c),Text=Text(c),Visible=IsWindowVisible(c),Enabled=IsWindowEnabled(c),Style=GetWindowLongPtr(c,-16).ToInt64()});}
+        return true;
+      },IntPtr.Zero);
+      info.Body=String.Join("\n",b);info.Buttons=buttons.ToArray();
+      info.HasOk=FindModalButton(info,1)!=null;info.HasCancel=FindModalButton(info,2)!=null;info.HasYes=FindModalButton(info,6)!=null;info.HasNo=FindModalButton(info,7)!=null;
       UIntPtr val;if(SendMessageTimeoutW(w,0x400,UIntPtr.Zero,IntPtr.Zero,3,1000,out val)!=IntPtr.Zero){ulong code=val.ToUInt64();if((code>>16&0xffff)==0x534b)info.DefaultButton=(int)(code&0xffff);}
-      if(info.DefaultButton==0){foreach(int id in new[]{1,2,6,7}){var button=GetDlgItem(w,id);if(button!=IntPtr.Zero&&(GetWindowLongPtr(button,-16).ToInt64()&15)==1)info.DefaultButton=id;}}
+      if(info.DefaultButton==0){foreach(var btn in buttons)if(btn.Visible&&btn.Enabled&&(btn.Style&15)==1)info.DefaultButton=btn.Id;}
       list.Add(info);return true;
     },IntPtr.Zero);return list.ToArray();
   }
@@ -181,7 +214,12 @@ public static class V120ThemeControl {
     Verify(p,expected);Need(button==1||button==2||button==6||button==7,"only known modal OK/cancel/yes/no");
     ModalProof fresh=null;foreach(var x in Modals(p,expected))if(x.Hwnd==inspected.Hwnd)fresh=x;
     Need(fresh!=null&&fresh.Title==inspected.Title&&fresh.Body==inspected.Body,"modal changed after inspection");
-    var h=GetDlgItem(new IntPtr(fresh.Hwnd),button);Need(h!=IntPtr.Zero&&IsWindowEnabled(h),"expected modal button unavailable");
+    var match=FindModalButton(fresh,button);if(match==null){
+      var all=new List<string>();foreach(var x in fresh.Buttons)all.Add(x.Id+":"+x.Text+":visible="+x.Visible+":enabled="+x.Enabled);
+      throw new InvalidOperationException("exact visible semantic modal button unavailable: "+String.Join(";",all));
+    }
+    var h=new IntPtr(match.Hwnd);uint pid;GetWindowThreadProcessId(h,out pid);
+    Need(pid==(uint)p.Id&&GetAncestor(h,2)==new IntPtr(fresh.Hwnd)&&IsWindowVisible(h)&&IsWindowEnabled(h),"inspected actual modal button changed");
     UIntPtr val;Need(SendMessageTimeoutW(h,0xf5,UIntPtr.Zero,IntPtr.Zero,3,5000,out val)!=IntPtr.Zero,"owned modal click failed");
   }
   // Actual UI controls when the real production settings window is open.
