@@ -1,5 +1,5 @@
 //! Native modeless settings window, with real Win32 controls and verified rig-frame thumbnails.
-//! No WebView, newly synthesized animal art, system-theme writes, or actual input injection.
+//! No WebView or actual input injection. Cursor theme writes are owned by App's confirmed transaction.
 #![allow(non_snake_case)]
 use crate::{config::{Settings,PointerMode,RateMode,COAT_ZH,COAT_EN,COAT_COUNT},settings_ui::{SettingsDialog,SETTINGS_MESSAGE}};
 use std::{cell::RefCell,ffi::c_void,io,ptr::{null,null_mut},sync::atomic::{AtomicU32,Ordering}};
@@ -7,6 +7,43 @@ use windows::Win32::{Foundation::{HINSTANCE,HWND},UI::WindowsAndMessaging::MSG};
 type H=*mut c_void;
 const APP:u32=SETTINGS_MESSAGE;
 pub const PREVIEW_SOUND:usize=15;pub const APPLY_MODERN:usize=16;pub const LIVE_MODERN:usize=24;pub const RETRY_SAVE:usize=25;
+pub const THEME_REQUEST:usize=27;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]#[repr(u8)]pub enum ThemeOp{Disable=0,Enable=1,Recover=2}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum ThemeOutcome{Cancelled,Succeeded,Failed}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum ThemeStatus{Off,Active,Suspended,Conflict,RecoveryFailed,Unavailable,ActivationFailed}
+impl ThemeStatus{
+ pub fn initial(s:&Settings)->Self{if s.cursor_theme{Self::Suspended}else{Self::Off}}
+ pub fn label(self,en:bool)->&'static str{match(self,en){
+ (Self::Off,false)=>"主题已关闭 · 完整 17 种指针",(Self::Off,true)=>"Theme off · 17 cursor roles",
+ (Self::Active,false)=>"主题已生效 · 17 种系统指针",(Self::Active,true)=>"Theme active · 17 system cursor roles",
+ (Self::Suspended,false)=>"主题暂挂 · 仅系统指针模式且正常运行时生效",(Self::Suspended,true)=>"Theme suspended · only active in System pointer mode",
+ (Self::Conflict,false)=>"指针方案或会话需确认恢复。点击恢复，选择保留或还原。",(Self::Conflict,true)=>"Pointer scheme/session needs recovery confirmation.",
+ (Self::RecoveryFailed,false)=>"恢复失败或待确认。请重试恢复，不会自动重新应用主题。",(Self::RecoveryFailed,true)=>"Recovery failed. Retry restore; theme will not reapply.",
+ (Self::Unavailable,false)=>"主题暂不可用。请用新版 Setup 覆盖安装后再启用。",(Self::Unavailable,true)=>"Theme unavailable. Install the new Setup before enabling.",
+ (Self::ActivationFailed,false)=>"主题未启用，系统指针已保留或恢复。可重试。",(Self::ActivationFailed,true)=>"Theme not enabled. System pointer retained or restored. Retry."}}
+ pub fn warning(self)->bool{matches!(self,Self::Conflict|Self::RecoveryFailed|Self::Unavailable|Self::ActivationFailed)}
+}
+// Theme requests deliberately stay separate from legacy pointer mode and packed Apply.
+// A serial is never reused during this process, even across window reopenings.
+pub fn encode_theme_request(op:ThemeOp,serial:u32)->Option<isize>{if serial==0||serial>LIVE_SERIAL_MAX{return None}Some(((serial<<2)|op as u32)as isize)}
+pub fn decode_theme_request(raw:isize)->Option<(ThemeOp,u32)>{let v=u32::try_from(raw).ok()?;let serial=v>>2;let op=match v&3{0=>ThemeOp::Disable,1=>ThemeOp::Enable,2=>ThemeOp::Recover,_=>return None};if serial==0||serial>LIVE_SERIAL_MAX{return None}Some((op,serial))}
+pub(crate) fn next_theme_serial()->Option<u32>{next_live_serial()}
+#[derive(Default)]struct ThemeDraft{pending:Option<(u32,ThemeOp)>}
+impl ThemeDraft{
+ fn refresh(&self,draft:&mut Settings,s:&Settings){if self.pending.is_none(){draft.cursor_theme=s.cursor_theme;}}
+ fn ack(&mut self,applied:&mut Settings,draft:&mut Settings,serial:u32,s:&Settings,outcome:ThemeOutcome)->Option<ThemeOutcome>{let (expected,op)=self.pending?;if serial!=expected{return None}self.pending=None;applied.cursor_theme=s.cursor_theme;draft.cursor_theme=s.cursor_theme;applied.pointer=s.pointer;draft.pointer=s.pointer;
+  let valid=match op{ThemeOp::Enable=>s.cursor_theme,ThemeOp::Disable=>!s.cursor_theme,ThemeOp::Recover=>!s.cursor_theme&&s.pointer==PointerMode::System};
+  Some(if outcome==ThemeOutcome::Succeeded&&!valid{ThemeOutcome::Failed}else{outcome})
+ }
+}
+// App calls this outside WM_COMMAND/RefCell borrows, before any global write.
+// A failed or cancelled message box is deliberately never treated as consent.
+pub fn confirm_cursor_theme(owner:HWND,english:bool,pointer:PointerMode)->bool{
+ let title=wide(if english{"Enable ChasePaw pointer theme?"}else{"启用 ChasePaw 指针主题？"});
+ let mut prompt=if english{"This will globally replace all 17 Windows system cursor roles while ChasePaw is active in System pointer mode. Your original cursor scheme is protected by a recovery backup. You can restore the system pointer using Settings.".to_owned()}else{"此功能会在 ChasePaw 正常运行且选用系统指针模式时，全局替换完整 17 种 Windows 系统指针。原指针方案会留有恢复备份。可随时在设置中恢复系统指针。".to_owned()};
+ if pointer!=PointerMode::System{prompt.push_str(if english{"\n\nYour current pointer mode will not change; the theme remains suspended until you select System pointer."}else{"\n\n不会改变你当前的指针模式；主题将暂挂，直到你选择系统指针。"});}
+ unsafe{MessageBoxW(owner.0,wide(&prompt).as_ptr(),title.as_ptr(),1|0x30|0x100)==1}
+}
 // Appearance posts carry only bounded scalars, never window pointers. A process-wide
 // non-reused serial keeps an old dialog's queued ACK from affecting a new dialog.
 const LIVE_SERIAL_MAX:u32=(1<<22)-1;
@@ -31,8 +68,8 @@ impl LiveDraft{
   Some(success&&v==p.value)
  }
 }
-fn preferences_equal(a:&Settings,b:&Settings)->bool{let mut q=*a;for w in 1..=4{set_appearance(&mut q,w,appearance_value(b,w).unwrap());}q==*b}
-fn copy_preferences(dst:&mut Settings,src:&Settings){let live=[dst.coat as isize,dst.size as isize,dst.opacity as isize,dst.pointer as isize];*dst=*src;for(w,v)in live.into_iter().enumerate(){set_appearance(dst,w+1,v);}}
+fn preferences_equal(a:&Settings,b:&Settings)->bool{let mut q=*a;for w in 1..=4{set_appearance(&mut q,w,appearance_value(b,w).unwrap());}q.cursor_theme=b.cursor_theme;q==*b}
+fn copy_preferences(dst:&mut Settings,src:&Settings){let live=[dst.coat as isize,dst.size as isize,dst.opacity as isize,dst.pointer as isize];let cursor_theme=dst.cursor_theme;*dst=*src;dst.cursor_theme=cursor_theme;for(w,v)in live.into_iter().enumerate(){set_appearance(dst,w+1,v);}}
 fn refresh_draft(draft:&mut Settings,old:&Settings,new:&Settings,live:&LiveDraft,pref_pending:bool){
  // Refresh committed fields individually. An unrelated live update must not
  // replace staged preference edits. While Apply is in flight, even an edit
@@ -66,6 +103,8 @@ pub const LANGUAGE_ID:i32=2170;pub const RESET_ID:i32=2171;pub const APPLY_ID:i3
 pub const CARD_LAST:i32=CARD_FIRST+COAT_COUNT as i32-1;
 pub const TIGHT_FIRST:i32=2180;pub const TIGHT_LAST:i32=TIGHT_FIRST+6;
 pub const ENHANCED_ID:i32=2166;
+pub const CURSOR_THEME_ID:i32=2167;pub const RESTORE_CURSOR_ID:i32=2168;pub const CURSOR_THEME_STATUS_ID:i32=2169;
+const THEME_CONTROLS:[i32;3]=[CURSOR_THEME_ID,CURSOR_THEME_STATUS_ID,RESTORE_CURSOR_ID];
 const TOGGLES:[i32;7]=[SHAPES_ID,SOUNDS_ID,BAKED_ID,QUIET_ID,STARTUP_ID,UPDATES_ID,ENHANCED_ID];
 const WS_CHILD:u32=0x40000000;const WS_VISIBLE:u32=0x10000000;const WS_TABSTOP:u32=0x10000;const WS_CLIPCHILDREN:u32=0x02000000;const WS_VSCROLL:u32=0x00200000;const GWLP_USERDATA:i32=-21;
 // Move all controls without synchronous drawing or copying stale client bits.
@@ -87,6 +126,9 @@ fn footer_layout(w:i32,h:i32,left:i32,compact:bool)->[Rect;3]{
 }
 fn compact_rows(w:i32)->bool{w<440}
 fn display_offsets(compact:bool)->[i32;6]{if compact{[35,60,95,120,155,180]}else{[43,43,86,86,128,128]}}
+fn display_base_height(compact:bool)->i32{if compact{229}else{179}}
+const THEME_EXTRA_HEIGHT:i32=148;
+fn cursor_theme_layout(w:i32,display_y:i32,compact:bool)->[Rect;3]{let x=10;let width=(w-22).max(1);let top=display_y+display_base_height(compact)-5;[Rect::new(x,top,width,42),Rect::new(x,top+44,width,58),Rect::new(x,top+108,width,34)]}
 fn rate_offsets(compact:bool)->[i32;3]{if compact{[35,60,105]}else{[39,39,84]}}
 fn footer_height(compact:bool)->i32{if compact{86}else{58}}
 fn focus_scroll_delta(top:i32,bottom:i32,view:i32,dpi:u32)->i32{
@@ -115,6 +157,7 @@ fn focus_scroll_delta(top:i32,bottom:i32,view:i32,dpi:u32)->i32{
 #[repr(C)]struct OsVersionInfoEx{size:u32,major:u32,minor:u32,build:u32,platform:u32,service_pack:[u16;128],sp_major:u16,sp_minor:u16,suite:u16,product:u8,reserved:u8}
 #[link(name="ntdll")]extern "system"{fn RtlGetVersion(info:*mut OsVersionInfoEx)->i32;}
 #[link(name="user32")]extern "system"{
+ fn MessageBoxW(w:H,text:*const u16,title:*const u16,flags:u32)->i32;
  fn RegisterClassW(c:*const WndClass)->u16;fn CreateWindowExW(ex:u32,c:*const u16,title:*const u16,style:u32,x:i32,y:i32,w:i32,h:i32,parent:H,menu:H,i:H,p:H)->H;
  fn DefWindowProcW(w:H,m:u32,a:usize,b:isize)->isize;fn DestroyWindow(w:H)->i32;fn IsWindow(w:H)->i32;fn GetWindowLongPtrW(w:H,index:i32)->isize;fn SetWindowLongPtrW(w:H,index:i32,value:isize)->isize;
  fn GetFocus()->H;fn GetParent(w:H)->H;fn GetWindowRect(w:H,r:*mut Rect)->i32;fn ScreenToClient(w:H,p:*mut Point)->i32;fn GetSysColor(i:i32)->u32;fn IsChild(parent:H,child:H)->i32;fn GetComboBoxInfo(w:H,info:*mut ComboInfo)->i32;fn GetClientRect(w:H,r:*mut Rect)->i32;fn GetDpiForWindow(w:H)->u32;fn SetWindowPos(w:H,after:H,x:i32,y:i32,cx:i32,cy:i32,flags:u32)->i32;
@@ -264,12 +307,12 @@ unsafe fn write(dc:H,s:&str,mut r:Rect,font:H,c:u32,flags:u32){if r.w()<=0||r.h(
 const CENTER:u32=1|4|0x20|0x8000;const LEFT:u32=4|0x20|0x8000;const WRAP:u32=0x10;
 unsafe fn gradient(dc:H,r:Rect,a:u32,b:u32){let strips=32;for i in 0..strips{let c=|sh:u32|{let x=((a>>sh)&255)as i32;let y=((b>>sh)&255)as i32;(x+(y-x)*i/(strips-1))as u32};let t=r.t+r.h()*i/strips;let bot=r.t+r.h()*(i+1)/strips;solid(dc,Rect{l:r.l,t,r:r.r,b:bot},c(0)|(c(8)<<8)|(c(16)<<16));}}
 struct State{
- main:H,panel:H,owner:H,instance:H,controls:Vec<(i32,H)>,applied:Settings,draft:Settings,live:LiveDraft,pref_pending:Option<Settings>,startup_pending:Option<bool>,action_failed:bool,save_failed:bool,retry_pending:bool,startup:bool,startup_draft:bool,paused:bool,quiet:bool,hint:String,fps:Option<f64>,elapsed:f64,
+ main:H,panel:H,owner:H,instance:H,controls:Vec<(i32,H)>,applied:Settings,draft:Settings,live:LiveDraft,theme_draft:ThemeDraft,cursor_theme_status:ThemeStatus,theme_failed:bool,reset_after_recovery:bool,pref_pending:Option<Settings>,startup_pending:Option<bool>,action_failed:bool,save_failed:bool,retry_pending:bool,startup:bool,startup_draft:bool,paused:bool,quiet:bool,hint:String,fps:Option<f64>,elapsed:f64,
  dpi:u32,icon_dpi:u32,title_icons:[H;2],dark:bool,high_contrast:bool,theme_override:Option<bool>,glass:bool,glass_wanted:bool,glass_fault:bool,glass_controls:bool,glass_override:Option<bool>,pal:Palette,font:H,small:H,bold:H,large:H,panel_brush:H,images:Vec<H>,image_bits:Vec<*const u32>,image_dc:H,mask_pet:Option<Scratch>,
  left:i32,preview:i32,compact:bool,scroll:i32,scroll_max:i32,total:i32,sections:[Rect;4],panel_w:i32,view_h:i32,cols:i32,card_y:i32,row_display:i32,row_pref:i32
 }
 impl State{
- fn new(owner:H,instance:H,s:&Settings,paused:bool,startup:bool,hint:&str)->Self{let dark=!light_system();Self{main:null_mut(),panel:null_mut(),owner,instance,controls:vec![],applied:*s,draft:*s,live:LiveDraft::default(),pref_pending:None,startup_pending:None,action_failed:false,save_failed:false,retry_pending:false,startup,startup_draft:startup,paused,quiet:false,hint:hint.into(),fps:None,elapsed:0.,dpi:96,icon_dpi:0,title_icons:[null_mut();2],dark,high_contrast:false,theme_override:None,glass:false,glass_wanted:false,glass_fault:false,glass_controls:true,glass_override:None,pal:Palette::get(dark),font:null_mut(),small:null_mut(),bold:null_mut(),large:null_mut(),panel_brush:null_mut(),images:vec![],image_bits:vec![],image_dc:null_mut(),mask_pet:None,left:240,preview:200,compact:false,scroll:0,scroll_max:0,total:0,sections:[Rect::default();4],panel_w:772,view_h:600,cols:4,card_y:42,row_display:0,row_pref:0}}
+ fn new(owner:H,instance:H,s:&Settings,paused:bool,startup:bool,hint:&str)->Self{let dark=!light_system();Self{main:null_mut(),panel:null_mut(),owner,instance,controls:vec![],applied:*s,draft:*s,live:LiveDraft::default(),theme_draft:ThemeDraft::default(),cursor_theme_status:ThemeStatus::initial(s),theme_failed:false,reset_after_recovery:false,pref_pending:None,startup_pending:None,action_failed:false,save_failed:false,retry_pending:false,startup,startup_draft:startup,paused,quiet:false,hint:hint.into(),fps:None,elapsed:0.,dpi:96,icon_dpi:0,title_icons:[null_mut();2],dark,high_contrast:false,theme_override:None,glass:false,glass_wanted:false,glass_fault:false,glass_controls:true,glass_override:None,pal:Palette::get(dark),font:null_mut(),small:null_mut(),bold:null_mut(),large:null_mut(),panel_brush:null_mut(),images:vec![],image_bits:vec![],image_dc:null_mut(),mask_pet:None,left:240,preview:200,compact:false,scroll:0,scroll_max:0,total:0,sections:[Rect::default();4],panel_w:772,view_h:600,cols:4,card_y:42,row_display:0,row_pref:0}}
  // Load exact small/large raster sizes from the existing multi-resolution ICO.
  // These LoadImageW handles are owned, not LR_SHARED; replace only after the
  // HWND accepts the new icon, and release them when the settings window closes.
@@ -336,7 +379,10 @@ impl State{
   for i in 0..COAT_COUNT as i32{self.make(self.panel,CARD_FIRST+i,"BUTTON","",WS_TABSTOP|0xb)?;}
   for i in 0..3{self.make(self.panel,POINTER_FIRST+i,"BUTTON","",WS_TABSTOP|0xb)?;self.make(self.panel,SIZE_FIRST+i,"BUTTON","",WS_TABSTOP|0xb)?;self.make(self.panel,RATE_FIRST+i,"BUTTON","",WS_TABSTOP|0xb)?;}
   self.make(self.panel,OPACITY_ID,"msctls_trackbar32","",WS_TABSTOP|0x10)?;
-  for id in TOGGLES.into_iter().chain(TIGHT_FIRST..=TIGHT_LAST){self.make(self.panel,id,"BUTTON","",WS_TABSTOP|0xb)?;}
+  self.make(self.panel,CURSOR_THEME_ID,"BUTTON","",WS_TABSTOP|0xb)?;
+   self.make(self.panel,CURSOR_THEME_STATUS_ID,"STATIC","",0xd)?; // SS_OWNERDRAW, accessible text, not a focusable fake switch
+   self.make(self.panel,RESTORE_CURSOR_ID,"BUTTON","",WS_TABSTOP|0xb)?;
+   for id in TOGGLES.into_iter().chain(TIGHT_FIRST..=TIGHT_LAST){self.make(self.panel,id,"BUTTON","",WS_TABSTOP|0xb)?;}
   for id in [PREVIEW_ID,PAUSE_ID,RESET_ID,APPLY_ID]{self.make(self.main,id,"BUTTON","",WS_TABSTOP|0xb)?;}
   // Keep the actual native combo and string list; own only its item paint,
   // so dark text/selection remains readable even when UxTheme lacks dark combo chrome.
@@ -364,21 +410,45 @@ impl State{
    self.tr("眩晕转圈时继续跟随","Keep Following While Dizzy"),
    self.tr("三花德文加快下板","Devon Leaves the Board Faster")
   ][(id-TIGHT_FIRST) as usize].into(),
-  ENHANCED_ID=>self.tr("互动增强（实验）","Enhanced interactions (experimental)").into(),UPDATES_ID=>self.tr("更新提醒","Update notifications").into(),RESET_ID=>self.tr("恢复默认","Reset defaults").into(),APPLY_ID=>if self.save_failed&&preferences_equal(&self.draft,&self.applied){self.tr("重试保存","Retry save").into()}else{self.tr("应用","Apply").into()},PREVIEW_ID=>self.tr("试听音效","Test sound").into(),PAUSE_ID=>if self.paused{self.tr("恢复","Resume").into()}else{self.tr("暂停","Pause").into()},_=>String::new()}}
- fn on(&self,id:i32)->bool{match id{CARD_FIRST..=CARD_LAST=>self.draft.coat as i32==id-CARD_FIRST,POINTER_FIRST..=2122=>self.draft.pointer as i32==id-POINTER_FIRST,SIZE_FIRST..=2132=>id==SIZE_FIRST+match self.draft.size{55=>0,116=>2,_=>1},RATE_FIRST..=2142=>self.draft.rate as i32==id-RATE_FIRST,SHAPES_ID=>self.draft.shapes,SOUNDS_ID=>self.draft.sounds,BAKED_ID=>self.draft.baked,QUIET_ID=>self.draft.auto_quiet,STARTUP_ID=>self.startup_draft,UPDATES_ID=>self.draft.updates,ENHANCED_ID=>self.draft.enhanced_interaction,TIGHT_FIRST..=TIGHT_LAST=>self.draft.tight_options()[(id-TIGHT_FIRST)as usize],_=>false}}
+  CURSOR_THEME_ID=>self.tr("使用 ChasePaw 指针主题","Use ChasePaw pointer theme").into(),RESTORE_CURSOR_ID=>self.tr("恢复系统指针（关闭主题）","Restore system pointer").into(),CURSOR_THEME_STATUS_ID=>self.cursor_theme_status_text().into(),
+   ENHANCED_ID=>self.tr("互动增强（实验）","Enhanced interactions (experimental)").into(),UPDATES_ID=>self.tr("更新提醒","Update notifications").into(),RESET_ID=>self.tr("恢复默认","Reset defaults").into(),APPLY_ID=>if self.save_failed&&preferences_equal(&self.draft,&self.applied){self.tr("重试保存","Retry save").into()}else{self.tr("应用","Apply").into()},PREVIEW_ID=>self.tr("试听音效","Test sound").into(),PAUSE_ID=>if self.paused{self.tr("恢复","Resume").into()}else{self.tr("暂停","Pause").into()},_=>String::new()}}
+ fn on(&self,id:i32)->bool{match id{CARD_FIRST..=CARD_LAST=>self.draft.coat as i32==id-CARD_FIRST,POINTER_FIRST..=2122=>self.draft.pointer as i32==id-POINTER_FIRST,SIZE_FIRST..=2132=>id==SIZE_FIRST+match self.draft.size{55=>0,116=>2,_=>1},RATE_FIRST..=2142=>self.draft.rate as i32==id-RATE_FIRST,SHAPES_ID=>self.draft.shapes,SOUNDS_ID=>self.draft.sounds,BAKED_ID=>self.draft.baked,QUIET_ID=>self.draft.auto_quiet,STARTUP_ID=>self.startup_draft,UPDATES_ID=>self.draft.updates,ENHANCED_ID=>self.draft.enhanced_interaction,CURSOR_THEME_ID=>self.draft.cursor_theme,TIGHT_FIRST..=TIGHT_LAST=>self.draft.tight_options()[(id-TIGHT_FIRST)as usize],_=>false}}
  fn access_name(&self,id:i32)->String{
   let label=if id==OPACITY_ID{self.tr("透明度","Opacity").into()}else{self.label(id)};
   // The owner's painted text remains unchanged. Supply the native control name
   // with its current state instead of leaving an owner-drawn switch ambiguous.
-  if TOGGLES.contains(&id)||(TIGHT_FIRST..=TIGHT_LAST).contains(&id){format!("{}: {}",label,if self.on(id){self.tr("开启","On")}else{self.tr("关闭","Off")})}
+  if id==CURSOR_THEME_ID||TOGGLES.contains(&id)||(TIGHT_FIRST..=TIGHT_LAST).contains(&id){format!("{}: {}",label,if self.on(id){self.tr("开启","On")}else{self.tr("关闭","Off")})}
   else if (CARD_FIRST..=CARD_LAST).contains(&id)||(POINTER_FIRST..=POINTER_FIRST+2).contains(&id)||(SIZE_FIRST..=SIZE_FIRST+2).contains(&id)||(RATE_FIRST..=RATE_FIRST+2).contains(&id){if self.on(id){format!("{}: {}",label,self.tr("已选","Selected"))}else{label}}
   else{label}
  }
  unsafe fn sync_name(&self,id:i32){let h=self.child(id);if !h.is_null(){SetWindowTextW(h,wide(&self.access_name(id)).as_ptr());}}
+ fn cursor_theme_status_text(&self)->&'static str{if self.theme_draft.pending.is_some(){self.tr("等待确认或恢复完成…","Waiting for confirmation or recovery…")}else if self.theme_failed&&!self.cursor_theme_status.warning(){self.tr("指针主题操作未完成，请重试。","Pointer theme change failed. Please retry.")}else{self.cursor_theme_status.label(self.draft.english)}}
+ unsafe fn sync_cursor_theme(&self){
+  let pending=self.theme_draft.pending.is_some();let available=!pending&&!self.live.waiting(4);
+  for id in THEME_CONTROLS{self.sync_name(id);InvalidateRect(self.child(id),null(),0);}
+  for id in [CURSOR_THEME_ID,RESTORE_CURSOR_ID]{EnableWindow(self.child(id),available as i32);}
+  for id in POINTER_FIRST..=POINTER_FIRST+2{EnableWindow(self.child(id),(!pending)as i32);}
+  let reset_needs_recovery=self.draft.cursor_theme||matches!(self.cursor_theme_status,ThemeStatus::Active|ThemeStatus::Conflict|ThemeStatus::RecoveryFailed);
+  EnableWindow(self.child(RESET_ID),(!pending&&(!reset_needs_recovery||available))as i32);
+ }
+ unsafe fn request_cursor_theme(&mut self,op:ThemeOp)->bool{
+  if self.theme_draft.pending.is_some()||self.live.waiting(4){return false}
+  if let Some(serial)=next_theme_serial(){if let Some(raw)=encode_theme_request(op,serial){if self.post(THEME_REQUEST,raw){self.theme_draft.pending=Some((serial,op));self.sync_cursor_theme();return true;}}}
+  self.theme_failed=true;self.sync_cursor_theme();false
+ }
+ unsafe fn ack_cursor_theme(&mut self,serial:u32,s:&Settings,outcome:ThemeOutcome,status:ThemeStatus){
+  let old=self.draft;if let Some(outcome)=self.theme_draft.ack(&mut self.applied,&mut self.draft,serial,s,outcome){
+   self.cursor_theme_status=status;match outcome{ThemeOutcome::Failed=>self.theme_failed=true,ThemeOutcome::Succeeded=>self.theme_failed=false,ThemeOutcome::Cancelled=>{}}
+   self.sync_appearance(4,&old);InvalidateRect(self.main,null(),0);
+   let complete_reset=std::mem::take(&mut self.reset_after_recovery)&&outcome==ThemeOutcome::Succeeded;if complete_reset{self.reset_defaults();self.sync();}
+  }
+ }
+ unsafe fn reset_defaults(&mut self){let defaults=Settings::default();self.action_failed=false;let mut any_failed=false;for w in 1..=4{self.live_change(w,appearance_value(&defaults,w).unwrap());any_failed|=self.action_failed;}self.action_failed=any_failed;copy_preferences(&mut self.draft,&defaults);self.startup_draft=false;}
+ unsafe fn set_cursor_theme_status(&mut self,status:ThemeStatus){if self.cursor_theme_status!=status{self.cursor_theme_status=status;self.sync_cursor_theme();}}
  unsafe fn sync(&mut self){
   for(id,_)in &self.controls{if *id!=LANGUAGE_ID{self.sync_name(*id);}}
   SendMessageW(self.child(LANGUAGE_ID),0x14e,self.draft.english as usize,0);SendMessageW(self.child(OPACITY_ID),0x405,1,self.draft.opacity as isize);
-  EnableWindow(self.child(SHAPES_ID),(self.draft.pointer==PointerMode::Laser)as i32);
+  EnableWindow(self.child(SHAPES_ID),(self.draft.pointer==PointerMode::Laser)as i32);self.sync_cursor_theme();
   for id in TIGHT_FIRST..=TIGHT_LAST{EnableWindow(self.child(id),(self.draft.tight_available()&&(id==TIGHT_FIRST||self.draft.tight_follow)) as i32);}EnableWindow(self.child(PREVIEW_ID),(!self.quiet&&!self.paused&&self.applied.sounds&&self.draft.sounds)as i32);EnableWindow(self.child(APPLY_ID),self.apply_ready()as i32);
   SetWindowTextW(self.main,wide(&format!("{} · v{}",self.tr("ChasePaw 设置","ChasePaw Settings"),env!("CARGO_PKG_VERSION"))).as_ptr());self.repaint();
  }
@@ -393,12 +463,12 @@ impl State{
    },
    2=>{for id in SIZE_FIRST..=SIZE_FIRST+2{self.sync_name(id);InvalidateRect(self.child(id),null(),0);}},
    3=>{let h=self.child(OPACITY_ID);if SendMessageW(h,0x400,0,0)!=self.draft.opacity as isize{SendMessageW(h,0x405,1,self.draft.opacity as isize);}let q=self.panel_rect(Rect::new(self.panel_w-60,self.row_display+display_offsets(compact_rows(self.panel_w))[5],50,33));InvalidateRect(self.panel,&q,0);},
-   4=>{for id in POINTER_FIRST..=POINTER_FIRST+2{self.sync_name(id);InvalidateRect(self.child(id),null(),0);}EnableWindow(self.child(SHAPES_ID),(self.draft.pointer==PointerMode::Laser)as i32);InvalidateRect(self.main,null(),0);},
+   4=>{for id in POINTER_FIRST..=POINTER_FIRST+2{self.sync_name(id);InvalidateRect(self.child(id),null(),0);}EnableWindow(self.child(SHAPES_ID),(self.draft.pointer==PointerMode::Laser)as i32);self.sync_cursor_theme();InvalidateRect(self.main,null(),0);},
    _=>{}
   }
  }
  unsafe fn live_change(&mut self,w:usize,value:isize){
-  if !valid_live(w,value)||appearance_value(&self.draft,w)==Some(value){return}
+  if !valid_live(w,value)||(w==4&&self.theme_draft.pending.is_some())||appearance_value(&self.draft,w)==Some(value){return}
   let old=self.draft;let prior_error=self.action_failed;
   if let Some(serial)=next_live_serial(){if let Some(payload)=encode_live(w,value,serial){if self.post(LIVE_MODERN,payload){self.live.record(&mut self.draft,w,value,serial);self.action_failed=false;self.sync_appearance(w,&old);if prior_error||w==1{InvalidateRect(self.main,null(),0);}return}}}
   // Post failed (or serial exhausted): do not replace the previous pending value.
@@ -444,13 +514,14 @@ impl State{
   self.layout_panel();self.reveal_focused_child();queue_layout_repaint(self.main);
  }
  unsafe fn layout_panel(&mut self){let mut r=Rect::default();if GetClientRect(self.panel,&mut r)==0{return}let w=self.dip(r.w()).max(80);self.view_h=self.dip(r.h()).max(1);self.panel_w=w;self.cols=if w>=420{4}else{2};
-  let compact=compact_rows(w);let rows=(COAT_COUNT as i32+self.cols-1)/self.cols;let card_stride=if compact{88}else{76};let sy=8;let first_h=42+rows*card_stride+10;let display_y=sy+first_h+12;let display_h=if compact{229}else{179};let pref_y=display_y+display_h+12;let ro=rate_offsets(compact);let pref_h=ro[2]+TOGGLES.len()as i32*40+8;let tight_y=pref_y+pref_h+12;let tight_h=42+7*40+10;
+  let compact=compact_rows(w);let rows=(COAT_COUNT as i32+self.cols-1)/self.cols;let card_stride=if compact{88}else{76};let sy=8;let first_h=42+rows*card_stride+10;let display_y=sy+first_h+12;let display_h=display_base_height(compact)+THEME_EXTRA_HEIGHT;let pref_y=display_y+display_h+12;let ro=rate_offsets(compact);let pref_h=ro[2]+TOGGLES.len()as i32*40+8;let tight_y=pref_y+pref_h+12;let tight_h=42+7*40+10;
   self.sections=[Rect::new(0,sy,w-2,first_h),Rect::new(0,display_y,w-2,display_h),Rect::new(0,pref_y,w-2,pref_h),Rect::new(0,tight_y,w-2,tight_h)];self.card_y=sy+40;self.row_display=display_y;self.row_pref=pref_y;self.total=tight_y+tight_h+12;self.scroll_max=(self.total-self.view_h).max(0);self.scroll=self.scroll.clamp(0,self.scroll_max);
   let sc=ScrollInfo{size:std::mem::size_of::<ScrollInfo>()as u32,mask:0x7,min:0,max:self.total-1,page:self.view_h as u32,pos:self.scroll,track:0};SetScrollInfo(self.panel,1,&sc,0);
   let gap=8;let card_w=((w-22-(self.cols-1)*gap)/self.cols).max(38);for i in 0..COAT_COUNT as i32{self.move_child(CARD_FIRST+i,Rect::new(10+(i%self.cols)*(card_w+gap),self.card_y+(i/self.cols)*card_stride,card_w,card_stride-8),true);}
   let start=if compact{10}else{(w*34/100).max(100)};let sw=((w-start-18-2*5)/3).max(25);let [_,ptr,_,size,_,opacity]=display_offsets(compact);
   for i in 0..3{self.move_child(POINTER_FIRST+i,Rect::new(start+i*(sw+5),display_y+ptr,sw,30),true);self.move_child(SIZE_FIRST+i,Rect::new(start+i*(sw+5),display_y+size,sw,30),true);self.move_child(RATE_FIRST+i,Rect::new(start+i*(sw+5),pref_y+ro[1],sw,31),true);}
   self.move_child(OPACITY_ID,Rect::new(start,display_y+opacity,(w-start-64).max(30),33),true);
+  for(id,q)in THEME_CONTROLS.into_iter().zip(cursor_theme_layout(w,display_y,compact)){self.move_child(id,q,true);}
   for(i,id)in TOGGLES.iter().enumerate(){self.move_child(*id,Rect::new(10,pref_y+ro[2]+i as i32*40,w-22,35),true);}
   for id in TIGHT_FIRST..=TIGHT_LAST{let x=if id==TIGHT_FIRST{10}else{22};self.move_child(id,Rect::new(x,tight_y+42+(id-TIGHT_FIRST)*40,w-x-12,35),true);}
   // Preserve the delayed, full subtree repaint including the nonclient scroll bar.
@@ -473,7 +544,8 @@ impl State{
   match id{CARD_FIRST..=CARD_LAST=>{self.live_change(1,(id-CARD_FIRST)as isize);return},POINTER_FIRST..=2122=>{self.live_change(4,(id-POINTER_FIRST)as isize);return},SIZE_FIRST..=2132=>{self.live_change(2,[55,78,116][(id-SIZE_FIRST)as usize]);return},RATE_FIRST..=2142=>self.draft.rate=RateMode::from_index(id-RATE_FIRST),
   SHAPES_ID if self.draft.pointer==PointerMode::Laser=>self.draft.shapes=!self.draft.shapes,SOUNDS_ID=>self.draft.sounds=!self.draft.sounds,BAKED_ID=>self.draft.baked=!self.draft.baked,QUIET_ID=>self.draft.auto_quiet=!self.draft.auto_quiet,STARTUP_ID=>self.startup_draft=!self.startup_draft,UPDATES_ID=>self.draft.updates=!self.draft.updates,ENHANCED_ID=>self.draft.enhanced_interaction=!self.draft.enhanced_interaction,
   TIGHT_FIRST..=TIGHT_LAST if self.draft.tight_available()&&(id==TIGHT_FIRST||self.draft.tight_follow)=>{let i=(id-TIGHT_FIRST)as usize;self.draft.set_tight_option(i,!self.draft.tight_options()[i]);},
-  RESET_ID=>{let defaults=Settings::default();self.action_failed=false;let mut any_failed=false;for w in 1..=4{self.live_change(w,appearance_value(&defaults,w).unwrap());any_failed|=self.action_failed;}self.action_failed=any_failed;copy_preferences(&mut self.draft,&defaults);self.startup_draft=false;},
+  CURSOR_THEME_ID=>{let op=if self.draft.cursor_theme{ThemeOp::Disable}else{ThemeOp::Enable};self.request_cursor_theme(op);return},RESTORE_CURSOR_ID=>{self.request_cursor_theme(ThemeOp::Recover);return},
+  RESET_ID=>{if self.theme_draft.pending.is_some(){return}let recover=self.draft.cursor_theme||matches!(self.cursor_theme_status,ThemeStatus::Active|ThemeStatus::Conflict|ThemeStatus::RecoveryFailed);if recover{if self.request_cursor_theme(ThemeOp::Recover){self.reset_after_recovery=true;}return}self.reset_defaults();},
   APPLY_ID=>{
    self.action_failed=false;
    if self.pref_pending.is_none()&&!preferences_equal(&self.draft,&self.applied){
@@ -491,11 +563,12 @@ impl State{
  }
  unsafe fn refresh(&mut self,s:&Settings,paused:bool,startup:bool,hint:&str){
   let old_view=self.draft;let old_applied=self.applied;let old_startup=self.startup_draft;let old_paused=self.paused;let old_ready=self.apply_ready();let old_dirty=self.dirty();let info_changed=self.hint!=hint;
-  refresh_draft(&mut self.draft,&self.applied,s,&self.live,self.pref_pending.is_some());
+  refresh_draft(&mut self.draft,&self.applied,s,&self.live,self.pref_pending.is_some());self.theme_draft.refresh(&mut self.draft,s);
   if self.startup_pending.is_none()&&self.startup_draft==self.startup{self.startup_draft=startup;}
   self.applied=*s;self.paused=paused;self.startup=startup;if info_changed{self.hint=hint.to_owned();}
   if !preferences_equal(&old_view,&self.draft)||old_applied.sounds!=s.sounds||old_startup!=self.startup_draft||old_paused!=paused||old_ready!=self.apply_ready()||old_dirty!=self.dirty(){self.sync();return}
   for w in 1..=4{if appearance_value(&old_view,w)!=appearance_value(&self.draft,w){self.sync_appearance(w,&old_view);}}
+  if old_view.cursor_theme!=self.draft.cursor_theme{self.sync_cursor_theme();}
   if info_changed||old_applied.coat!=s.coat||old_applied.pointer!=s.pointer||old_applied.baked!=s.baked{InvalidateRect(self.main,null(),0);}
  }
 }
@@ -571,7 +644,8 @@ impl State{
    let nr=self.px(16);let wrap=self.draft.english&&(compact_rows(self.panel_w)||(self.dip(inner.w())<180&&self.label(id).chars().count()>12));let label_h=if wrap{30}else{19};let image=Rect::new(inner.l+self.px(4),inner.t+self.px(4),inner.w()-self.px(8),(inner.h()-self.px(label_h+5)).max(self.px(19)));self.paint_pet(d.dc,(id-CARD_FIRST)as usize,image);
    write(d.dc,&self.label(id),Rect::new(inner.l+2,inner.b-self.px(label_h+2),inner.w()-4,self.px(label_h)),self.small,p.text,if wrap{WRAP|1|0x8000}else{CENTER});if selected{dot(d.dc,Rect::new(inner.r-nr-5,inner.t+4,nr,nr),p.accent);write(d.dc,"✓",Rect::new(inner.r-nr-5,inner.t+3,nr,nr),self.small,if self.high_contrast{GetSysColor(14)}else{rgb(255,255,255)},CENTER);}return
   }
-  if TOGGLES.contains(&id)||(TIGHT_FIRST..=TIGHT_LAST).contains(&id){solid(d.dc,r,p.surface);rounded(d.dc,r.inset(1),if pressed{p.card}else{p.surface},if focus{p.accent}else{p.surface},self.px(7),1);let tcol=if disabled{p.disabled}else{p.text};write(d.dc,&self.label(id),Rect::new(r.l+self.px(8),r.t,r.w()-self.px(62),r.h()),self.font,tcol,LEFT);
+  if id==CURSOR_THEME_STATUS_ID{solid(d.dc,r,p.surface);write(d.dc,self.cursor_theme_status_text(),r.inset(self.px(6)),self.small,if self.theme_failed||self.cursor_theme_status.warning(){p.accent}else{p.muted},WRAP);return}
+  if id==CURSOR_THEME_ID||TOGGLES.contains(&id)||(TIGHT_FIRST..=TIGHT_LAST).contains(&id){solid(d.dc,r,p.surface);rounded(d.dc,r.inset(1),if pressed{p.card}else{p.surface},if focus{p.accent}else{p.surface},self.px(7),1);let tcol=if disabled{p.disabled}else{p.text};write(d.dc,&self.label(id),Rect::new(r.l+self.px(8),r.t+if id==CURSOR_THEME_ID{self.px(4)}else{0},r.w()-self.px(62),r.h()-if id==CURSOR_THEME_ID{self.px(8)}else{0}),self.font,tcol,if id==CURSOR_THEME_ID{WRAP}else{LEFT});
    let ww=self.px(40);let hh=self.px(20);let q=Rect::new(r.r-ww-self.px(9),r.t+(r.h()-hh)/2,ww,hh);let switch=if selected&&!disabled{p.accent}else{p.border};rounded(d.dc,q,switch,switch,hh,1);let n=hh-self.px(6);let xx=if selected{q.r-n-self.px(3)}else{q.l+self.px(3)};dot(d.dc,Rect::new(xx,q.t+self.px(3),n,n),if disabled{p.disabled}else if self.high_contrast{if selected{GetSysColor(14)}else{p.base}}else{rgb(255,255,255)});return
   }
   let prim=id==APPLY_ID&&!disabled;let b=if prim{p.accent}else if selected{p.selected}else if pressed{p.base2}else{p.card};solid(d.dc,r,if self.glass&&(id==RESET_ID||id==APPLY_ID){p.surface}else if id>=RESET_ID||id==PREVIEW_ID||id==PAUSE_ID{p.base}else{p.surface});rounded(d.dc,r.inset(1),b,if selected||prim{p.accent}else{focus_color},self.px(9),1);let c=if prim&&!mask_pass(){if self.high_contrast{GetSysColor(14)}else{rgb(32,35,40)}}else if disabled{p.disabled}else{p.text};write(d.dc,&self.label(id),r.inset(self.px(3)),self.small,c,CENTER);
@@ -694,6 +768,8 @@ impl ModernWindow{
  fn refresh(&mut self,s:&Settings,paused:bool,startup:bool,hint:&str){if self.is_open(){unsafe{self.state.borrow_mut().refresh(s,paused,startup,hint);}}}
  fn ack_live(&mut self,serial:u32,w:usize,s:&Settings,success:bool){if self.is_open(){unsafe{self.state.borrow_mut().ack_live(serial,w,s,success);}}}
  fn ack_preferences(&mut self,s:&Settings){if self.is_open(){unsafe{self.state.borrow_mut().ack_preferences(s);}}}
+ fn ack_cursor_theme(&mut self,serial:u32,s:&Settings,outcome:ThemeOutcome,status:ThemeStatus){if self.is_open(){unsafe{self.state.borrow_mut().ack_cursor_theme(serial,s,outcome,status);}}}
+ fn set_cursor_theme_status(&mut self,status:ThemeStatus){if self.is_open(){unsafe{self.state.borrow_mut().set_cursor_theme_status(status);}}}
  fn update_save(&mut self,failed:bool,ack:bool){if self.is_open(){unsafe{self.state.borrow_mut().update_save(failed,ack)}}}
  fn ack_startup(&mut self,value:bool){if self.is_open(){unsafe{self.state.borrow_mut().ack_startup(value);}}}
  fn status(&mut self,fps:Option<f64>,elapsed:f64,quiet:bool){if self.is_open(){let mut s=self.state.borrow_mut();let old=s.quiet;s.fps=fps.filter(|v|v.is_finite()&&*v>=0.&&*v<=1000.);s.elapsed=if elapsed.is_finite(){elapsed.max(0.)}else{0.};s.quiet=quiet;unsafe{if old!=quiet{s.sync()}else{InvalidateRect(s.main,null(),0);}}}}
@@ -714,6 +790,9 @@ impl SettingsWindow{
  pub fn refresh(&mut self,s:&Settings,paused:bool,startup:bool,hint:&str){match &mut self.inner{Inner::Modern(w)=>w.refresh(s,paused,startup,hint),Inner::Legacy(w)=>w.refresh(s,paused,startup,hint)}}
  pub fn ack_live(&mut self,serial:u32,field_w:usize,s:&Settings,success:bool){if let Inner::Modern(w)=&mut self.inner{w.ack_live(serial,field_w,s,success);}}
  pub fn ack_preferences(&mut self,s:&Settings){if let Inner::Modern(w)=&mut self.inner{w.ack_preferences(s);}}
+ pub fn accepts_cursor_theme_request(&self,serial:u32,op:ThemeOp)->bool{match &self.inner{Inner::Modern(w)=>w.is_open()&&w.state.borrow().theme_draft.pending==Some((serial,op)),Inner::Legacy(w)=>w.accepts_cursor_theme_request(serial,op)}}
+ pub fn ack_cursor_theme(&mut self,serial:u32,s:&Settings,outcome:ThemeOutcome,status:ThemeStatus){match &mut self.inner{Inner::Modern(w)=>w.ack_cursor_theme(serial,s,outcome,status),Inner::Legacy(w)=>w.ack_cursor_theme(serial,s,outcome,status)}}
+ pub fn set_cursor_theme_status(&mut self,status:ThemeStatus){match &mut self.inner{Inner::Modern(w)=>w.set_cursor_theme_status(status),Inner::Legacy(w)=>w.set_cursor_theme_status(status)}}
  pub fn set_save_failed(&mut self,failed:bool){if let Inner::Modern(w)=&mut self.inner{w.update_save(failed,false);}}
  pub fn ack_save(&mut self,failed:bool){if let Inner::Modern(w)=&mut self.inner{w.update_save(failed,true);}}
  pub fn ack_startup(&mut self,value:bool){if let Inner::Modern(w)=&mut self.inner{w.ack_startup(value);}}
@@ -801,5 +880,84 @@ impl SettingsWindow{
    let above=focus_scroll_delta(-11,29,100,dpi);assert!(i64::from(above)*i64::from(dpi)<=-11*96);
   }
   assert_eq!(focus_scroll_delta(12,90,70,96),12);
+ }
+}
+
+#[cfg(test)]mod cursor_theme_ui_tests{
+ use super::*;
+ #[test]fn theme_request_bounded_and_separate(){
+  for op in [ThemeOp::Disable,ThemeOp::Enable,ThemeOp::Recover]{for serial in [1,LIVE_SERIAL_MAX]{assert_eq!(decode_theme_request(encode_theme_request(op,serial).unwrap()),Some((op,serial)));}}
+  for serial in [0,LIVE_SERIAL_MAX+1]{assert!(encode_theme_request(ThemeOp::Enable,serial).is_none());}
+  for raw in [-1,0,1,2,3,7,1isize<<31,1isize<<24]{assert!(decode_theme_request(raw).is_none());}
+  assert!(!valid_live(4,3));assert!(decode_apply(encode_apply(&Settings::default())|3<<13).is_none()); // original 3-mode contract
+ }
+ #[test]fn theme_ack_never_optimistic_and_apply_cannot_rollback(){
+  let mut applied=Settings::default();let mut draft=applied;draft.opacity=37;draft.sounds=false;let mut theme=ThemeDraft::default();
+  theme.pending=Some((10,ThemeOp::Enable));let old=applied;
+  assert_eq!(theme.ack(&mut applied,&mut draft,9,&old,ThemeOutcome::Succeeded),None);assert!(!draft.cursor_theme);
+  assert_eq!(theme.ack(&mut applied,&mut draft,10,&old,ThemeOutcome::Cancelled),Some(ThemeOutcome::Cancelled));assert!(!draft.cursor_theme);
+  theme.pending=Some((11,ThemeOp::Enable));let mut on=old;on.cursor_theme=true;
+  assert_eq!(theme.ack(&mut applied,&mut draft,11,&on,ThemeOutcome::Succeeded),Some(ThemeOutcome::Succeeded));assert!(draft.cursor_theme);
+  assert_eq!(draft.opacity,37);assert!(!draft.sounds);assert!(applied.with_preferences_from(decode_apply(encode_apply(&old)).unwrap()).cursor_theme);
+  copy_preferences(&mut draft,&old);assert!(draft.cursor_theme);
+  theme.pending=Some((12,ThemeOp::Recover));on.pointer=PointerMode::SystemDot;
+  assert_eq!(theme.ack(&mut applied,&mut draft,12,&on,ThemeOutcome::Failed),Some(ThemeOutcome::Failed));assert!(draft.cursor_theme);assert_eq!(draft.pointer,PointerMode::SystemDot);
+  theme.pending=Some((13,ThemeOp::Recover));assert_eq!(theme.ack(&mut applied,&mut draft,13,&old,ThemeOutcome::Succeeded),Some(ThemeOutcome::Succeeded));assert!(!draft.cursor_theme);assert_eq!(draft.pointer,PointerMode::System);
+  assert!(ThemeStatus::Conflict.warning());assert!(ThemeStatus::RecoveryFailed.warning());
+ }
+ #[test]fn new_controls_stay_inside_existing_scrollable_section(){
+  for dpi in [96i32,120,144,168,192]{for w in [80,120,220,296,320,439,440,700,1010]{let compact=compact_rows(w);let y=317;let rects=cursor_theme_layout(w,y,compact);let b=y+display_base_height(compact)+THEME_EXTRA_HEIGHT;
+   let q=|n:i32|((i64::from(n)*i64::from(dpi)+48)/96)as i32;
+   let opacity_bottom=y+display_offsets(compact)[5]+33;assert!(q(rects[0].t)>=q(opacity_bottom));
+   for r in rects{assert!(r.l>=0&&r.r<=w-2&&r.t>=y&&q(r.b)<q(b));}
+   for a in 0..3{for z in a+1..3{assert!(q(rects[a].b)<=q(rects[z].t));}}
+  }}
+ }
+}
+
+#[cfg(test)]mod cursor_theme_native_tests{
+ use super::*;
+ #[link(name="user32")]extern "system"{
+  fn PeekMessageW(m:*mut MSG,w:H,min:u32,max:u32,flags:u32)->i32;
+  fn GetWindowTextW(w:H,text:*mut u16,n:i32)->i32;
+  fn GetDlgItem(w:H,id:i32)->H;
+  fn IsWindowEnabled(w:H)->i32;
+ }
+ #[link(name="kernel32")]extern "system"{fn GetModuleHandleW(name:*const u16)->H;}
+ struct Owner(H);impl Drop for Owner{fn drop(&mut self){unsafe{DestroyWindow(self.0);}}}
+ unsafe fn title(w:H)->String{let mut buf=[0u16;512];let n=GetWindowTextW(w,buf.as_mut_ptr(),512).max(0)as usize;String::from_utf16_lossy(&buf[..n])}
+ unsafe fn request(owner:H,h:H)->(ThemeOp,u32){
+  assert!(!h.is_null());SendMessageW(h,0xf5,0,0); // real button BM_CLICK, no system cursor operation
+  let mut m:MSG=std::mem::zeroed();assert_ne!(PeekMessageW(&mut m,owner,APP,APP,1),0,"button did not send owner message");
+  assert_eq!(m.wParam.0,THEME_REQUEST);decode_theme_request(m.lParam.0).expect("bounded theme token")
+ }
+ #[test]fn native_theme_controls_are_real_and_wait_for_matching_ack(){
+  unsafe{
+   let _=crate::initialize_asset_runtime().unwrap();
+   let inst=GetModuleHandleW(null());assert!(!inst.is_null());
+   let owner=Owner(CreateWindowExW(0,wide("STATIC").as_ptr(),wide("UI QA owner").as_ptr(),0x80000000,0,0,1,1,null_mut(),null_mut(),inst,null_mut()));assert!(!owner.0.is_null());
+   let mut s=Settings::default();s.english=true;
+   let mut win=SettingsWindow::open(HINSTANCE(inst),HWND(owner.0),&s,false,false,"").expect("real native settings window");
+   assert!(win.is_modern());win.focus();
+   let toggle=win.control_for_test(CURSOR_THEME_ID).0;let recover=win.control_for_test(RESTORE_CURSOR_ID).0;let status=win.control_for_test(CURSOR_THEME_STATUS_ID).0;
+   assert!(title(toggle).contains("Off"));assert!(title(status).contains("17 cursor roles"));
+   assert!(!win.accepts_cursor_theme_request(1,ThemeOp::Enable));
+   let (op,n)=request(owner.0,toggle);assert_eq!(op,ThemeOp::Enable);assert!(win.accepts_cursor_theme_request(n,op));assert!(!win.accepts_cursor_theme_request(n,ThemeOp::Recover));assert_eq!(IsWindowEnabled(toggle),0);assert_eq!(IsWindowEnabled(win.control_for_test(POINTER_FIRST).0),0);assert!(title(toggle).contains("Off"));
+   win.ack_cursor_theme(n+1,&s,ThemeOutcome::Cancelled,ThemeStatus::Off);assert!(win.accepts_cursor_theme_request(n,op));
+   win.ack_cursor_theme(n,&s,ThemeOutcome::Cancelled,ThemeStatus::Off);assert!(!win.accepts_cursor_theme_request(n,op));assert_ne!(IsWindowEnabled(toggle),0);assert!(title(toggle).contains("Off"));
+   let (op,n)=request(owner.0,toggle);assert_eq!(op,ThemeOp::Enable);s.cursor_theme=true;win.ack_cursor_theme(n,&s,ThemeOutcome::Succeeded,ThemeStatus::Active);assert!(title(toggle).contains("On"));assert!(title(status).contains("17 system cursor roles"));
+   let (op,n)=request(owner.0,recover);assert_eq!(op,ThemeOp::Recover);win.ack_cursor_theme(n,&s,ThemeOutcome::Failed,ThemeStatus::RecoveryFailed);assert!(title(toggle).contains("On"));assert!(title(status).contains("Recovery failed"));assert_ne!(IsWindowEnabled(recover),0);
+   let (op,n)=request(owner.0,recover);assert_eq!(op,ThemeOp::Recover);s.cursor_theme=false;win.ack_cursor_theme(n,&s,ThemeOutcome::Succeeded,ThemeStatus::Off);assert!(title(toggle).contains("Off"));assert!(!win.accepts_cursor_theme_request(n,op));win.close();
+   // Remove only the old window's harmless close notification from this fake owner.
+   let mut m:MSG=std::mem::zeroed();while PeekMessageW(&mut m,owner.0,APP,APP,1)!=0{}
+   let mut legacy=SettingsDialog::open(HINSTANCE(inst),HWND(owner.0),&s,false,false,"").expect("native legacy dialog");
+   legacy.focus();let toggle=GetDlgItem(legacy.hwnd().0,1024);let recover=GetDlgItem(legacy.hwnd().0,1025);let status=GetDlgItem(legacy.hwnd().0,1026);
+   assert_eq!(SendMessageW(toggle,0xf0,0,0),0);
+   let (op,n)=request(owner.0,toggle);assert_eq!(op,ThemeOp::Enable);assert!(legacy.accepts_cursor_theme_request(n,op));assert_eq!(SendMessageW(toggle,0xf0,0,0),0);
+   legacy.ack_cursor_theme(n,&s,ThemeOutcome::Cancelled,ThemeStatus::Off);assert!(!legacy.accepts_cursor_theme_request(n,op));assert_eq!(SendMessageW(toggle,0xf0,0,0),0);
+   let (_,n)=request(owner.0,toggle);s.cursor_theme=true;legacy.ack_cursor_theme(n,&s,ThemeOutcome::Succeeded,ThemeStatus::Active);assert_eq!(SendMessageW(toggle,0xf0,0,0),1);
+   let (op,n)=request(owner.0,recover);assert_eq!(op,ThemeOp::Recover);legacy.ack_cursor_theme(n,&s,ThemeOutcome::Failed,ThemeStatus::Conflict);assert_eq!(SendMessageW(toggle,0xf0,0,0),1);assert!(title(status).contains("scheme/session needs recovery confirmation"));
+   let (_,n)=request(owner.0,recover);s.cursor_theme=false;legacy.ack_cursor_theme(n,&s,ThemeOutcome::Succeeded,ThemeStatus::Off);assert_eq!(SendMessageW(toggle,0xf0,0,0),0);assert!(title(status).contains("Theme off"));legacy.close();
+  }
  }
 }

@@ -159,6 +159,51 @@ fn install_value(key:H,name:&str)->Option<String>{unsafe{
  if RegGetValueW(key,std::ptr::null(),wide(name).as_ptr(),2,std::ptr::null_mut(),value.as_mut_ptr().cast(),&mut size)!=0||size as usize>value.len()*2||size%2!=0{return None}
  String::from_utf16(nul_trim(&value[..size as usize/2])).ok()
 }}
+// A portable EXE does not have an uninstaller to certify. For the registered
+// installation, however, a version string changed by the in-app updater is
+// NOT evidence that its existing uninstaller knows how to recover pointers.
+// Only the corresponding successful Setup transaction writes these markers.
+// Read the existing HKCU64 key; never create, repair, or write it here.
+fn verify_portable_theme_path(exe:&Path)->Result<(),String>{
+ // An installed compatibility-named executable beside an Inno uninstaller
+ // is not a verified portable copy merely because this account has no
+ // corresponding registration (e.g. another user's installation).
+ if !exe.file_name().and_then(OsStr::to_str).is_some_and(|n|n.eq_ignore_ascii_case(NAME)){return Ok(())}
+ let parent=exe.parent().ok_or("Missing executable directory")?;
+ for entry in fs::read_dir(parent).map_err(|_|"Could not verify the executable directory")?{
+  let entry=entry.map_err(|_|"Could not verify the executable directory")?;
+  let n=entry.file_name();let Some(n)=n.to_str()else{continue};let n=n.to_ascii_lowercase();
+  if n.len()>=10&&n.starts_with("unins")&&n.ends_with(".exe")&&n[5..n.len()-4].bytes().all(|b|b.is_ascii_digit()){
+   return Err("Uninstaller ownership is not verified".into());
+  }
+ }
+ Ok(())
+}
+pub(crate) fn cursor_theme_available(exe:&Path)->Result<(),String>{
+ struct Key(H);impl Drop for Key{fn drop(&mut self){unsafe{RegCloseKey(self.0);}}}
+ let mut raw=std::ptr::null_mut();
+ let result=unsafe{RegOpenKeyExW(hkcu(),wide(SETUP_UNINSTALL_KEY).as_ptr(),0,0x0001|0x0100,&mut raw)};
+ if result==2{return verify_portable_theme_path(exe)} // no corresponding Setup registration
+ if result!=0||raw.is_null(){return Err("Could not verify the installation registration".into())}
+ let key=Key(raw);
+ let location=install_value(key.0,"InstallLocation").map(PathBuf::from).filter(|p|p.is_absolute()).ok_or("Invalid installation registration")?;
+ if !same_path(&location.join(NAME),exe){return verify_portable_theme_path(exe)} // another portable copy
+ if !matches!(install_value(key.0,"DisplayName").as_deref(),Some("ChasePaw")){return Err("Installation identity is not verified".into())}
+ let command=install_value(key.0,"UninstallString").ok_or("Missing uninstaller registration")?;
+ let uninstall=PathBuf::from(command.strip_prefix('"').and_then(|s|s.strip_suffix('"')).unwrap_or(&command));
+ let filename=uninstall.file_name().and_then(OsStr::to_str).ok_or("Invalid uninstaller registration")?.to_ascii_lowercase();
+ if !uninstall.is_absolute()||!filename.starts_with("unins")||!filename.ends_with(".exe")||filename.len()<10||
+    !filename[5..filename.len()-4].bytes().all(|b|b.is_ascii_digit())||!uninstall.is_file()||
+    !uninstall.parent().is_some_and(|d|same_path(d,&location)){
+  return Err("Uninstaller ownership is not verified".into())
+ }
+ let mut schema=0u32;let mut bytes=4u32;
+ let rc=unsafe{RegGetValueW(key.0,std::ptr::null(),wide("ChasePawPointerRecoverySchema").as_ptr(),0x10,std::ptr::null_mut(),(&mut schema as *mut u32).cast(),&mut bytes)};
+ if rc!=0||bytes!=4||schema!=1{return Err("Uninstaller does not support pointer recovery".into())}
+ let owner=crate::cursor::current_user_sid()?;
+ if install_value(key.0,"ChasePawPointerRecoveryOwner").as_deref()!=Some(owner.as_str()){return Err("The installation owner cannot be verified".into())}
+ Ok(())
+}
 pub fn sync_installed_metadata(exe:&Path,tag:&str)->Result<bool,String>{
  let version=tag.strip_prefix('v').ok_or("Missing update version")?;
  let mut parts=[0u16;4];let v:Vec<_>=version.split('.').collect();

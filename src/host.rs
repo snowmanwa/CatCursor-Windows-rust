@@ -5,6 +5,7 @@ use std::{cell::RefCell, collections::VecDeque, ffi::c_void, mem::{size_of,zeroe
 use windows::Win32::{Foundation::{HWND,HANDLE},UI::Input::HRAWINPUT};
 pub type H=*mut c_void;
 const CLASS:&str="CatCursorRust.Native.v1";
+const WM_SETTINGCHANGE:u32=0x1a;const SPI_SETCURSORS:usize=0x57;
 const WM_INPUT:u32=0xff;const WM_INPUT_DEVICE_CHANGE:u32=0xfe;const WM_CLOSE:u32=0x10;const WM_ENDSESSION:u32=0x16;const WM_DISPLAYCHANGE:u32=0x7e;const WM_DPICHANGED:u32=0x2e0;const WM_POWERBROADCAST:u32=0x218;const WM_WTSSESSION_CHANGE:u32=0x2b1;
 const WM_NCHITTEST:u32=0x84;const WM_ERASEBKGND:u32=0x14;const WM_RBUTTONUP:isize=0x205;const WM_LBUTTONDBLCLK:isize=0x203;
 const WS_POPUP:u32=0x80000000;const WS_EX_TOOLWINDOW:u32=0x80;const OVERLAY:u32=0x08000000|0x20|0x80000|8;
@@ -32,7 +33,7 @@ pub fn err(label:&str)->String{format!("{label}: {}",std::io::Error::last_os_err
 #[link(name="shell32")] extern "system" {fn Shell_NotifyIconW(op:u32,data:*mut IconData)->i32;pub fn ShellExecuteW(w:H,verb:*const u16,file:*const u16,args:*const u16,dir:*const u16,show:i32)->H;}
 #[link(name="wtsapi32")] extern "system" {fn WTSRegisterSessionNotification(w:H,flags:u32)->i32;fn WTSUnRegisterSessionNotification(w:H)->i32;}
 #[link(name="comctl32")] extern "system" {fn InitCommonControlsEx(c:*const CommonControls)->i32;}
-#[derive(Debug,Clone,Copy)] pub enum Event{Input(InputEvent,(i32,i32),f64),Menu,Pause,Quit,Repair,Resume,Display,Volume(bool,usize),Device,Mute(usize),Bake,Settings(usize,isize),Update,TrayRestart}
+#[derive(Debug,Clone,Copy)] pub enum Event{Input(InputEvent,(i32,i32),f64),Menu,Pause,Quit,Repair,Resume,Display,Volume(bool,usize),Device,Mute(usize),Bake,Settings(usize,isize),Update,TrayRestart,ThemeSession{locked:bool,resume_follows:bool},ThemeSchemeChanged}
 struct State{raw:Option<RawInput>,events:VecDeque<Event>}
 thread_local!{static STATE:RefCell<State>=RefCell::new(State{raw:None,events:VecDeque::new()});}
 fn push_event(q:&mut VecDeque<Event>,event:Event){
@@ -56,7 +57,19 @@ unsafe extern "system" fn wnd_proc(w:H,msg:u32,wp:usize,lp:isize)->isize{
     WM_INPUT_DEVICE_CHANGE=>{STATE.with(|cell|{if let Ok(mut s)=cell.try_borrow_mut(){if let Some(raw)=s.raw.as_mut(){raw.device_change(HANDLE(lp as H));}}});Some(0)},
     WM_CLOSE=>{enqueue(Event::Quit);Some(0)},WM_ENDSESSION=>{if wp!=0{enqueue(Event::Quit)}Some(0)},
     WM_DISPLAYCHANGE|WM_DPICHANGED=>{enqueue(Event::Display);None},
-    WM_WTSSESSION_CHANGE=>{if wp==8{enqueue(Event::Resume)}None},
+    // A direct cursor-scheme notification only. Never dereference the
+    // sender's LPARAM, poll a registry key, or intercept legacy behavior.
+    WM_SETTINGCHANGE if wp==SPI_SETCURSORS=>{enqueue(Event::ThemeSchemeChanged);None},
+    WM_WTSSESSION_CHANGE=>{
+      // The existing Unlock/Resume event stays exactly where it was; the
+      // additional notification is consumed ONLY by opted-in theme safety.
+      match wp{
+       2|4|6|7=>enqueue(Event::ThemeSession{locked:true,resume_follows:false}),
+       1|3|5=>enqueue(Event::ThemeSession{locked:false,resume_follows:false}),
+       8=>{enqueue(Event::ThemeSession{locked:false,resume_follows:true});enqueue(Event::Resume)},
+       _=>{}
+      }None
+    },
     WM_POWERBROADCAST=>{if wp==7||wp==18{enqueue(Event::Resume)}None},
     MSG_TRAY=>{if lp==WM_RBUTTONUP{enqueue(Event::Menu)}else if lp==WM_LBUTTONDBLCLK{enqueue(Event::Pause)}Some(0)},
     MSG_REPAIR=>{enqueue(Event::Repair);Some(0)}, MSG_BAKE=>{enqueue(Event::Bake);Some(0)},

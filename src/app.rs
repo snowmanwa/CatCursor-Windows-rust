@@ -1,6 +1,6 @@
 //! Native Rust application entry point, UI-thread state, event dispatch and timing.
 //! Native Rust runtime; original numerical rig and native Direct2D renderer.
-use crate::{config::{Settings,PointerMode,RateMode,COAT_ZH,COAT_EN,COAT_COUNT},desktop_policy::{self,QUIET_POLL},cursor::{Cursor,Dot,Single},pet::{Pet,BakeStatus},audio_native::Volume,host::{self,Event,H},input::{InputState,InputAction,InputEffects,InputEvent},pump::{Scheduler,Wake,drain_messages},settings_ui::SettingAction,modern_settings::{self,SettingsWindow as SettingsDialog}};
+use crate::{config::{Settings,PointerMode,RateMode,COAT_ZH,COAT_EN,COAT_COUNT},desktop_policy::{self,QUIET_POLL},cursor::{self,Cursor,Dot,Single,ThemeRecoveryState,StartupRecovery,RestoreChoice},pet::{Pet,BakeStatus},audio_native::Volume,host::{self,Event,H},input::{InputState,InputAction,InputEffects,InputEvent},pump::{Scheduler,Wake,drain_messages},settings_ui::SettingAction,modern_settings::{self,SettingsWindow as SettingsDialog,ThemeOp,ThemeOutcome,ThemeStatus}};
 use std::{ptr::null_mut,time::Duration,io::Write};
 use windows::Win32::Foundation::{HWND,HINSTANCE,WPARAM,LPARAM,HANDLE};
 #[link(name="ole32")] extern "system"{fn CoInitializeEx(res:H,flags:u32)->i32;fn CoUninitialize();}
@@ -30,6 +30,11 @@ impl SaveDebounce{
  fn complete(&mut self,saved:bool){self.deadline=None;self.failed=!saved;}
  fn cap_wait(&self,now:f64,wait:Option<Duration>)->Option<Duration>{match self.deadline{Some(d)=>{let until=Duration::from_secs_f64((d-now).max(0.001));Some(wait.map_or(until,|w|w.min(until)))},None=>wait}}
 }
+// Theme is independent of the three established pointer modes.
+fn wants_cursor_theme(settings:&Settings,inactive:bool,dragging:bool)->bool{
+ settings.cursor_theme&&settings.pointer==PointerMode::System&&!inactive&&!dragging
+}
+fn theme_journal_pending(state:ThemeRecoveryState)->bool{!matches!(state,ThemeRecoveryState::Off)}
 fn appearance_action(a:SettingAction)->bool{matches!(a,SettingAction::Coat(_)|SettingAction::Size(_)|SettingAction::Opacity(_)|SettingAction::Pointer(_))}
 fn cap_timeout(wait:Option<Duration>,pending:Option<Duration>)->Option<Duration>{match (wait,pending){(Some(a),Some(b))=>Some(a.min(b)),(Some(a),None)|(None,Some(a))=>Some(a),(None,None)=>None}}
 fn fade_maintenance_deadline(render:Option<f64>,fade:Option<f64>)->Option<f64>{if fade.zip(render).is_some_and(|(d,r)|r<=d+0.008){None}else{fade}}
@@ -64,32 +69,261 @@ fn tray_shortcuts_and_native_menu_contract(){
 struct App{
  // Field drop order keeps every native resource alive until its owner is released.
  dialog:Option<SettingsDialog>,update_checker:crate::updates::Checker,update_ui:crate::update_ui::Controller,volume:Option<Volume>,pet:Pet,dot:Dot,cursor:Cursor,scheduler:Scheduler,host:host::Host,
- settings:Settings,save_debounce:SaveDebounce,input:InputState,input_screen:Option<crate::motion::Screen>,input_swapped:bool,input_double_seconds:f64,mode:Mode,asset_init_ms:f64,paused:bool,quiet:bool,last_quiet_check:f64,rate_monitor:usize,display_hz:u32,dirty:bool,quit:bool,sleeping:bool,sleep_reclaim_at:Option<f64>,start:f64,last:f64,next:f64,next_probe:f64,last_repair:f64,last_tip:f64,last_ui_status:f64,measured_fps:Option<f64>,next_bake_poll:f64,bake:BakeStatus,frames:u64,total:u64,worst:f64,shortest:f64,sleep_frames:u64,rest_observed:bool,intervals:Vec<f64>,bench_drag:bool,bench_rolled:bool,sleep_probe:SleepProbe,
+ settings:Settings,save_debounce:SaveDebounce,
+ theme_session_locked:bool,theme_desktop_wait:bool,theme_blocked:bool,theme_ack_pending:bool,theme_setup_ok:Option<bool>,theme_error:Option<String>,
+ input:InputState,input_screen:Option<crate::motion::Screen>,input_swapped:bool,input_double_seconds:f64,mode:Mode,asset_init_ms:f64,paused:bool,quiet:bool,last_quiet_check:f64,rate_monitor:usize,display_hz:u32,dirty:bool,quit:bool,sleeping:bool,sleep_reclaim_at:Option<f64>,start:f64,last:f64,next:f64,next_probe:f64,last_repair:f64,last_tip:f64,last_ui_status:f64,measured_fps:Option<f64>,next_bake_poll:f64,bake:BakeStatus,frames:u64,total:u64,worst:f64,shortest:f64,sleep_frames:u64,rest_observed:bool,intervals:Vec<f64>,bench_drag:bool,bench_rolled:bool,sleep_probe:SleepProbe,
 }
 impl App{
- fn new(mode:Mode)->Result<Self,String>{
+ fn new(mode:Mode,recovery:StartupRecovery)->Result<Self,String>{
   let benchmark=mode.benchmark();let host=host::Host::new(benchmark)?;let mut pet=Pet::new(host.cat,host.yarn)?;let mut settings=if benchmark{Settings::default()}else{Settings::load().unwrap_or_else(|_|{let mut s=Settings::default();s.updates=false;s})};
   if benchmark{settings.pointer=PointerMode::System;settings.sounds=false;settings.updates=false;settings.baked=mode==Mode::Baked;settings.rate=if mode==Mode::Fps30{RateMode::Fps30}else if mode==Mode::Auto{RateMode::Auto}else{RateMode::Fps60};settings.auto_quiet=false;}
+  // Abnormal shutdown recovery was verified before resource/host startup.
+  // Never reinstall it in this session even if saving the OFF choice fails.
+  if recovery.recovered_interrupted{settings.cursor_theme=false;}
   pet.config(&settings)?;let dot=Dot::new(host.dot)?;let scheduler=Scheduler::new().map_err(|e|e.to_string())?;
-  let volume=if benchmark{None}else{Volume::new(host.control)};pet.set_audible(volume.as_ref().map_or(false,|v|v.audible()));let t=host::now();let update_checker=crate::updates::Checker::new(host.control as usize,!benchmark&&settings.updates);let mut app=Self{dialog:None,update_checker,update_ui:crate::update_ui::Controller::new(),volume,pet,dot,cursor:Cursor::new(),scheduler,host,settings,save_debounce:SaveDebounce::default(),input:InputState::default(),input_screen:None,input_swapped:false,input_double_seconds:0.5,mode,asset_init_ms:0.,paused:false,quiet:false,last_quiet_check:-10.,rate_monitor:0,display_hz:60,dirty:true,quit:false,sleeping:false,sleep_reclaim_at:None,start:t,last:t-1./60.,next:t,next_probe:t,last_repair:t,last_tip:t,last_ui_status:t-2.,measured_fps:None,next_bake_poll:t,bake:BakeStatus::default(),frames:0,total:0,worst:0.,shortest:f64::INFINITY,sleep_frames:0,rest_observed:false,intervals:Vec::new(),bench_drag:false,bench_rolled:false,sleep_probe:SleepProbe::default()};
+  let volume=if benchmark{None}else{Volume::new(host.control)};pet.set_audible(volume.as_ref().map_or(false,|v|v.audible()));let t=host::now();let update_checker=crate::updates::Checker::new(host.control as usize,!benchmark&&settings.updates);let mut app=Self{dialog:None,update_checker,update_ui:crate::update_ui::Controller::new(),volume,pet,dot,cursor:Cursor::with_recovery(recovery.state),scheduler,host,settings,save_debounce:SaveDebounce::default(),
+   theme_session_locked:false,theme_desktop_wait:false,theme_blocked:theme_journal_pending(recovery.state),
+   theme_ack_pending:recovery.recovered_interrupted,theme_setup_ok:None,theme_error:recovery.detail,
+   input:InputState::default(),input_screen:None,input_swapped:false,input_double_seconds:0.5,mode,asset_init_ms:0.,paused:false,quiet:false,last_quiet_check:-10.,rate_monitor:0,display_hz:60,dirty:true,quit:false,sleeping:false,sleep_reclaim_at:None,start:t,last:t-1./60.,next:t,next_probe:t,last_repair:t,last_tip:t,last_ui_status:t-2.,measured_fps:None,next_bake_poll:t,bake:BakeStatus::default(),frames:0,total:0,worst:0.,shortest:f64::INFINITY,sleep_frames:0,rest_observed:false,intervals:Vec::new(),bench_drag:false,bench_rolled:false,sleep_probe:SleepProbe::default()};
+  if app.theme_ack_pending&&!benchmark{app.cursor.set_startup_ack_needed(true);app.persist_settings(settings.updates);}
   app.input.set_enhanced(settings.enhanced_interaction);if settings.enhanced_interaction{app.input_swapped=primary_swap();app.input_double_seconds=double_click_seconds();}
    app.refresh_rate(true);if !benchmark{host::listen(true)?;app.update_auto_quiet(t,true);if !app.quiet{app.apply_pointer(false);app.tooltip("ready");}}Ok(app)
  }
  fn tr<'a>(&self,zh:&'a str,en:&'a str)->&'a str{if self.settings.english{en}else{zh}}
  fn tooltip(&mut self,state:&str){let coat=if self.settings.english{COAT_EN}else{COAT_ZH}[usize::from(self.settings.coat.min((COAT_COUNT-1) as u8))];self.host.tooltip(&format!("ChasePaw {} · {coat} · {state}",env!("CARGO_PKG_VERSION")));}
  fn hint(&self)->String{if self.quiet{return if self.paused{self.tr("全屏静默；退出后保持手动暂停。","Fullscreen quiet; manual pause remains after leaving.")}else{self.tr("全屏/游戏自动静默中","Auto-quiet in fullscreen/game")}.into()}match self.bake.state{1=>format!("{} {}/{} ({}%)",self.tr("本地烘焙","Local baking"),self.bake.done,self.bake.total,if self.bake.total>0{100*self.bake.done/self.bake.total}else{0}),2=>self.tr("本地缓存已就绪","Local cache ready").into(),3=>self.tr("烘焙失败，使用实时渲染","Baking failed; using live rendering").into(),_=>String::new()}}
- fn refresh_dialog(&mut self){if self.dialog.is_some(){let hint=self.hint();let startup=startup_state();let fps=if self.inactive()||self.sleeping{None}else{self.measured_fps};let elapsed=host::now()-self.start;if let Some(d)=self.dialog.as_mut(){d.refresh(&self.settings,self.paused,startup,&hint);d.set_save_failed(self.save_debounce.failed);d.set_status(fps,elapsed,self.quiet);}}}
+ fn refresh_dialog(&mut self){if self.dialog.is_some(){let hint=self.hint();let startup=startup_state();let fps=if self.inactive()||self.sleeping{None}else{self.measured_fps};let elapsed=host::now()-self.start;let theme=self.theme_status();if let Some(d)=self.dialog.as_mut(){d.refresh(&self.settings,self.paused,startup,&hint);d.set_save_failed(self.save_debounce.failed);d.set_cursor_theme_status(theme);d.set_status(fps,elapsed,self.quiet);}}}
  fn open_dialog(&mut self){if let Some(d)=self.dialog.as_ref().filter(|d|d.is_open()){d.focus();return}let hint=self.hint();match SettingsDialog::open(HINSTANCE(self.host.instance),HWND(self.host.control),&self.settings,self.paused,startup_state(),&hint){Ok(d)=>{self.dialog=Some(d);self.refresh_dialog();},Err(e)=>host::message(&format!("Settings: {e}"))}}
- fn apply_pointer(&mut self,force:bool){if self.mode.benchmark(){return}let laser=!self.inactive()&&!self.input.dragging&&self.settings.pointer==PointerMode::Laser;if let Err(e)=self.cursor.apply(laser,self.settings.shapes,force){self.settings.pointer=PointerMode::System;let _=self.cursor.restore();host::message(&format!("Pointer unchanged or restored. {e}"));}if self.inactive()||self.input.dragging||self.settings.pointer!=PointerMode::SystemDot{self.dot.hide()}}
+ fn theme_status(&self)->ThemeStatus{
+  match self.cursor.theme_recovery_state(){
+   ThemeRecoveryState::Conflict=>ThemeStatus::Conflict,
+   ThemeRecoveryState::Failed=>ThemeStatus::RecoveryFailed,
+   ThemeRecoveryState::Active{..} if !self.settings.cursor_theme||self.theme_blocked=>ThemeStatus::RecoveryFailed,
+   ThemeRecoveryState::Active{..} if self.theme_session_locked||self.theme_desktop_wait=>ThemeStatus::Suspended,
+   ThemeRecoveryState::Active{..}=>ThemeStatus::Active,
+   ThemeRecoveryState::Off if self.theme_ack_pending&&self.theme_blocked=>ThemeStatus::RecoveryFailed,
+   ThemeRecoveryState::Off if self.theme_setup_ok==Some(false)=>ThemeStatus::Unavailable,
+   ThemeRecoveryState::Off if self.theme_blocked=>ThemeStatus::ActivationFailed,
+   ThemeRecoveryState::Off if self.settings.cursor_theme=>ThemeStatus::Suspended,
+   ThemeRecoveryState::Off=>ThemeStatus::Off,
+  }
+ }
+ fn mark_theme_failure(&mut self,detail:String){self.theme_blocked=true;self.theme_error=Some(detail);self.dot.hide();}
+ fn report_theme_failure(&self){
+  if self.theme_setup_ok==Some(false)&&!self.theme_ack_pending&&!theme_journal_pending(self.cursor.theme_recovery_state()){
+   host::message(self.tr("此安装的卸载器尚不支持安全恢复。请使用新版 Setup 覆盖安装后再启用 ChasePaw 指针主题。","This installation cannot safely restore pointers during uninstall. Install the new Setup over your existing copy before enabling the ChasePaw pointer theme."));
+  }else{
+   let detail=self.theme_error.as_deref().unwrap_or(self.tr("指针恢复未得到确认。请先在设置中恢复系统指针。","Pointer recovery has not been verified. Restore system pointers in Settings first."));
+   host::message(&format!("{} {}",self.tr("指针主题操作未完成。","Pointer theme operation not completed."),detail));
+  }
+ }
+ fn check_theme_installation(&mut self,refresh:bool)->bool{
+  if !refresh{if let Some(ok)=self.theme_setup_ok{return ok;}}
+  let check=std::env::current_exe().map_err(|_|"Could not find current executable".to_owned()).and_then(|p|crate::installation::cursor_theme_available(&p));
+  self.theme_setup_ok=Some(check.is_ok());if let Err(e)=check{self.theme_error=Some(e);return false;}true
+ }
+ fn finish_theme_ack(&mut self){
+  if !self.theme_ack_pending||self.settings.cursor_theme{return;}
+  // Only called after OFF has actually been persisted.
+  match self.cursor.ack_recovery(){Ok(())=>self.theme_ack_pending=false,Err(e)=>self.mark_theme_failure(e)}
+ }
+ fn restore_runtime_theme(&mut self)->bool{
+  match self.cursor.theme_recovery_state(){
+   ThemeRecoveryState::Off=>return true,
+   ThemeRecoveryState::Conflict|ThemeRecoveryState::Failed=>{self.dot.hide();return false;},
+   ThemeRecoveryState::Active{..}=>{}
+  }
+  if !cursor::interactive_default_desktop(){self.theme_desktop_wait=true;self.dot.hide();return false;}
+  match self.cursor.restore(){
+   Ok(()) if !theme_journal_pending(self.cursor.theme_recovery_state())=>true,
+   Ok(())=>{self.mark_theme_failure(self.tr("指针方案或会话需确认恢复。","The pointer scheme or session needs recovery confirmation.").to_owned());false},
+   Err(e)=>{self.mark_theme_failure(e);false},
+  }
+ }
+ fn recover_after_desktop_wait(&mut self)->bool{
+  self.theme_desktop_wait=false;
+  match self.cursor.theme_recovery_state(){
+   ThemeRecoveryState::Off=>true,
+   ThemeRecoveryState::Conflict=>false,
+   ThemeRecoveryState::Active{..}=>self.restore_runtime_theme(),
+   ThemeRecoveryState::Failed=>{
+    // Retry recovery once when the safe desktop returns, never silently
+    // restart a failed theme installation.
+    if let Err(e)=self.cursor.retry_theme_recovery(){self.mark_theme_failure(e);return false;}
+    if theme_journal_pending(self.cursor.theme_recovery_state()){self.theme_blocked=true;return false;}
+    self.theme_blocked=true;
+    if self.cursor.startup_ack_needed(){
+     self.settings.cursor_theme=false;self.theme_ack_pending=true;self.persist_settings(self.settings.updates);
+     if !self.theme_ack_pending{self.theme_blocked=false;self.theme_error=None;}
+    }
+    false
+   }
+  }
+ }
+ fn check_theme_desktop(&mut self){
+  if self.mode.benchmark()||self.theme_session_locked{return;}
+  let interested=wants_cursor_theme(&self.settings,self.inactive(),self.input.dragging)||theme_journal_pending(self.cursor.theme_recovery_state());
+  if !interested{return;}
+  // Share the existing low-rate maintenance/repair; no new timer.
+  if !cursor::interactive_default_desktop(){
+   if !self.theme_desktop_wait{self.theme_desktop_wait=true;self.refresh_dialog();}
+  }else if self.theme_desktop_wait{let _=self.apply_pointer(false);self.refresh_dialog();}
+ }
+ fn theme_session_event(&mut self,locked:bool,resume_follows:bool){
+  self.theme_session_locked=locked;
+  let interested=self.settings.cursor_theme||theme_journal_pending(self.cursor.theme_recovery_state());
+  if !interested{return;}
+  self.theme_desktop_wait=true;
+  if locked{
+   // A lock notification may precede the actual switch. Restore only if
+   // Default input desktop is still verifiably safe.
+   if matches!(self.cursor.theme_recovery_state(),ThemeRecoveryState::Active{..})&&cursor::interactive_default_desktop(){let _=self.restore_runtime_theme();}
+  }else if !resume_follows{let _=self.apply_pointer(false);}
+  self.refresh_dialog();
+ }
+ fn theme_scheme_changed(&mut self){
+  if !matches!(self.cursor.theme_recovery_state(),ThemeRecoveryState::Active{..}){return;}
+  if self.theme_session_locked||!cursor::interactive_default_desktop(){self.theme_desktop_wait=true;self.sync_theme_status();return;}
+  match self.cursor.check_theme_scheme(){
+   Ok(()) if self.cursor.theme_recovery_state()==ThemeRecoveryState::Conflict=>{
+    self.mark_theme_failure(self.tr("指针方案或会话需确认恢复。当前方案已保留。","The pointer scheme or session needs recovery confirmation. The current scheme was preserved.").to_owned());
+   },
+   Err(e)=>self.mark_theme_failure(e),
+   _=>{}
+  }
+  self.sync_theme_status();
+ }
+ fn sync_theme_status(&mut self){if self.dialog.is_some(){let status=self.theme_status();if let Some(d)=self.dialog.as_mut(){d.set_cursor_theme_status(status);}}}
+ fn apply_pointer(&mut self,force:bool)->bool{
+  let result=self.apply_pointer_inner(force);self.sync_theme_status();result
+ }
+ fn apply_pointer_inner(&mut self,force:bool)->bool{
+  if self.mode.benchmark(){return true}
+  let wants_theme=wants_cursor_theme(&self.settings,self.inactive(),self.input.dragging);
+  let theme_pending=theme_journal_pending(self.cursor.theme_recovery_state());
+  if wants_theme||theme_pending{
+   if self.theme_session_locked||!cursor::interactive_default_desktop(){
+    self.theme_desktop_wait=true;self.dot.hide();
+    // Do not commit an alternate mode over a still-installed theme.
+    return !matches!(self.cursor.theme_recovery_state(),ThemeRecoveryState::Conflict|ThemeRecoveryState::Failed)
+       &&(!theme_pending||self.settings.pointer==PointerMode::System);
+   }
+   if self.theme_desktop_wait&&!self.recover_after_desktop_wait(){return false;}
+   if matches!(self.cursor.theme_recovery_state(),ThemeRecoveryState::Conflict|ThemeRecoveryState::Failed){
+    self.theme_blocked=true;self.dot.hide();return false;
+   }
+   if wants_theme{
+    self.dot.hide();
+    if self.theme_blocked||self.theme_ack_pending||!self.check_theme_installation(false){return false;}
+    match self.cursor.apply_theme(true,force){
+     Ok(()) if matches!(self.cursor.theme_recovery_state(),ThemeRecoveryState::Active{animated_roles} if animated_roles==((1<<2)|(1<<3)))=>return true,
+     Ok(())=>{let _=self.restore_runtime_theme();self.mark_theme_failure("Incomplete theme installation; no successful activation".into());return false;},
+     Err(e)=>{self.mark_theme_failure(e);return false;},
+    }
+   }
+   if !self.restore_runtime_theme(){return false;}
+  }
+  // Exact prior behavior for the established three modes.
+  let laser=!self.inactive()&&!self.input.dragging&&self.settings.pointer==PointerMode::Laser;
+  if laser&&self.theme_ack_pending{self.dot.hide();return false;}
+  let mut success=true;
+  if let Err(e)=self.cursor.apply(laser,self.settings.shapes,force){self.settings.pointer=PointerMode::System;let _=self.cursor.restore();host::message(&format!("Pointer unchanged or restored. {e}"));success=false;}
+  if self.inactive()||self.input.dragging||self.settings.pointer!=PointerMode::SystemDot{self.dot.hide()}
+  success
+ }
+ fn choose_conflict_resolution(&self,owner:HWND)->Option<RestoreChoice>{
+  let title=host::wide(self.tr("需要确认 Windows 指针恢复","Confirm Windows pointer recovery"));
+  let text=host::wide(self.tr(
+   "当前 Windows 指针方案或会话不能与启用前的备份自动确认一致。为避免覆盖你的设置，请选择：\n\n是：恢复启用前的指针方案\n否：保留当前 Windows 方案\n取消：不更改方案",
+   "The saved pointer scheme and the current Windows scheme or session cannot be reconciled automatically. Choose:\n\nYes: restore the pre-theme scheme\nNo: keep the current Windows scheme\nCancel: make no change"));
+  // MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3. Cancel is default.
+  match unsafe{host::MessageBoxW(owner.0,text.as_ptr(),title.as_ptr(),0x3|0x30|0x200)}{
+   6=>Some(RestoreChoice::RestoreOriginal),7=>Some(RestoreChoice::KeepCurrent),_=>None
+  }
+ }
+ fn enable_theme(&mut self,owner:HWND)->ThemeOutcome{
+  if theme_journal_pending(self.cursor.theme_recovery_state())||self.settings.cursor_theme{
+   if self.theme_status()==ThemeStatus::Active||self.theme_status()==ThemeStatus::Suspended{return ThemeOutcome::Succeeded;}
+   self.report_theme_failure();return ThemeOutcome::Failed;
+  }
+  if self.theme_ack_pending{
+   self.persist_settings(self.settings.updates);
+   if self.theme_ack_pending{self.report_theme_failure();return ThemeOutcome::Failed;}
+  }
+  if !self.check_theme_installation(true){self.report_theme_failure();return ThemeOutcome::Failed;}
+  if !modern_settings::confirm_cursor_theme(owner,self.settings.english,self.settings.pointer){return ThemeOutcome::Cancelled;}
+  let old=self.settings;
+  self.theme_blocked=false;self.theme_error=None;self.settings.cursor_theme=true;
+  // Non-System modes and paused/quiet states save consent as suspended.
+  if wants_cursor_theme(&self.settings,self.inactive(),self.input.dragging)&&!self.apply_pointer(false){
+   self.settings=old;self.report_theme_failure();return ThemeOutcome::Failed;
+  }
+  self.persist_settings(old.updates);ThemeOutcome::Succeeded
+ }
+ fn disable_or_recover_theme(&mut self,owner:HWND,recover:bool)->ThemeOutcome{
+  let old=self.settings;
+  if theme_journal_pending(self.cursor.theme_recovery_state()){
+   if self.theme_session_locked||!cursor::interactive_default_desktop(){
+    self.theme_error=Some(self.tr("当前输入桌面不安全，不能验证恢复。请返回正常 Windows 桌面后重试。","The input desktop is not safe for recovery. Return to the normal Windows desktop and retry.").into());
+    self.report_theme_failure();return ThemeOutcome::Failed;
+   }
+   let automatic=self.cursor.restore_theme_for_user();
+   if self.cursor.theme_recovery_state()==ThemeRecoveryState::Conflict{
+    let Some(choice)=self.choose_conflict_resolution(owner)else{return ThemeOutcome::Cancelled};
+    if let Err(e)=self.cursor.resolve_theme_recovery(choice){self.mark_theme_failure(e);self.report_theme_failure();return ThemeOutcome::Failed;}
+   }else if let Err(e)=automatic{self.mark_theme_failure(e);self.report_theme_failure();return ThemeOutcome::Failed;}
+   if theme_journal_pending(self.cursor.theme_recovery_state()){
+    self.mark_theme_failure("Pointer restoration is not verified".into());self.report_theme_failure();return ThemeOutcome::Failed;
+   }
+   self.theme_ack_pending=true;
+  }
+  if recover{
+   if self.theme_session_locked||!cursor::interactive_default_desktop(){
+    self.theme_error=Some(self.tr("当前输入桌面不安全，不能验证恢复。请返回正常 Windows 桌面后重试。","The input desktop is not safe for recovery. Return to the normal Windows desktop and retry.").into());
+    self.report_theme_failure();return ThemeOutcome::Failed;
+   }
+   // Restore button is explicit; a plain Disable does not change legacy mode.
+   if let Err(e)=self.cursor.restore(){self.mark_theme_failure(e);self.report_theme_failure();return ThemeOutcome::Failed;}
+   if theme_journal_pending(self.cursor.theme_recovery_state()){
+    self.mark_theme_failure("Pointer restoration is not verified".into());self.report_theme_failure();return ThemeOutcome::Failed;
+   }
+   self.dot.hide();self.settings.pointer=PointerMode::System;
+  }
+  self.settings.cursor_theme=false;self.theme_blocked=false;self.theme_error=None;
+  self.theme_ack_pending|=self.cursor.startup_ack_needed();
+  self.persist_settings(old.updates);ThemeOutcome::Succeeded
+ }
+ fn handle_theme_request(&mut self,op:ThemeOp,serial:u32){
+  if self.mode.benchmark(){return;}
+  let owner=match self.dialog.as_ref().filter(|d|d.is_open()&&d.accepts_cursor_theme_request(serial,op)){
+   Some(d)=>d.hwnd(),None=>return,
+  };
+  let outcome=match op{
+   ThemeOp::Enable=>self.enable_theme(owner),
+   ThemeOp::Disable=>self.disable_or_recover_theme(owner,false),
+   ThemeOp::Recover=>self.disable_or_recover_theme(owner,true),
+  };
+  let status=self.theme_status();
+  if let Some(d)=self.dialog.as_mut(){d.ack_cursor_theme(serial,&self.settings,outcome,status);}
+  self.dirty=true;self.refresh_status();
+ }
  fn inactive(&self)->bool{self.paused||self.quiet}
  fn poll_update(&mut self){
   if self.mode.benchmark()||self.quiet||self.dialog.as_ref().is_some_and(|d|d.is_open()){return;}
   if let Some(p)=self.update_ui.take_ready(){
    match self.settings.save(){
-    Ok(())=>{self.save_debounce.complete(true);self.update_checker.set_enabled(self.settings.updates);}
+    Ok(())=>{self.save_debounce.complete(true);self.update_checker.set_enabled(self.settings.updates);self.finish_theme_ack();}
     Err(e)=>{self.save_debounce.complete(false);host::message(&format!("{}: {e}",self.tr("无法保存设置，更新未安装","Settings could not be saved; update not installed")));return;}
    }
-   match p.stage.launch(&p.asset.tag,p.asset.size,p.asset.sha256){Ok(())=>{self.quit=true;return},Err(e)=>host::message(&format!("{}: {e}",self.tr("无法安装更新，原程序未替换","Update could not be installed; original retained")))}
+   // Do not hand off an EXE replacement with a live or unresolved theme.
+   let had_theme=theme_journal_pending(self.cursor.theme_recovery_state());
+   if self.theme_ack_pending||(had_theme&&!self.restore_runtime_theme()){
+    host::message(self.tr("指针恢复尚未确认，更新未安装。请先恢复系统指针。","Pointer recovery is not verified; update not installed. Restore system pointers first."));return;
+   }
+   match p.stage.launch(&p.asset.tag,p.asset.size,p.asset.sha256){
+    Ok(())=>{self.quit=true;return},
+    Err(e)=>{host::message(&format!("{}: {e}",self.tr("无法安装更新，原程序未替换","Update could not be installed; original retained")));if had_theme{let _=self.apply_pointer(false);}}
+   }
   }
   if !self.inactive()&&!self.update_ui.busy(){
    if let Some(n)=self.update_checker.take_notice(){self.update_ui.start(self.host.control as usize,self.settings.english,Some(n),false);}
@@ -100,10 +334,17 @@ impl App{
  }
  fn hz(&self)->u32{desktop_policy::effective_hz(self.settings.rate,self.display_hz,self.scheduler.high_resolution())}
  fn interval(&self)->f64{1./f64::from(self.hz())}
- fn refresh_rate(&mut self,force:bool){let key=self.pet.screen_key().filter(|&k|k!=0).unwrap_or_else(||host::cursor_pos().map(desktop_policy::monitor_at).unwrap_or(0));if !force&&key==self.rate_monitor{return;}let old_hz=self.hz();self.rate_monitor=key;self.display_hz=desktop_policy::query_monitor_hz(key);let hz=self.hz();self.pet.set_cap_hz(hz);if hz!=old_hz&&!self.sleeping&&!self.inactive(){self.next=self.last+1./f64::from(hz);}}
+ fn refresh_rate(&mut self,force:bool){let key=self.pet.screen_key().filter(|&k|k!=0).unwrap_or_else(||host::cursor_pos().map(desktop_policy::monitor_at).unwrap_or(0));if !force&&key==self.rate_monitor{return;}
+  let theme_monitor_changed=!force&&key!=0&&self.rate_monitor!=0&&key!=self.rate_monitor&&wants_cursor_theme(&self.settings,self.inactive(),self.input.dragging);
+  let old_hz=self.hz();self.rate_monitor=key;self.display_hz=desktop_policy::query_monitor_hz(key);let hz=self.hz();self.pet.set_cap_hz(hz);if hz!=old_hz&&!self.sleeping&&!self.inactive(){self.next=self.last+1./f64::from(hz);}
+  if theme_monitor_changed{let _=self.apply_pointer(false);}
+ }
  fn refresh_status(&mut self){if self.paused{self.tooltip(self.tr("已暂停","Paused"));}else if self.quiet{self.tooltip(self.tr("全屏/游戏静默","Fullscreen quiet"));}else{self.tooltip(self.tr("运行中","Active"));}self.refresh_dialog();}
  // Both inactive states suppress all pet interaction and native cursor replacement.
- fn suspend(&mut self,t:f64){self.input_screen=None;self.measured_fps=None;self.input.set_paused(true);self.pet.drag(false,t);let _=host::listen(false);self.pet.cancel_bake();self.bake=BakeStatus::default();self.pet.hide();self.dot.hide();self.pet.stop();self.pet.reset();self.pet.clear();self.pet.release_render_resources();self.sleep_reclaim_at=None;self.scheduler.disarm();if let Err(e)=self.cursor.restore(){self.quit=true;host::message(&format!("Could not restore the system pointer; exiting safely: {e}"));}}
+ fn suspend(&mut self,t:f64){self.input_screen=None;self.measured_fps=None;self.input.set_paused(true);self.pet.drag(false,t);let _=host::listen(false);self.pet.cancel_bake();self.bake=BakeStatus::default();self.pet.hide();self.dot.hide();self.pet.stop();self.pet.reset();self.pet.clear();self.pet.release_render_resources();self.sleep_reclaim_at=None;self.scheduler.disarm();
+  if theme_journal_pending(self.cursor.theme_recovery_state()){let _=self.restore_runtime_theme();}
+  else if let Err(e)=self.cursor.restore(){self.quit=true;host::message(&format!("Could not restore the system pointer; exiting safely: {e}"));}
+ }
  fn resume_active(&mut self,t:f64){if self.inactive(){return;}if let Err(e)=host::listen(true){self.paused=true;self.suspend(t);host::message(&e);return;}self.input.set_paused(false);self.input_screen=None;self.pet.reset();if self.settings.enhanced_interaction{self.input_swapped=primary_swap();self.input_double_seconds=double_click_seconds();}self.refresh_rate(true);let hz=self.hz();self.pet.set_cap_hz(hz);self.last=t-self.interval();self.next=t;self.next_probe=t;self.next_bake_poll=t;self.last_tip=t;self.frames=0;self.worst=0.;self.dirty=true;self.sleeping=false;self.sleep_reclaim_at=None;self.refresh_audio(false);self.apply_pointer(false);self.poll_update();}
  fn update_auto_quiet(&mut self,t:f64,force:bool){if self.mode.benchmark(){return;}if !self.quiet&&(self.paused||!self.settings.auto_quiet){return;}if !force&&t-self.last_quiet_check<QUIET_POLL{return;}self.last_quiet_check=t;let fg=desktop_policy::observe_foreground();if let Some(on)=desktop_policy::quiet_transition(self.quiet,self.paused,self.settings.auto_quiet,fg){self.quiet=on;if on{self.suspend(t);}else if !self.paused{self.resume_active(t);}self.refresh_status();}}
  // Preserve the established fail-closed behavior when turning updates on:
@@ -112,7 +353,7 @@ impl App{
   self.save_debounce.take();
   if self.mode.benchmark(){return;}
   match self.settings.save(){
-   Ok(())=>{self.save_debounce.complete(true);self.update_checker.set_enabled(self.settings.updates);}
+   Ok(())=>{self.save_debounce.complete(true);self.update_checker.set_enabled(self.settings.updates);self.finish_theme_ack();}
    Err(e)=>{
     self.save_debounce.complete(false);
     if !old_updates&&self.settings.updates{self.settings.updates=false;self.update_checker.set_enabled(false);}
@@ -124,6 +365,7 @@ impl App{
    }
   }
   if let Some(d)=self.dialog.as_mut(){d.ack_save(self.save_debounce.failed);}
+  self.sync_theme_status();
  }
  fn flush_pending_settings(&mut self){
   if self.save_debounce.take(){let old_updates=self.settings.updates;self.persist_settings(old_updates);}
@@ -141,7 +383,27 @@ impl App{
    host::message(&e);return false;
   }
   self.settings=new;
-  if matches!(a,SettingAction::Pointer(_)){self.apply_pointer(false);}
+  if matches!(a,SettingAction::Pointer(_)){
+   let theme_related=old.cursor_theme||self.theme_ack_pending||theme_journal_pending(self.cursor.theme_recovery_state());
+   let applied=self.apply_pointer(false);
+   if theme_related&&!applied{
+    // A fully rolled-back theme failure does not prevent an explicit
+    // switch to ordinary System. An unresolved backup never authorizes
+    // publishing another pointer mode as if the change succeeded.
+    let system_ok=new.pointer==PointerMode::System&&!theme_journal_pending(self.cursor.theme_recovery_state())&&self.cursor.restore().is_ok();
+    if !system_ok{
+     self.settings=old;self.dirty=true;
+     if !theme_journal_pending(self.cursor.theme_recovery_state())&&old.pointer!=PointerMode::System{
+      let _=self.apply_pointer(false);
+      // Retain the prior committed selection even if reverting a failed
+      // native attempt also failed; actual theme status explains the gap.
+      self.settings=old;
+     }
+     self.report_theme_failure();return false;
+    }
+    self.theme_blocked=true;self.report_theme_failure();
+   }
+  }
   if matches!(a,SettingAction::Coat(_)|SettingAction::Size(_)){
     if self.settings.enhanced_interaction{self.cancel_enhanced_input(host::now());self.input_screen=None;}
    if self.inactive(){self.pet.cancel_bake();}
@@ -177,7 +439,7 @@ impl App{
  fn repair_overlay(&mut self){
   if self.inactive(){return;}self.host.repair();if self.total==0{return}
   let cat_missing=!host::is_visible(self.host.cat);
-  let dot_missing=self.settings.pointer==PointerMode::SystemDot&&!self.input.dragging&&!host::is_visible(self.host.dot);
+  let dot_missing=self.settings.pointer==PointerMode::SystemDot&&!self.input.dragging&&!theme_journal_pending(self.cursor.theme_recovery_state())&&!host::is_visible(self.host.dot);
   if cat_missing{self.pet.reset();self.dirty=true;}if dot_missing{self.dot.hide();self.dirty=true;}
  }
  // Repair only failed registrations (not routine audio/volume polling).
@@ -191,10 +453,13 @@ impl App{
  }
  fn event(&mut self,e:Event){match e{
    Event::Quit=>self.quit=true,Event::Pause=>self.pause(),Event::Menu=>self.menu(),Event::Input(e,p,t)=>{if !self.inactive(){self.raw_input(e,p,t)}},
-   Event::Repair=>{self.update_auto_quiet(host::now(),true);self.repair_overlay()},Event::Resume|Event::Display=>{if matches!(e,Event::Resume){self.refresh_audio(true);}self.pet.reset();self.input.reset();self.input_screen=None;self.pet.drag(false,host::now());self.pet.set_orbit_blocked(false,host::now());self.refresh_rate(true);self.update_auto_quiet(host::now(),true);self.dirty=true;self.dot.hide();if !self.inactive(){self.apply_pointer(true);self.host.repair()}},
+   Event::ThemeSession{locked,resume_follows}=>self.theme_session_event(locked,resume_follows),
+   Event::ThemeSchemeChanged=>self.theme_scheme_changed(),
+   Event::Repair=>{self.update_auto_quiet(host::now(),true);self.repair_overlay();self.check_theme_desktop()},Event::Resume|Event::Display=>{if matches!(e,Event::Resume){self.refresh_audio(true);}self.pet.reset();self.input.reset();self.input_screen=None;self.pet.drag(false,host::now());self.pet.set_orbit_blocked(false,host::now());self.refresh_rate(true);self.update_auto_quiet(host::now(),true);self.dirty=true;self.dot.hide();if !self.inactive(){self.apply_pointer(true);self.host.repair()}},
    Event::TrayRestart=>{self.host.restore_tray();self.refresh_status();self.dirty=true},Event::Volume(up,g)=>{if !self.inactive()&&self.volume.as_ref().is_some_and(|v|v.accepts(g)){let audible=self.volume.as_ref().map_or(false,|v|v.audible());self.pet.volume(up,audible,host::now());self.dirty=true}},Event::Mute(g)=>{if self.volume.as_ref().is_some_and(|v|v.accepts(g)){self.pet.stop();self.pet.set_audible(self.volume.as_ref().map_or(false,|v|v.audible()));}},Event::Device=>self.refresh_audio(true),Event::Bake=>{if !self.inactive(){self.poll_bake()}},
    Event::Update=>self.poll_update(),
    Event::Settings(w,l)=>{
+    if w==modern_settings::THEME_REQUEST{if let Some((op,serial))=modern_settings::decode_theme_request(l){self.handle_theme_request(op,serial);}return;}
     if w==modern_settings::PREVIEW_SOUND{
      if (0..COAT_COUNT as isize).contains(&l)&&!self.inactive()&&!self.mode.benchmark(){self.refresh_audio(false);self.pet.preview_sound(l as u8,host::now());}return;
     }
@@ -249,7 +514,7 @@ impl App{
    if !self.inactive()&&(t>=self.next_bake_poll||self.pet.bake_delay_remaining().is_some_and(|d|d.is_zero())){self.next_bake_poll=t+0.25;self.poll_bake()}
    if !self.mode.benchmark()&&!self.cursor.alive(){let _=self.cursor.restore();return Err("cursor recovery stopped; application exits safely".into())}
    if !self.inactive(){
-    let maintenance_text=t-self.last_repair>=2.;if maintenance_text{self.repair_overlay();self.refresh_rate(true);self.refresh_audio(false);if self.settings.enhanced_interaction{self.refresh_button_policy(t);}self.last_repair=t;}
+    let maintenance_text=t-self.last_repair>=2.;if maintenance_text{self.repair_overlay();self.refresh_rate(true);self.refresh_audio(false);if self.settings.enhanced_interaction{self.refresh_button_policy(t);}self.check_theme_desktop();self.last_repair=t;}
      if self.settings.enhanced_interaction&&self.input.hold_deadline().is_some_and(|d|t>=d){if let Some(p)=host::cursor_pos(){self.poll_input(p,t,false);}else{self.cancel_enhanced_input(t);}}
     if self.sleeping&&self.sleep_reclaim_at.is_some_and(|deadline|t>=deadline){self.pet.release_render_resources();self.sleep_reclaim_at=Some(f64::INFINITY);}
     if self.sleeping&&t>=self.next_probe{self.next_probe=t+1.;if self.mode==Mode::Idle {if t-self.start>=18.{self.dirty=true}}else if !self.mode.benchmark(){if let Some(p)=host::cursor_pos(){if self.input.cursor_changed(p){self.poll_input(p,t,true);}}}}
@@ -267,7 +532,7 @@ impl App{
      let p=if self.mode.benchmark(){self.benchmark_position(t)}else{host::cursor_pos().unwrap_or_else(||{let p=self.pet.state();(p.x,p.y)})};
      if !self.mode.benchmark(){self.poll_input(p,t,false);if self.settings.enhanced_interaction{self.pet.observe_text(t,false)?;}}
      self.pet.set_audible(self.volume.as_ref().map_or(false,|v|v.audible()));let dt=(t-self.last).clamp(0.001,0.1);let slot=self.next;if self.mode==Mode::Idle&&(9.0..18.0).contains(&(t-self.start)){self.sleep_frames+=1;self.rest_observed|=self.pet.rest_observed();}let period=self.pet.render(p,t,dt)?;if self.settings.baked&&self.bake.state==0{self.poll_bake();}if self.mode==Mode::Sleep{self.sleep_probe.frame(host::now(),self.start,self.pet.deep_sleep(),self.pet.diagnostic_cache());}self.refresh_rate(false);
-     if !self.mode.benchmark()&&self.settings.pointer==PointerMode::SystemDot&&!self.input.dragging{self.dot.show(p)?}else{self.dot.hide()}
+     if !self.mode.benchmark()&&self.settings.pointer==PointerMode::SystemDot&&!self.input.dragging&&!theme_journal_pending(self.cursor.theme_recovery_state()){self.dot.show(p)?}else{self.dot.hide()}
      if self.total>0{let gap=t-self.last;self.shortest=self.shortest.min(gap);self.worst=self.worst.max(gap);if self.mode.benchmark(){self.intervals.push(gap)}}
      self.total+=1;self.frames+=1;self.last=t;self.next=desktop_policy::advance_deadline(slot,self.interval(),period,host::now());self.dirty=false;
      if period==0.{self.measured_fps=None;self.sleeping=true;let reloaded=self.pet.settle_static_sleep();
@@ -314,7 +579,7 @@ impl App{
 }
 impl Drop for App{fn drop(&mut self){self.dialog.take();self.volume.take();let _=host::listen(false);self.pet.cancel_bake();self.pet.stop();self.pet.hide();self.dot.hide();let _=self.cursor.restore();self.update_checker.shutdown();self.flush_pending_settings();}}
 pub fn entry()->i32{
- let args:Vec<String>=std::env::args().skip(1).collect();if let Some(code)=crate::update_install::helper_entry(&args){return code;}let update_health=crate::update_install::health_arg(&args);if args.first().map(String::as_str)==Some("--guard"){return crate::cursor::guard_entry(&args[1..])}if args.first().map(String::as_str)==Some("--restore"){return if crate::cursor::restore_scheme(){0}else{1}}
+ let args:Vec<String>=std::env::args().skip(1).collect();if let Some(code)=crate::update_install::helper_entry(&args){return code;}let update_health=crate::update_install::health_arg(&args);if args.first().map(String::as_str)==Some("--guard"){return crate::cursor::guard_entry(&args[1..])}if args.len()==1{match args[0].as_str(){"--restore"=>return cursor::restore_for_external(false),"--restore-before-uninstall"=>return cursor::restore_for_external(true),_=>{}}}
  let mode=match args.first().map(String::as_str){Some("--benchmark")=>Mode::Bench,Some("--benchmark-baked"|"--benchmark-30")=>Mode::Baked,Some("--benchmark-idle")=>Mode::Idle,Some("--benchmark-sleep")=>Mode::Sleep,Some("--benchmark-fps30")=>Mode::Fps30,Some("--benchmark-auto")=>Mode::Auto,Some("--cc-update-health") if update_health.is_some()=>Mode::Normal,Some("--startup"|"--elevated")|None=>Mode::Normal,_=>{host::message("Unknown command. Use --benchmark, --benchmark-baked, --benchmark-idle, --benchmark-sleep, --benchmark-fps30, --benchmark-auto, or --restore.");return 2}};
  let run=||->Result<(),String>{
   let handoff=update_health.as_deref().map(crate::update_install::validate_health).transpose()?;
@@ -326,11 +591,12 @@ pub fn entry()->i32{
   // Restore/guard commands returned above: those safety paths are independent
   // of even a damaged asset. For the desktop path, fail before creating host
   // windows, mutating the pointer, loading preferences or starting network.
+  let recovery=if mode.benchmark(){StartupRecovery{state:ThemeRecoveryState::Off,recovered_interrupted:false,detail:None}}else{cursor::recover_theme_on_startup()?};
   let asset_started=std::time::Instant::now();
   let validated_pack=crate::initialize_asset_runtime()?;
   let asset_init_ms=asset_started.elapsed().as_secs_f64()*1000.;
   let _com=Com::new()?;
-  let mut app=App::new(mode)?;
+  let mut app=App::new(mode,recovery)?;
   // Do not keep a second strong Pack owner throughout the desktop lifetime.
   // A live RenderSession/actual bake holds its own Arc if needed. Warm cache
   // retains only compact metadata after this temporary validation owner drops.
@@ -366,7 +632,13 @@ pub fn entry()->i32{
    assert_eq!(fade_maintenance_deadline(Some(1.02),Some(1.)),Some(1.));
    assert_eq!(fade_maintenance_deadline(Some(1.02),None),None);
   }
-  #[test]fn only_four_appearance_actions(){
+  #[test]fn theme_independent_of_the_old_modes(){
+  let mut s=Settings::default();assert!(!s.cursor_theme);
+  for enabled in [false,true]{s.cursor_theme=enabled;for pointer in [PointerMode::System,PointerMode::Laser,PointerMode::SystemDot]{s.pointer=pointer;for inactive in [false,true]{for dragging in [false,true]{assert_eq!(wants_cursor_theme(&s,inactive,dragging),enabled&&pointer==PointerMode::System&&!inactive&&!dragging);}}}}
+  assert!(!theme_journal_pending(ThemeRecoveryState::Off));
+  for state in [ThemeRecoveryState::Active{animated_roles:12},ThemeRecoveryState::Conflict,ThemeRecoveryState::Failed]{assert!(theme_journal_pending(state));}
+ }
+ #[test]fn only_four_appearance_actions(){
   assert!(appearance_action(SettingAction::Coat(0)));assert!(appearance_action(SettingAction::Size(55)));
   assert!(appearance_action(SettingAction::Opacity(50)));assert!(appearance_action(SettingAction::Pointer(PointerMode::System)));
   assert!(!appearance_action(SettingAction::Pause));assert!(!appearance_action(SettingAction::Startup(true)));

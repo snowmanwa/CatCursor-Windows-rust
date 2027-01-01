@@ -12,6 +12,7 @@
 #endif
 #define AppVersion GetStringFileInfo(SourceExe, "ProductVersion")
 #define AppFixedVersion GetVersionNumbersString(SourceExe)
+#define AppPayloadSHA256 GetSHA256OfFile(SourceExe)
 #if TargetArch == "x64"
 #define ArchExpr "x64compatible and not arm64"
 #elif TargetArch == "arm64"
@@ -59,6 +60,8 @@ english.OtherPath=An existing installation is registered at another location. Up
 chinesesimplified.OtherPath=已有安装记录位于其他目录。请在原目录升级，或先卸载旧版再选择新目录。
 english.Updating=ChasePaw or another installer is busy. Close it and retry.
 chinesesimplified.Updating=ChasePaw 正在运行、更新或执行安装。请关闭后重试。
+english.PointerRecoveryFailed=Windows pointer recovery could not be verified. Nothing has been removed. Close any running ChasePaw instance and retry. If necessary, repair this installation with a Setup that supports safe pointer recovery.
+chinesesimplified.PointerRecoveryFailed=无法确认 Windows 指针已安全恢复，未删除任何程序或备份。请关闭运行中的 ChasePaw 后重试；必要时使用支持指针安全恢复的新安装包修复当前安装。
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 [Files]
@@ -76,6 +79,8 @@ Filename: "{app}\CatCursorRust.exe"; WorkingDir: "{app}"; Description: "{cm:Laun
 [Code]
 const UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\CatCursor.Rust_is1';
 const RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+const RecoverySchemaValue = 'ChasePawPointerRecoverySchema';
+const RecoveryOwnerValue = 'ChasePawPointerRecoveryOwner';
 var OldGroup: String;
 var UpgradeOwned: Boolean;
     SetupGate: THandle;
@@ -129,6 +134,107 @@ function SamePath(A, B: String): Boolean;
 begin
   Result := (A <> '') and (B <> '') and (CompareText(RemoveBackslashUnlessRoot(ExpandFileName(A)), RemoveBackslashUnlessRoot(ExpandFileName(B))) = 0);
 end;
+// Ask the current native Windows token for its SID; no user name or SID is
+// written to the log. The command path is fixed, and no shell is invoked.
+function CurrentOwnerSid(var Sid: String): Boolean;
+var Output: TExecOutput; ExitCode, I, J, MatchCount: Integer; Line, Candidate: String;
+begin
+  Result := False; Sid := ''; MatchCount := 0;
+  try
+    if not ExecAndCaptureOutput(ExpandConstant('{sys}\whoami.exe'), '/user /fo csv /nh',
+      '', SW_HIDE, ewWaitUntilTerminated, ExitCode, Output) then Exit;
+    if (ExitCode <> 0) or Output.Error then Exit;
+    for I := 0 to GetArrayLength(Output.StdOut)-1 do begin
+      Line := Trim(Output.StdOut[I]);
+      if Line <> '' then begin
+        Candidate := '';
+        if Length(Line) < 8 then Exit;
+        if Line[Length(Line)] <> '"' then Exit;
+        for J := Length(Line)-4 downto 1 do begin
+          if Copy(Line, J, 5) = '","S-' then begin
+            Candidate := Copy(Line, J+3, Length(Line)-J-3);
+            Break;
+          end;
+        end;
+        if (Length(Candidate) < 5) or (Length(Candidate) > 184) then Exit;
+        if (Copy(Candidate, 1, 4) <> 'S-1-') or (Candidate[Length(Candidate)] = '-') then Exit;
+        for J := 3 to Length(Candidate) do
+          if ((Candidate[J] < '0') or (Candidate[J] > '9')) and (Candidate[J] <> '-') then Exit;
+        Sid := Candidate; MatchCount := MatchCount+1;
+      end;
+    end;
+    Result := (MatchCount = 1);
+  except
+    Log('Could not obtain the current token SID');
+  end;
+end;
+
+// Only our corresponding current-user registration may certify a Setup.
+// A byte replacement performed by the updater can never create this marker.
+procedure WritePointerRecoveryMarker;
+var Location, RegisteredName, Sid, Target: String;
+begin
+  try
+    Target := ExpandConstant('{app}\CatCursorRust.exe');
+    if not RegQueryStringValue(HKCU64, UninstallKey, 'InstallLocation', Location) or
+       not SamePath(Location, ExpandConstant('{app}')) then Exit;
+    if not RegQueryStringValue(HKCU64, UninstallKey, 'DisplayName', RegisteredName) or
+       (CompareText(RegisteredName, 'ChasePaw') <> 0) then Exit;
+    if not RegWriteDWordValue(HKCU64, UninstallKey, RecoverySchemaValue, 0) then Exit;
+    if not FileExists(Target) or
+       (CompareText(GetSHA256OfFile(Target), '{#AppPayloadSHA256}') <> 0) or
+       not CurrentOwnerSid(Sid) then begin
+      Log('Pointer recovery opt-in not certified: installation payload or owner could not be verified');
+      Exit;
+    end;
+    if RegWriteStringValue(HKCU64, UninstallKey, RecoveryOwnerValue, Sid) and
+       RegWriteDWordValue(HKCU64, UninstallKey, RecoverySchemaValue, 1) then
+      Log('Pointer recovery capable Setup marker written')
+    else Log('Pointer recovery opt-in not certified: marker write failed');
+  except Log('Pointer recovery opt-in not certified'); end;
+end;
+
+procedure AbortPointerUninstall;
+begin
+  Log('Pointer recovery not confirmed; uninstall stopped before any cleanup');
+  if not UninstallSilent then MsgBox(CustomMessage('PointerRecoveryFailed'), mbError, MB_OK);
+  Abort;
+end;
+
+procedure RestorePointersBeforeUninstall(Target: String);
+var Location, Sid, RecordedOwner: String; Schema: Cardinal; Existing, Built: Int64; ExitCode: Integer; Verified: Boolean;
+begin
+  // SetupGate is already held and the normal application/update instances
+  // are absent. Still reject a different account or an unverifiable payload.
+  if not RegQueryStringValue(HKCU64, UninstallKey, 'InstallLocation', Location) or
+     not SamePath(Location, ExpandConstant('{app}')) or not CurrentOwnerSid(Sid) then AbortPointerUninstall;
+  if RegQueryStringValue(HKCU64, UninstallKey, RecoveryOwnerValue, RecordedOwner) then begin
+    if CompareText(Sid, RecordedOwner) <> 0 then AbortPointerUninstall;
+  end else if RegQueryDWordValue(HKCU64, UninstallKey, RecoverySchemaValue, Schema) and (Schema = 1) then AbortPointerUninstall;
+  if not FileExists(Target) or
+     not GetPackedVersion(Target, Existing) or not StrToVersion('{#AppFixedVersion}', Built) or
+     (ComparePackedVersion(Existing, Built) < 0) then AbortPointerUninstall;
+  // For this exact Setup version, do not accidentally launch a prior
+  // experimental same-version EXE that has no recovery entry point.
+  Verified := False;
+  try
+    Verified := (ComparePackedVersion(Existing, Built) > 0) or
+      (CompareText(GetSHA256OfFile(Target), '{#AppPayloadSHA256}') = 0);
+  except Log('Recovery helper payload could not be read'); end;
+  if not Verified then AbortPointerUninstall;
+  // The pending-only command performs no SPI or user-scheme write when
+  // there is no journal. A nonzero exit (including identity/conflict/safe
+  // desktop/verification failure) MUST stop uninstall and retain everything.
+  Verified := False; ExitCode := -1;
+  try
+    Verified := Exec(Target, '--restore-before-uninstall', ExpandConstant('{app}'), SW_HIDE,
+      ewWaitUntilTerminated, ExitCode);
+  except Log('Recovery helper could not be executed'); end;
+  Log(Format('Pointer recovery helper exit=%d',[ExitCode]));
+  if not Verified or (ExitCode <> 0) then AbortPointerUninstall;
+  Log('Pointer recovery confirmed before uninstall cleanup');
+end;
+
 // AppId, install directory, PE compatibility name and startup keys are
 // intentionally unchanged; only the visible product and shortcut labels move.
 function OwnedDisplayLink(P, Target: String): Boolean;
@@ -231,6 +337,7 @@ begin
     RemoveOwnedDisplayLink(ExpandConstant('{userdesktop}\CatCursor Rust.lnk'), Target);
     RemoveOwnedDisplayLink(NewDesktop, Target);
   end;
+  WritePointerRecoveryMarker;
   // File and registration writes have finished; the postinstall Run action
   // may now start the app normally.
   ReleaseSetupGate;
@@ -246,8 +353,9 @@ begin
     MsgBox(CustomMessage('Updating'), mbError, MB_OK);
     Abort;
   end;
-  Log('ChasePaw owned cleanup: enter usUninstall');
   Target := ExpandConstant('{app}\CatCursorRust.exe');
+  RestorePointersBeforeUninstall(Target);
+  Log('ChasePaw owned cleanup: enter usUninstall');
   // New labels are uninsneveruninstall so a subsequently replaced foreign
   // display link is not blindly removed by the new installer's log.
   // In uninstall code derive the installed group from its existing HKCU

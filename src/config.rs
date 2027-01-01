@@ -10,8 +10,8 @@ impl PointerMode {pub fn from_index(v:i32)->Self{match v{0=>Self::Laser,2=>Self:
 pub enum RateMode{Auto=0,Fps60=1,Fps30=2}
 impl RateMode{pub fn from_index(v:i32)->Self{match v{1=>Self::Fps60,2=>Self::Fps30,_=>Self::Auto}} pub fn key(self)->&'static str{match self{Self::Auto=>"auto",Self::Fps60=>"60",Self::Fps30=>"30"}}}
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub struct Settings {pub coat:u8,pub size:u16,pub opacity:u8,pub pointer:PointerMode,pub shapes:bool,pub sounds:bool,pub baked:bool,pub updates:bool,pub english:bool,pub rate:RateMode,pub auto_quiet:bool,pub tight_follow:bool,pub tight_sit:bool,pub tight_prone:bool,pub tight_wake:bool,pub tight_rest:bool,pub tight_dizzy:bool,pub tight_board:bool,pub enhanced_interaction:bool}
-impl Default for Settings{fn default()->Self{Self{coat:0,size:78,opacity:100,pointer:PointerMode::System,shapes:true,sounds:true,baked:false,updates:true,english:false,rate:RateMode::Auto,auto_quiet:true,tight_follow:false,tight_sit:true,tight_prone:true,tight_wake:true,tight_rest:false,tight_dizzy:false,tight_board:false,enhanced_interaction:false}}}
+pub struct Settings {pub coat:u8,pub size:u16,pub opacity:u8,pub pointer:PointerMode,pub shapes:bool,pub sounds:bool,pub baked:bool,pub updates:bool,pub english:bool,pub rate:RateMode,pub auto_quiet:bool,pub tight_follow:bool,pub tight_sit:bool,pub tight_prone:bool,pub tight_wake:bool,pub tight_rest:bool,pub tight_dizzy:bool,pub tight_board:bool,pub enhanced_interaction:bool,pub cursor_theme:bool}
+impl Default for Settings{fn default()->Self{Self{coat:0,size:78,opacity:100,pointer:PointerMode::System,shapes:true,sounds:true,baked:false,updates:true,english:false,rate:RateMode::Auto,auto_quiet:true,tight_follow:false,tight_sit:true,tight_prone:true,tight_wake:true,tight_rest:false,tight_dizzy:false,tight_board:false,enhanced_interaction:false,cursor_theme:false}}}
 fn flag(s:&str)->Option<bool>{s.parse::<i32>().ok().map(|v|v!=0)}
 fn useful_size(s:&str)->Option<u16>{s.parse::<u16>().ok().filter(|v|matches!(v,55|78|116))}
 pub fn appdata_dir()->io::Result<PathBuf>{env::var_os("LOCALAPPDATA").filter(|v|!v.is_empty()).map(PathBuf::from).ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"LOCALAPPDATA unavailable"))}
@@ -23,10 +23,10 @@ static TEMP_SEQ:AtomicU64=AtomicU64::new(0);
 impl Settings {
 // The modern dialog sends a bounded full Settings payload for historical
 // message compatibility. Only preference fields belong to its Apply draft.
-// Coat, size, opacity and pointer are independently applied live and must
+// Coat, size, opacity, pointer and opt-in cursor theme are independent and must
 // never be rolled back by an older queued Apply message.
 pub fn with_preferences_from(self,draft:Self)->Self{
- Self{coat:self.coat,size:self.size,opacity:self.opacity,pointer:self.pointer,..draft}
+ Self{coat:self.coat,size:self.size,opacity:self.opacity,pointer:self.pointer,cursor_theme:self.cursor_theme,..draft}
 }
 // libook bd5ee05 supportsRestCycle: only the five new-rest-cycle coats.
 pub fn tight_available(&self)->bool{matches!(self.coat,0|1|12|13|14)}
@@ -37,13 +37,13 @@ pub fn parse(text:&str)->Self{let mut s=Self::default();let mut t=text.trim_star
  if t.peek().is_some_and(|v|!v.contains('=')){if let Some(key)=t.next(){if let Some(i)=COAT_KEYS.iter().position(|v|*v==key){s.coat=i as u8;}}}
  if t.peek().is_some_and(|v|!v.contains('=')){if let Some(v)=t.next().and_then(useful_size){s.size=v;}}
  if t.peek().is_some_and(|v|!v.contains('=')){if let Some(v)=t.next().and_then(flag){s.shapes=v;}}
- let mut explicit_baked=None;let mut legacy_baked=false;let mut explicit_rate=false;
+ let mut explicit_baked=None;let mut legacy_baked=false;let mut explicit_rate=false;let mut cursor_theme_count=0u8;let mut cursor_theme=false;
  for option in t{if let Some((key,v))=option.split_once('='){match key{
-  "fps"=>legacy_baked=v=="30", "rate"=>{s.rate=match v{"30"=>RateMode::Fps30,"60"=>RateMode::Fps60,_=>RateMode::Auto};explicit_rate=true;}, "autoquiet"=>{if let Some(b)=flag(v){s.auto_quiet=b}}, "baked"=>{if let Some(b)=flag(v){explicit_baked=Some(b)}},"sounds"=>{if let Some(b)=flag(v){s.sounds=b}}, "opacity"=>{if let Ok(n)=v.parse::<i32>(){s.opacity=n.clamp(10,100) as u8}}, "pointer"=>{if let Ok(n)=v.parse::<i32>(){s.pointer=PointerMode::from_index(n)}},"updates"=>{s.updates=flag(v).unwrap_or(false)},"language"=>{if v=="en"||v=="zh-Hans"{s.english=v=="en"}}, "tightfollow"=>{if let Some(b)=flag(v){s.tight_follow=b}}, "tightsit"=>{if let Some(b)=flag(v){s.tight_sit=b}}, "tightprone"=>{if let Some(b)=flag(v){s.tight_prone=b}}, "tightwake"=>{if let Some(b)=flag(v){s.tight_wake=b}}, "tightrest"=>{if let Some(b)=flag(v){s.tight_rest=b}}, "tightdizzy"=>{if let Some(b)=flag(v){s.tight_dizzy=b}}, "tightboard"=>{if let Some(b)=flag(v){s.tight_board=b}}, "enhanced_interaction"=>{if matches!(v,"0"|"1"){s.enhanced_interaction=v=="1";}}, _=>{}
+  "fps"=>legacy_baked=v=="30", "rate"=>{s.rate=match v{"30"=>RateMode::Fps30,"60"=>RateMode::Fps60,_=>RateMode::Auto};explicit_rate=true;}, "autoquiet"=>{if let Some(b)=flag(v){s.auto_quiet=b}}, "baked"=>{if let Some(b)=flag(v){explicit_baked=Some(b)}},"sounds"=>{if let Some(b)=flag(v){s.sounds=b}}, "opacity"=>{if let Ok(n)=v.parse::<i32>(){s.opacity=n.clamp(10,100) as u8}}, "pointer"=>{if let Ok(n)=v.parse::<i32>(){s.pointer=PointerMode::from_index(n)}},"updates"=>{s.updates=flag(v).unwrap_or(false)},"language"=>{if v=="en"||v=="zh-Hans"{s.english=v=="en"}}, "tightfollow"=>{if let Some(b)=flag(v){s.tight_follow=b}}, "tightsit"=>{if let Some(b)=flag(v){s.tight_sit=b}}, "tightprone"=>{if let Some(b)=flag(v){s.tight_prone=b}}, "tightwake"=>{if let Some(b)=flag(v){s.tight_wake=b}}, "tightrest"=>{if let Some(b)=flag(v){s.tight_rest=b}}, "tightdizzy"=>{if let Some(b)=flag(v){s.tight_dizzy=b}}, "tightboard"=>{if let Some(b)=flag(v){s.tight_board=b}}, "enhanced_interaction"=>{if matches!(v,"0"|"1"){s.enhanced_interaction=v=="1";}}, "chasepaw_cursor_theme"=>{cursor_theme_count=cursor_theme_count.saturating_add(1);cursor_theme=v=="1";}, _=>{}
  }}}
- s.baked=explicit_baked.unwrap_or(legacy_baked);if legacy_baked&&!explicit_rate{s.rate=RateMode::Fps60;}s
+ s.cursor_theme=cursor_theme_count==1&&cursor_theme;s.baked=explicit_baked.unwrap_or(legacy_baked);if legacy_baked&&!explicit_rate{s.rate=RateMode::Fps60;}s
 }
-pub fn serialize(&self)->String{let coat=COAT_KEYS.get(usize::from(self.coat)).unwrap_or(&COAT_KEYS[0]);let size=if matches!(self.size,55|78|116){self.size}else{78};format!("{}\n{}\n{}\nfps=60\nsounds={}\nopacity={}\npointer={}\nbaked={}\nupdates={}\nupdates_schema=1\nlanguage={}\nrate={}\nautoquiet={}\ntightfollow={}\ntightsit={}\ntightprone={}\ntightwake={}\ntightrest={}\ntightdizzy={}\ntightboard={}\nenhanced_interaction={}\n",coat,size,u8::from(self.shapes),u8::from(self.sounds),self.opacity.clamp(10,100),self.pointer as u8,u8::from(self.baked),u8::from(self.updates),if self.english{"en"}else{"zh-Hans"},self.rate.key(),u8::from(self.auto_quiet),u8::from(self.tight_follow),u8::from(self.tight_sit),u8::from(self.tight_prone),u8::from(self.tight_wake),u8::from(self.tight_rest),u8::from(self.tight_dizzy),u8::from(self.tight_board),u8::from(self.enhanced_interaction))}
+pub fn serialize(&self)->String{let coat=COAT_KEYS.get(usize::from(self.coat)).unwrap_or(&COAT_KEYS[0]);let size=if matches!(self.size,55|78|116){self.size}else{78};format!("{}\n{}\n{}\nfps=60\nsounds={}\nopacity={}\npointer={}\nbaked={}\nupdates={}\nupdates_schema=1\nlanguage={}\nrate={}\nautoquiet={}\ntightfollow={}\ntightsit={}\ntightprone={}\ntightwake={}\ntightrest={}\ntightdizzy={}\ntightboard={}\nenhanced_interaction={}\nchasepaw_cursor_theme={}\n",coat,size,u8::from(self.shapes),u8::from(self.sounds),self.opacity.clamp(10,100),self.pointer as u8,u8::from(self.baked),u8::from(self.updates),if self.english{"en"}else{"zh-Hans"},self.rate.key(),u8::from(self.auto_quiet),u8::from(self.tight_follow),u8::from(self.tight_sit),u8::from(self.tight_prone),u8::from(self.tight_wake),u8::from(self.tight_rest),u8::from(self.tight_dizzy),u8::from(self.tight_board),u8::from(self.enhanced_interaction),u8::from(self.cursor_theme))}
 pub fn load()->io::Result<Self>{let new=preference_path()?;let old=legacy_path()?;let fallback=appdata_dir()?.join("CatCursor").join("preferences.txt");Self::load_from_paths(&new,if old.exists(){&old}else{&fallback})}
 pub fn load_from_paths(new:&Path,legacy:&Path)->io::Result<Self>{
  let has_update_schema=|t:&str|t.split_whitespace().any(|v|v.starts_with("updates_schema="));
@@ -54,7 +54,7 @@ pub fn load_from_paths(new:&Path,legacy:&Path)->io::Result<Self>{
  match read_small(new){
   Ok(t)=>Ok(migrate_own(Self::parse(&t),&t)),
   Err(e) if e.kind()==io::ErrorKind::NotFound=>match read_small(legacy){
-   Ok(t)=>{let mut s=Self::parse(&t);if s.pointer==PointerMode::Laser{s.pointer=PointerMode::System;}
+   Ok(t)=>{let mut s=Self::parse(&t);s.cursor_theme=false;if s.pointer==PointerMode::Laser{s.pointer=PointerMode::System;}
     // Never overwrite the real upstream CatCursor legacy preference record;
     // an explicit upstream updates=0 is respected, not reset.
     let own=legacy.parent().and_then(Path::file_name).and_then(|n|n.to_str()).is_some_and(|n|n.eq_ignore_ascii_case("CatCursorRust"));
@@ -129,6 +129,33 @@ pub fn save_to(&self,path:&Path)->io::Result<()>{let parent=path.parent().filter
   s.save_to(&path).unwrap();
   assert_eq!(Settings::parse(&read_small(&path).unwrap()),s);
   assert_eq!(fs::read_dir(&blocked).unwrap().count(),1);
+  fs::remove_dir_all(root).unwrap();
+ }
+}
+
+#[cfg(test)]mod cursor_theme_config_tests{
+ use super::*;
+ #[test]fn theme_opt_in_strict_and_pointer_modes_unchanged(){
+  assert!(!Settings::default().cursor_theme);
+  for (raw,mode) in [(0,PointerMode::Laser),(1,PointerMode::System),(2,PointerMode::SystemDot),(3,PointerMode::System)]{
+   let mut s=Settings::parse(&format!("pointer={raw}"));assert_eq!(s.pointer,mode);assert!(!s.cursor_theme);
+   s.cursor_theme=true;assert_eq!(Settings::parse(&s.serialize()),s);
+   assert!(s.with_preferences_from(Settings::default()).cursor_theme);
+   assert!(!Settings::default().with_preferences_from(s).cursor_theme);
+  }
+  for value in ["0","01","-1","true","999","", "1\nchasepaw_cursor_theme=0","1\nchasepaw_cursor_theme=1"]{
+   assert!(!Settings::parse(&format!("chasepaw_cursor_theme={value}")).cursor_theme);
+  }
+  assert!(Settings::parse("chasepaw_cursor_theme=1").cursor_theme);
+ }
+ #[test]fn canonical_preferences_can_opt_in_but_legacy_migration_never_can(){
+  let root=env::temp_dir().join(format!("chasepaw-theme-config-{}-{}",std::process::id(),TEMP_SEQ.fetch_add(1,Ordering::Relaxed)));
+  let new=root.join("CatCursorPure").join("preferences.txt");let old=root.join("CatCursorRust").join("preferences.txt");
+  fs::create_dir_all(old.parent().unwrap()).unwrap();
+  let text=b"black\n78\n1\npointer=2\nupdates_schema=1\nchasepaw_cursor_theme=1\n";
+  fs::write(&old,text).unwrap();let mut s=Settings::load_from_paths(&new,&old).unwrap();
+  assert!(!s.cursor_theme);assert_eq!(s.pointer,PointerMode::SystemDot);assert_eq!(fs::read(&old).unwrap(),text);
+  s.cursor_theme=true;s.save_to(&new).unwrap();assert_eq!(Settings::load_from_paths(&new,&old).unwrap(),s);
   fs::remove_dir_all(root).unwrap();
  }
 }
