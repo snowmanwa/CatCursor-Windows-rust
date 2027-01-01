@@ -28,6 +28,7 @@ impl<F:MotionFrames> MotionFrames for ReuseSettled<'_,F>{
  fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{if let Some(f)=self.settled.and_then(|s|s.lookup(id,scale)){Ok(f)}else{self.supply.frame(id,scale)}}
  fn gait_pose(&mut self,id:u32,scale:f64)->Result<[f64;70],String>{self.supply.gait_pose(id,scale)}
  fn smoothed_frame(&mut self,id:u32,pose:&[f64;70],scale:f64)->Result<Rc<Frame>,String>{self.supply.smoothed_frame(id,pose,scale)}
+ fn natural_fun_pose(&mut self,base:&[f64;70],coat:u8,path:&FunTrajectory,progress:f64)->Result<[f64;70],String>{self.supply.natural_fun_pose(base,coat,path,progress)}
  fn end_transition(&mut self){self.supply.end_transition();}
 }
 struct PlainFrames<F>(F);
