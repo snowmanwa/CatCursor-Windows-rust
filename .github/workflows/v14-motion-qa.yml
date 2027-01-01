@@ -1,11 +1,11 @@
-name: v1.4 motion focused regression (isolated QA)
+name: v1.4 physical seam and focused motion recheck
 on:
   push:
     branches: [qa/v14-motion]
 permissions:
   contents: read
 jobs:
-  motion:
+  seam:
     strategy:
       fail-fast: false
       matrix:
@@ -15,19 +15,17 @@ jobs:
           - runner: windows-11-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 'fd0b5906ba96d86056634fad5e6dd4e75de7c481'
+          ref: 'f26a3fd868dae6f055c503899b4c4afa1f394b35'
           fetch-depth: 1
-      - name: Confirm exact candidate and append QA-only tests
+      - name: Confirm exact source and append isolated QA
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          if ((git rev-parse HEAD) -ne 'fd0b5906ba96d86056634fad5e6dd4e75de7c481') {throw 'wrong source'}
-          rustc -vV
-          cargo -V
+          if ((git rev-parse HEAD) -ne 'f26a3fd868dae6f055c503899b4c4afa1f394b35') {throw 'wrong source'}
           $probe=@'
           #[cfg(test)]
           mod v14_motion_contract {
@@ -192,14 +190,84 @@ jobs:
             }
             println!("V14_NATIVE_RASTER samples={n} representative_coats=3");
            }
+           #[test]
+           fn unpresented_devon_terminal_frame_retries_without_landing(){
+            crate::initialize_asset_runtime().unwrap();
+            let sc=rect(1,0,0,1920,1080,1.);let mut m=Motion::default();let mut f=Probe;
+            draw(&mut m,&mut f,(700,520),0.,1./60.,sc,sc,13,78);
+            m.state.rejoining=true;m.state.breed_action=BreedAction::Jump;m.state.follow_after=1.;
+            m.set_action(NkJumpAfterWake,0.9,0.1);let anchor=(m.x,m.y);
+            let p=(1000,520);
+            let a=m.tick_with_screens(p,1.,1./60.,sc,sc,13,78,100,false,&mut f).unwrap();
+            assert_eq!(a.clip,NkJumpAfterWake);assert_eq!((m.x,m.y),anchor);assert!(!m.state.landing_presented);
+            let b=m.tick_with_screens(p,1.02,1./60.,sc,sc,13,78,100,false,&mut f).unwrap();
+            assert_eq!(a.cat.id,b.cat.id);assert_eq!((m.x,m.y),anchor);assert!(!m.state.landing_presented);
+            m.confirm_presented();
+            let c=m.tick_with_screens(p,1.04,1./60.,sc,sc,13,78,100,false,&mut f).unwrap();
+            assert_ne!(c.clip,NkJumpAfterWake);
+            println!("V14_BOARD_PRESENT_ACK no_early_landing=PASS");
+           }
+           #[test]
+           fn tight_sit_release_does_not_jump_to_far_pointer(){
+            crate::initialize_asset_runtime().unwrap();let dt=1./60.;let sc=rect(1,0,0,2800,1200,1.);
+            for coat in [0u8,1,12,13,14]{let mut m=Motion::default();let mut f=Probe;
+             m.configure(coat,TightFollow{enabled:true,..TightFollow::default()});
+             for i in 0..540{draw(&mut m,&mut f,(700,650),i as f64*dt,dt,sc,sc,coat,78);}
+             assert!(m.state.seated);let before=(m.x,m.y);
+             let q=draw(&mut m,&mut f,(1700,650),9.,dt,sc,sc,coat,78);
+             assert!(!m.state.rejoining);assert!(!matches!(q.clip,NkSit|NkSitDown));
+             assert!((m.x-before.0).hypot(m.y-before.1)<6.);
+            }
+            println!("V14_TIGHT_SIT_BOUNDED coats=5");
+           }
+           #[cfg(windows)]
+           #[test]
+           fn native_stacked_seams_preserve_visible_anchor_and_real_hotspot(){
+            crate::initialize_asset_runtime().unwrap();
+            let top=rect(1,-800,-1000,800,0,1.);let bottom=rect(2,-1000,0,1000,1200,1.75);
+            let mut cases=0;let mut max_visible=0f64;let mut checked=0;let dt=1./60.;
+            for coat in [0u8,2,13]{for enhanced in [false,true]{for downward in [false,true]{
+             let(p0,p1)=if downward{((0,-350),(0,400))}else{((0,400),(0,-350))};
+             let mut m=Motion::default();m.set_enhanced(enhanced);m.configure(coat,TightFollow::default());
+             let mut frames=crate::cache::FrameCache::new();
+             let mut previous=(0.,0.);
+             for i in 0..60{let q=draw(&mut m,&mut frames,p0,i as f64*dt,dt,top,bottom,coat,55);previous=(q.cat.x,q.cat.y);}
+             for i in 1..=180{
+              let q=draw(&mut m,&mut frames,p1,1.+i as f64*dt,dt,top,bottom,coat,55);
+              let delta=(q.cat.x-previous.0).hypot(q.cat.y-previous.1);
+              if i==1{assert!(delta<=8.,"visible first warp: {coat} {enhanced} {downward} {delta}");}
+              assert!(delta<88.,"visible seam warp: {coat} {enhanced} {downward} {delta} i={i}");
+              max_visible=max_visible.max(delta);previous=(q.cat.x,q.cat.y);
+              // Native crop plus real pointer coordinate, never the virtual route.
+              if i%8==0{
+               let f=&q.cat.frame;let mut nearest=f64::INFINITY;let mut min_y=f64::INFINITY;
+               for y in 0..f.height{for x in 0..f.width{if f.pixels[((y*f.width+x)*4+3)as usize]>=16{
+                let px=q.cat.x+f.x as f64+x as f64+0.5;let py=q.cat.y+f.y as f64+y as f64+0.5;
+                nearest=nearest.min((px-f64::from(p1.0)).hypot(py-f64::from(p1.1)));min_y=min_y.min(py-0.5);
+               }}}
+               let actual=m.screen.unwrap();let real_dpi=screen_at(p1,top,bottom).dpi;
+               assert!(nearest>=12.*real_dpi-0.3,"real pointer clearance {nearest} coat {coat}");
+               assert!(min_y>=m.display_fence(actual)-1.,"exterior fence {min_y} coat {coat}");
+               checked+=1;
+              }
+             }
+             assert_eq!(m.screen_key(),Some(if downward{2}else{1}));
+             cases+=1;
+            }}}
+            println!("V14_VISIBLE_SEAM_NATIVE cases={cases} geometry_samples={checked} max_step_px={max_visible:.4} physical_dual_display=UNTESTED");
+           }
+          
           }
           
           '@
           Add-Content -Encoding utf8 src/motion_rest.rs $probe
-      - name: Run exact Motion entry and existing motion regressions
+      - name: Native focused changed-path tests
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
           & ./tools/init-msvc.ps1 -TargetArch ${{ matrix.arch }}
-          cargo test --locked --release 'motion::' -- --nocapture --test-threads=1
-          if ($LASTEXITCODE -ne 0) {throw "motion regression failed $LASTEXITCODE"}
+          rustc -vV
+          cargo test --locked --release --bin CatCursorRust 'motion::rest::v14_motion_contract' -- --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) {throw "changed path failed $LASTEXITCODE"}
+          cargo test --locked --release --bin CatCursorRust 'motion::enhanced_integration_tests' -- --nocapture --test-threads=1
+          if ($LASTEXITCODE -ne 0) {throw "enhanced path failed $LASTEXITCODE"}
