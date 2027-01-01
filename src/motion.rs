@@ -486,3 +486,144 @@ mod settled_frame_tests {
   assert!(!m.orbit_recovery.active());assert_eq!(m.screen_key(),Some(2));
  }
 }
+
+#[cfg(all(test,windows))]
+mod v14_native_fun_motion_qa{
+ use super::*;
+ use crate::{fun_pose::Action as FunAction,fun_features::Planner,cache::FrameCache};
+ use sha2::{Digest,Sha256};
+ fn sc()->Screen{Screen{key:1,left:0,top:0,right:2500,bottom:1200,dpi:1.}}
+ fn tick(m:&mut Motion,f:&mut FrameCache,p:(i32,i32),t:f64)->Step{m.tick_with_frames(p,t,1./60.,sc(),0,78,100,false,f).unwrap()}
+ fn quiet(m:&mut Motion,f:&mut FrameCache,p:(i32,i32)){
+  m.configure(0,TightFollow::default());for i in 0..60{tick(m,f,p,i as f64/60.);}
+ }
+ fn verify_real_clearance(q:&Step,p:(i32,i32)){
+  let f=&q.cat.frame;let mut nearest=f64::INFINITY;let mut top=f64::INFINITY;
+  for y in 0..f.height{for x in 0..f.width{if f.pixels[((y*f.width+x)*4+3)as usize]>=16{let sx=q.cat.x+f.x as f64+x as f64+0.5;let sy=q.cat.y+f.y as f64+y as f64+0.5;nearest=nearest.min((sx-p.0 as f64).hypot(sy-p.1 as f64));top=top.min(sy-0.5);}}}
+  assert!(nearest.is_finite()&&nearest>=11.9,"actual fun hotspot clearance {nearest}");
+  assert!(top>=43.,"actual fun top fence {top}");
+ }
+ #[test]
+ fn natural_planner_far_pounce_enters_real_transient_and_catches_up(){
+  crate::initialize_asset_runtime().unwrap();
+  let mut m=Motion::default();let mut f=FrameCache::new();let mut planner=Planner::default();
+  m.configure(0,TightFollow::default());let p0=(550,600);let p1=(1080,600);
+  for i in 0..60{let t=i as f64/60.;tick(&mut m,&mut f,p0,t);
+   let a=m.world_anchor().unwrap();assert!(planner.propose(t,p0,(a.0 as i32,a.1 as i32),1.,500.,false).is_none());}
+  assert!(!m.request_fun_action_at(FunAction::Pounce,1.,p1),"default off");
+  m.set_fun_actions(true);
+  let anchor=m.world_anchor().unwrap();let plan=planner.propose(1.,p1,(anchor.0 as i32,anchor.1 as i32),1.,500.,false);
+  assert_eq!(plan,Some(FunAction::Pounce),"natural far-pounce planner never fired");
+  let action=plan.unwrap();assert!(m.request_fun_action_at(action,1.,p1),"natural motion gate rejected far-pounce");planner.consumed(action,1.);
+  let mut seen=0;let mut hashes=std::collections::BTreeSet::new();let mut previous=anchor;let mut max_step=0f64;
+  let mut export=WorldExport::new("pounce",(anchor.0-150.,anchor.1-230.),900,480,p1,None);
+  for i in 0..=62{let t=1.+i as f64/60.;let q=tick(&mut m,&mut f,p1,t);
+   if i%2==0{export.frame(&q,i,t-1.);}
+   if m.fun.is_some(){assert!(q.cat.transient);assert!(q.yarn.is_none());seen+=1;hashes.insert(format!("{:x}",Sha256::digest(q.cat.frame.pixels.as_slice())));verify_real_clearance(&q,p1);}
+   let step=(q.cat.x-previous.0).hypot(q.cat.y-previous.1);assert!(step<80.,"pounce visible jump {step}");max_step=max_step.max(step);previous=(q.cat.x,q.cat.y);
+   if i<10{assert!((q.cat.x-anchor.0).abs()<20.,"crouch slid before launch");}
+  }
+  assert!(seen>=54&&hashes.len()>20,"pounce frames distinct={}/{}",hashes.len(),seen);assert!(m.world_anchor().unwrap().0>900.,"pounce did not advance physical anchor");assert!(m.fun.is_none());assert_eq!(m.last,p1);
+  export.finish();
+  println!("V14_NATURAL_POUNCE transient_frames={seen} distinct_native_BGRA={} max_visible_step_px={max_step:.3}",hashes.len());
+ }
+ #[test]
+ fn optional_fun_actions_have_actual_transient_and_real_input_interrupts(){
+  crate::initialize_asset_runtime().unwrap();let p=(700,500);let mut samples=0;
+  for action in [FunAction::Groom,FunAction::TailChase]{
+   let mut m=Motion::default();let mut f=FrameCache::new();
+   quiet(&mut m,&mut f,p);m.set_fun_actions(true);assert!(m.request_fun_action_at(action,1.,p));
+   let anchor=m.world_anchor().unwrap();let mut export=WorldExport::new(if action==FunAction::Groom{"groom-world"}else{"tail-motion-proof"},(anchor.0-220.,anchor.1-220.),440,440,p,None);
+   let mut hashes=std::collections::BTreeSet::new();let frames=(action.duration()*60.).floor()as u32;
+   for i in 0..frames {let q=tick(&mut m,&mut f,p,1.+i as f64/60.);assert!(q.cat.transient&&m.fun.is_some());verify_real_clearance(&q,p);hashes.insert(format!("{:x}",Sha256::digest(q.cat.frame.pixels.as_slice())));samples+=1;if i%3==0{export.frame(&q,i,i as f64/60.);}}
+   export.finish();
+   assert!(hashes.len()>10,"{} didn't produce native animation",action.key());
+   tick(&mut m,&mut f,(p.0+15,p.1),1.+frames as f64/60.);assert!(m.fun.is_none());
+  }
+  let mut m=Motion::default();let mut f=FrameCache::new();quiet(&mut m,&mut f,p);m.set_fun_actions(true);assert!(m.request_fun_action_at(FunAction::Groom,1.,p));
+  assert!(tick(&mut m,&mut f,p,1.1).cat.transient);m.set_drag(true,1.2);assert!(m.fun.is_none());assert!(tick(&mut m,&mut f,p,1.2).yarn.is_some());
+  println!("V14_FUN_NATIVE samples={samples} actions=2 real_move_and_drag_cancel=PASS");
+ }
+ #[test]
+ fn lure_uses_bounded_true_same_screen_target_and_keeps_real_pointer(){
+  crate::initialize_asset_runtime().unwrap();let mut m=Motion::default();let mut f=FrameCache::new();let p=(900,650);
+  quiet(&mut m,&mut f,p);
+  m.set_lure_target(Some((940.,650.)));assert_eq!(m.aim_point((900.,650.),sc(),1.),(940.,650.));
+  let q=tick(&mut m,&mut f,p,1.);verify_real_clearance(&q,p);assert_eq!(m.last,p);assert!(q.yarn.is_none());
+  m.set_lure_target(Some((1000.,650.)));assert_eq!(m.aim_point((900.,650.),sc(),1.1),(900.,650.));
+  m.set_lure_target(Some((930.,650.)));m.set_drag(true,1.1);assert_eq!(m.aim_point((900.,650.),sc(),1.1),(900.,650.));
+  let q=tick(&mut m,&mut f,p,1.1);assert!(q.yarn.is_some());
+  println!("V14_LURE real_hotspot_and_range=PASS");
+ }
+ // Fixed WORLD origin for every exported sample. Composite straight RGBA
+ // only for PNG inspection; actual SHA covers the original native BGRA.
+ struct WorldExport{dir:Option<std::path::PathBuf>,origin:(f64,f64),w:u32,h:u32,p:(i32,i32),wall:Option<f64>,rows:Vec<serde_json::Value>}
+ impl WorldExport{
+  fn new(action:&str,origin:(f64,f64),w:u32,h:u32,p:(i32,i32),wall:Option<f64>)->Self{
+   let dir=std::env::var_os("CHASEPAW_FUN_WORLD_DIR").map(|v|std::path::PathBuf::from(v).join(action));
+   if let Some(d)=&dir{std::fs::create_dir_all(d).unwrap();}
+   Self{dir,origin:(origin.0.floor(),origin.1.floor()),w,h,p,wall,rows:vec![]}
+  }
+  fn frame(&mut self,q:&Step,i:u32,seconds:f64){
+   let Some(dir)=&self.dir else{return;};let f=&q.cat.frame;let mut rgba=vec![0u8;self.w as usize*self.h as usize*4];
+   let x0=q.cat.x.round() as i32+f.x-self.origin.0 as i32;let y0=q.cat.y.round() as i32+f.y-self.origin.1 as i32;
+   for y in 0..f.height as i32{for x in 0..f.width as i32{
+    let dx=x0+x;let dy=y0+y;if dx<0||dy<0||dx>=self.w as i32||dy>=self.h as i32{assert_eq!(f.pixels[((y*f.width as i32+x)*4+3)as usize],0,"fixed world export would clip a painted native pixel");continue}
+    let src=((y*f.width as i32+x)*4)as usize;let dst=((dy*self.w as i32+dx)*4)as usize;let a=f.pixels[src+3];if a==0{continue;}
+    for c in 0..3{rgba[dst+c]=((f.pixels[src+2-c]as u32*255+a as u32/2)/a as u32).min(255)as u8;}rgba[dst+3]=a;
+   }}
+   let name=format!("{i:04}.png");let file=std::fs::File::create(dir.join(&name)).unwrap();let mut enc=png::Encoder::new(file,self.w,self.h);enc.set_color(png::ColorType::Rgba);enc.set_depth(png::BitDepth::Eight);enc.write_header().unwrap().write_image_data(&rgba).unwrap();
+   self.rows.push(serde_json::json!({"sample":i,"seconds":seconds,"anchor":[q.cat.x,q.cat.y],"native_crop":[f.x,f.y,f.width as i32,f.height as i32],"world_origin":[self.origin.0,self.origin.1],"true_pointer":[self.p.0,self.p.1],"fixed_wall_x":self.wall,"native_bgra_sha256":format!("{:x}",Sha256::digest(&f.pixels)),"png":name}));
+  }
+  fn finish(self){if let Some(dir)=self.dir{std::fs::write(dir.join("manifest.json"),serde_json::to_string_pretty(&self.rows).unwrap()).unwrap();}}
+ }
+ #[test]
+ fn tail_chase_native_pose_and_actual_small_closed_loop(){
+  crate::initialize_asset_runtime().unwrap();let mut m=Motion::default();let mut f=FrameCache::new();let p=(1000,570);
+  m.set_enhanced(true);quiet(&mut m,&mut f,p);m.set_fun_actions(true);let origin=m.world_anchor().unwrap();
+  assert!(m.request_fun_action_at(FunAction::TailChase,1.,p));
+  let mut export=WorldExport::new("tail-chase",(origin.0-220.,origin.1-220.),440,440,p,None);
+  let duration=FunAction::TailChase.duration();let mut visible=0f64;let mut logical=0f64;let n=(duration*60.).floor()as u32;
+  for i in 0..n{let t=1.+i as f64/60.;let q=tick(&mut m,&mut f,p,t);
+   assert!(m.fun.is_some()&&q.cat.transient,"tail canceled unexpectedly at {i}");verify_real_clearance(&q,p);
+   if i%3==0{export.frame(&q,i,t-1.);}
+   visible=visible.max((q.cat.x-origin.0).hypot(q.cat.y-origin.1));
+   logical=logical.max((m.x-origin.0).hypot(m.y-origin.1));
+   if (t-1.)/duration>0.64{assert!((m.x-origin.0).hypot(m.y-origin.1)<0.01,"small loop did not close");}
+  }
+  assert!(logical>=18.&&logical<35.&&visible>10.,"tail loop physical={logical} visible={visible}");
+  export.finish();println!("V14_TAIL_WORLD loop_diameter_px={logical:.3} visible_max_px={visible:.3} native_frames={n}");
+ }
+ #[test]
+ fn real_wall_side_anchor_fixed_during_native_full_contact(){
+  crate::initialize_asset_runtime().unwrap();let mut tested=0;
+  for side in [-1i8,1]{let mut m=Motion::default();m.set_enhanced(true);let mut f=FrameCache::new();
+   let p=if side<0{(4,620)}else{(2495,620)};quiet(&mut m,&mut f,p);let origin=m.world_anchor().unwrap();m.set_fun_actions(true);
+   assert!(!m.request_fun_action_at(FunAction::WallScratch,1.,p),"wall requires explicit verified side");
+   assert!(m.request_wall_action_at(1.,p,side),"motion rejected correct wall side");
+   let plane=if side<0{2.}else{2498.};
+   let mut export=WorldExport::new(if side<0{"wall-left"}else{"wall-right"},(if side<0{-20.}else{2040.},origin.1-240.),480,480,p,Some(plane));
+   let mut held:Option<(f64,f64)>=None;let mut contact_frames=0;
+   let duration=FunAction::WallScratch.duration();for i in 0..(duration*60.).floor()as u32{
+    let t=1.+i as f64/60.;let q=tick(&mut m,&mut f,p,t);let progress=(t-1.)/duration;
+    let track=m.fun.expect("wall canceled: no safe actual contact or crop");assert!(q.cat.transient);verify_real_clearance(&q,p);
+    let a=(q.cat.x.round(),q.cat.y.round());let crop=&q.cat.frame;
+    assert!(a.0+crop.x as f64>=0.&&a.0+crop.x as f64+crop.width as f64<=2500.);
+    assert!(a.1+crop.y as f64>=0.&&a.1+crop.y as f64+crop.height as f64<=1200.);
+    if (0.30..=0.78).contains(&progress){
+     let base=f.gait_pose(track.base_id,q.cat.scale).unwrap();
+     let contacts=crate::fun_pose::wall_contact_x(&base,progress,side,q.cat.scale).unwrap();
+     for x in contacts{assert!((a.0+x-plane).abs()<=1.5,"actual paw missed fixed wall: side={side} {}",a.0+x-plane);}
+     if let Some(previous)=held{assert!((a.0-previous.0).hypot(a.1-previous.1)<=1.,"wall anchor shifted during contact");}else{held=Some(a);}
+     contact_frames+=1;
+    }
+    if i%3==0{export.frame(&q,i,t-1.);}
+   }
+   assert!(contact_frames>=45);export.finish();tested+=1;
+   println!("V14_WALL_WORLD side={side} fixed_contact_frames={contact_frames}");
+  }
+  assert_eq!(tested,2);
+ }
+
+}
+
