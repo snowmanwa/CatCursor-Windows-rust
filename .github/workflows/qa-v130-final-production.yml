@@ -1,0 +1,311 @@
+name: ChasePaw v1.3 final native build and packaging
+on:
+  push:
+    branches: ['qa/v130-final-production']
+    paths: ['.github/workflows/qa-v130-final-production.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: chasepaw-v130-final-production
+  cancel-in-progress: false
+env:
+  PRODUCT: 64373b1ba99581bf34964a45234b0db642bc57a2
+  QA_FIXTURES: dc8f1a15d6dcf565637fde652349902fa5e7283d
+  VALIDATED: 4711dff977111a40b1cafa355cd7961e97c2d985
+  MAIN_PREVIOUS: 2cd1e142b0ecf3cacb202555eea689774c7f95eb
+  TREE: 685d314df6a7fa5149c7c38a15e8e7b922c3e60c
+  OLD: 03a6c1a18567dbccf0d5d7912cbab8e0213891b4
+  LEGACY: snowmanwa/CatCursor-Windows-rust
+  NEW: snowmanwa/ChasePaw
+  VERSION: '1.3.0'
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.PRODUCT }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify unchanged UI/engine, exact repository ID, and current stable version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "$LEGACY"
+          test "$GITHUB_REPOSITORY_ID" = '1516715242'
+          test "$(git rev-parse HEAD)" = "$PRODUCT"
+          test "$(git rev-parse 'v1.2.0^{commit}')" = "$OLD"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          git merge-base --is-ancestor "$VALIDATED" "$PRODUCT"
+          git merge-base --is-ancestor "$MAIN_PREVIOUS" "$PRODUCT"
+          git diff --exit-code "$VALIDATED" HEAD -- src Cargo.toml Cargo.lock resources assets
+          test ! -d qa
+          git diff --name-only "$VALIDATED" HEAD > changed-paths.txt
+          git ls-tree -r --name-only HEAD > final-tree.txt
+          python -B tools/release/repo_identity.py
+          gh api "repos/$GITHUB_REPOSITORY" | jq -e '.id==1516715242 and .fork==false and .default_branch=="main"'
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e '.tag_name=="v1.2.0" and .draft==false and .prerelease==false'
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v1.3.0" | jq -e 'map(select(.ref=="refs/tags/v1.3.0"))|length==0'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v130-final-exact-source
+          path: |
+            changed-paths.txt
+            final-tree.txt
+  native:
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, target: x86_64-pc-windows-msvc, os_arch: X64, runner: windows-2025}
+          - {arch: arm64, target: aarch64-pc-windows-msvc, os_arch: Arm64, runner: windows-11-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 28
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      OS_ARCH: ${{ matrix.os_arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {ref: '${{ env.PRODUCT }}', fetch-depth: 0, persist-credentials: false}
+      - name: Native compiler and minimal integrated interaction policy checks (not full repeated QA)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD).Trim() -ne $env:PRODUCT -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:OS_ARCH){throw 'wrong frozen source or native host'}
+          ./tools/init-msvc.ps1 -TargetArch $env:ARCH
+          $tc="1.101.0-$env:TARGET"
+          rustup toolchain install $tc --profile minimal
+          if($LASTEXITCODE -ne 0){throw 'native toolchain unavailable'}
+          New-Item -ItemType Directory native-proof|Out-Null
+          rustc "+$tc" -vV|Tee-Object native-proof/toolchain.txt
+          # Prior pinned evidence: native UI 53166523966, actual UI 53167244035,
+          # migration 53170152536, worker/drag independent source evidence. Do not
+          # re-run the historical pixel, cache, performance or network matrices.
+          $log="native-proof/integrated-policy.log"
+          cargo "+$tc" test --locked --release --target $env:TARGET --bin CatCursorRust app::live_settings_tests -- --test-threads=1 --nocapture *>&1|Tee-Object $log
+          if($LASTEXITCODE -ne 0){throw 'integrated focused policy native test failed'}
+          $row=@(Get-Content $log|Where-Object{$_ -match '^test result: ok\.\s+\d+ passed;\s+0 failed;\s+\d+ ignored;'})
+          if($row.Count -ne 1 -or $row[0] -notmatch '(\d+) passed; 0 failed'){throw 'integrated test outer summary missing'}
+          $passed=[int]$Matches[1]
+          if($passed -lt 5){throw 'insufficient integrated policy cases'}
+          cargo "+$tc" build --locked --release --target $env:TARGET --bin CatCursorRust 2>&1|Tee-Object native-proof/build.log
+          if($LASTEXITCODE -ne 0){throw 'exact native release-profile compile failed'}
+          $exe=(Resolve-Path "target/$env:TARGET/release/CatCursorRust.exe").Path
+          $meta=[Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+          if($meta.ProductName -ne 'CatCursor Rust' -or $meta.FileDescription -ne 'ChasePaw for Windows' -or $meta.ProductVersion -ne $env:VERSION -or $meta.FileVersion -ne $env:VERSION){throw 'PE version/identity mismatch'}
+          $r=[IO.BinaryReader]::new([IO.File]::OpenRead($exe))
+          try{
+            if($r.ReadUInt16() -ne 0x5a4d){throw 'Invalid DOS header'}
+            $r.BaseStream.Position=0x3c;$off=$r.ReadUInt32()
+            if($off -lt 64 -or $off+94 -gt $r.BaseStream.Length){throw 'Invalid PE offset'}
+            $r.BaseStream.Position=$off;if($r.ReadUInt32() -ne 0x4550){throw 'Invalid PE signature'}
+            $machine=$r.ReadUInt16();$want=if($env:ARCH -eq 'arm64'){0xaa64}else{0x8664}
+            if($machine -ne $want){throw 'Wrong native PE architecture'}
+            $r.BaseStream.Position=$off+22;$flags=$r.ReadUInt16()
+            if(($flags -band 2) -eq 0 -or ($flags -band 0x2000) -ne 0 -or $r.ReadUInt16() -ne 0x20b){throw 'Not native PE32+ EXE'}
+            $r.BaseStream.Position=$off+24+68;if($r.ReadUInt16() -ne 2){throw 'Not GUI EXE'}
+          }finally{$r.Dispose()}
+          $deps=& dumpbin /dependents $exe
+          if($LASTEXITCODE -ne 0 -or ($deps -join "\n") -match '(?i)(VCRUNTIME|MSVCP|MSVCR)[0-9]+[^\s]*\.dll'){throw 'dynamic MSVC runtime or import inspection failure'}
+          $deps|Set-Content native-proof/pe-dependents.txt
+          Copy-Item -LiteralPath $exe -Destination native-proof/CatCursorRust.exe
+          $hash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          [ordered]@{version=$env:VERSION;architecture=$env:ARCH;pe_machine=('0x{0:x4}' -f $machine);source_commit=$env:PRODUCT;native_tests_passed=$passed;native_tests_scope='final integrated app policy only; independent native UI, cursor, memory and repository migration evidence is historical and not repeated';startup_bench='pending same-byte Setup startup smoke';dynamic_msvc_runtime=$false;exe=[ordered]@{name='CatCursorRust.exe';sha256=$hash;bytes=(Get-Item $exe).Length};toolchain=(Get-Content -Raw native-proof/toolchain.txt);physical_windows_tested=$false;real_repository_rename_tested=$false}|ConvertTo-Json -Depth 10|Set-Content native-proof/build-proof.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v130-final-native-evidence-${{ matrix.arch }}
+          path: |
+            native-proof/*.log
+            native-proof/*.txt
+            native-proof/*.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v130-final-native-${{ matrix.arch }}
+          path: |
+            native-proof/CatCursorRust.exe
+            native-proof/build-proof.json
+            native-proof/pe-dependents.txt
+          if-no-files-found: error
+  package:
+    needs: native
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {ref: '${{ env.PRODUCT }}', fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: v130-final-native-x64, path: native-input/x64}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: v130-final-native-arm64, path: native-input/arm64}
+      - name: Exact compiled binaries to portable ZIP and Setup; bridge old-slug links
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD).Trim() -ne $env:PRODUCT -or $env:GITHUB_REPOSITORY -ne $env:LEGACY -or $env:GITHUB_REPOSITORY_ID -ne '1516715242'){throw 'expected exact pre-rename repo and source'}
+          python -B tools/release/repo_identity.py
+          if($LASTEXITCODE -ne 0){throw 'wrong repository identity'}
+          foreach($arch in @('x64','arm64')){
+            $d="native-input/$arch";$dest="setup-bundle/$arch"
+            $proof=Get-Content -Raw "$d/build-proof.json"|ConvertFrom-Json
+            $exe="$d/CatCursorRust.exe"
+            if($proof.source_commit -ne $env:PRODUCT -or $proof.architecture -ne $arch -or $proof.version -ne $env:VERSION -or $proof.dynamic_msvc_runtime -ne $false -or $proof.native_tests_passed -le 0){throw 'native proof mismatch'}
+            if((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $proof.exe.sha256 -or (Get-Item $exe).Length -ne $proof.exe.bytes){throw 'native binary mismatch'}
+            python tools/release/package-candidate.py --exe $exe --root . --out $dest --arch $arch --previous-tag v1.2.0
+            if($LASTEXITCODE -ne 0){throw "$arch current package hard gate failed; keep original threshold"}
+            $m=Get-Content -Raw "$dest/build-manifest.json"|ConvertFrom-Json
+            Copy-Item "$d/build-proof.json","$d/pe-dependents.txt" -Destination $dest
+            ./installer/Build-Setup.ps1 -Arch $arch -Exe "$dest/$($m.exe.name)" -OutDir $dest -ThirdPartyLicenses "$dest/$($m.third_party_licenses.name)" 2>&1|Tee-Object "$dest/setup-compiler.log"
+            if($LASTEXITCODE -ne 0 -or !(Test-Path "$dest/ChasePaw-v$env:VERSION-Windows-$arch-Setup.exe")){throw "$arch Setup build failed"}
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: v130-final-setup-bundle, path: setup-bundle/, if-no-files-found: warn}
+  installer:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, other: arm64, runner: windows-2025}
+          - {arch: arm64, other: x64, runner: windows-11-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      ARCH: ${{ matrix.arch }}
+      OTHER: ${{ matrix.other }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {ref: '${{ env.PRODUCT }}', fetch-depth: 0, persist-credentials: false}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: v130-final-setup-bundle, path: setup-bundle}
+      - name: Actual native Setup original safety, same-byte startup and live old repository URLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse HEAD).Trim() -ne $env:PRODUCT){throw 'wrong source'}
+          $a=$env:ARCH;$other=$env:OTHER;$d="setup-bundle/$a";$v=$env:VERSION
+          $m=Get-Content -Raw "$d/build-manifest.json"|ConvertFrom-Json
+          # Copy unchanged generic QA into a temporary fixture and inject only
+          # read-only checks of this test's own registered uninstaller links.
+          $testSetup="Test-Setup-original.ps1"
+          git show "$env:VALIDATED`:installer/Test-Setup.ps1" | Set-Content -LiteralPath $testSetup
+          if($LASTEXITCODE -ne 0){throw 'frozen Setup QA missing'}
+          $original=Get-Content -Raw $testSetup
+          $anchor='throw ''Wrong registered path or version''}}finally{$r.Dispose()}'
+          if(([regex]::Matches($original,[regex]::Escape($anchor))).Count -ne 1){throw 'installer QA anchor changed; do not weaken original verification'}
+          $replacement=@'
+          throw 'Wrong registered path or version'};$want="https://github.com/$env:LEGACY";$schema='ChasePawPointerRecoverySchema';$owner='ChasePawPointerRecoveryOwner';$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;if($r.GetValueKind($schema) -ne [Microsoft.Win32.RegistryValueKind]::DWord -or $r.GetValue($schema) -ne 1 -or $r.GetValueKind($owner) -ne [Microsoft.Win32.RegistryValueKind]::String -or $r.GetValue($owner) -cne $sid){throw 'Setup recovery marker invalid'};$values=[ordered]@{URLInfoAbout=$r.GetValue("URLInfoAbout");URLUpdateInfo=$r.GetValue("URLUpdateInfo");HelpLink=$r.GetValue("HelpLink")};if($values.URLInfoAbout -cne $want -or $values.URLUpdateInfo -cne "$want/releases/latest" -or $values.HelpLink -cne "$want/issues"){throw ("Actual bridge Setup links mismatch: "+($values|ConvertTo-Json -Compress))};Write-Host ("ACTUAL_BRIDGE_SETUP_URLS "+($values|ConvertTo-Json -Compress))}finally{$r.Dispose()}
+          '@
+          $fixture="Test-Setup-repository-urls.ps1"
+          $modified=$original.Replace($anchor,$replacement.Trim())
+          $uninstallAnchor=";Uninstall 'owned-uninstall';"
+          if(([regex]::Matches($modified,[regex]::Escape($uninstallAnchor))).Count -ne 1){throw 'frozen installer safety anchor changed'}
+          $safety=@'
+          ;$pending=Join-Path $profile 'CatCursorPure\cursor-theme-recovery-v2.bin';if(Test-Path -LiteralPath $pending){throw 'Existing recovery journal; refusing to touch'};$badBytes=[Text.Encoding]::ASCII.GetBytes('CPDPB002-invalid-disposable-QA-envelope');$file=[IO.FileStream]::new($pending,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None);try{$file.Write($badBytes,0,$badBytes.Length);$file.Flush($true)}finally{$file.Dispose()};$pendingHash=(Get-FileHash -LiteralPath $pending).Hash;try{$cli=Start-Process -FilePath $installed -ArgumentList '--restore-before-uninstall' -Wait -PassThru;if($cli.ExitCode -ne 3){throw 'invalid journal CLI did not refuse'};$u=Get-ChildItem -LiteralPath $dir -Filter 'unins*.exe' -File|Select-Object -First 1;if((Invoke-Setup $u.FullName '' 'invalid-pending-uninstall-rejected') -eq 0){throw 'unsafe uninstall succeeded with invalid journal'};Verify-Installed;if((Get-FileHash -LiteralPath $pending).Hash -ne $pendingHash){throw 'invalid journal was changed'};Write-Host 'ACTUAL_INVALID_JOURNAL_UNINSTALL_BLOCKED'}finally{if((Test-Path -LiteralPath $pending) -and (Get-FileHash -LiteralPath $pending).Hash -eq $pendingHash){Remove-Item -LiteralPath $pending}else{throw 'refusing to remove changed recovery journal'}};Uninstall 'owned-uninstall';
+          '@
+          $modified.Replace($uninstallAnchor,$safety.Trim())|Set-Content -LiteralPath $fixture
+          $tokens=$null;$errs=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $fixture).Path,[ref]$tokens,[ref]$errs)
+          if(@($errs).Count){$errs|Format-List;throw 'QA-only registry URL fixture parser failure'}
+          & "./$fixture" -Arch $a -Setup "$d/ChasePaw-v$v-Windows-$a-Setup.exe" -Exe "$d/$($m.exe.name)" -ThirdPartyLicenses "$d/$($m.third_party_licenses.name)" -WrongArchSetup "setup-bundle/$other/ChasePaw-v$v-Windows-$other-Setup.exe" -SourceCommit $env:PRODUCT -OutDir proof *>&1|Tee-Object setup-url-test.log
+          if(!(Test-Path proof/setup-proof.json) -or @(Get-Content setup-url-test.log|Where-Object{$_ -match '^ACTUAL_BRIDGE_SETUP_URLS '}).Count -lt 3 -or @(Get-Content setup-url-test.log|Where-Object{$_ -match '^ACTUAL_INVALID_JOURNAL_UNINSTALL_BLOCKED$'}).Count -ne 1){throw 'missing actual Setup URL or invalid journal safety assertions'}
+          Copy-Item setup-url-test.log -Destination proof
+          $native=Get-Content -Raw "$d/build-proof.json"|ConvertFrom-Json
+          $setup=Get-Content -Raw proof/setup-proof.json|ConvertFrom-Json
+          if(!$setup.native_startup -or $setup.installed_sha256 -ne $native.exe.sha256 -or $setup.source_commit -ne $env:PRODUCT){throw 'installed native same-byte startup proof mismatch'}
+          $native.startup_bench='passed'
+          $native|Add-Member -NotePropertyName startup_bench_scope -NotePropertyValue 'Existing same-byte installed --benchmark-idle startup smoke only; not a new performance test'
+          $native|ConvertTo-Json -Depth 12|Set-Content proof/validated-build-proof.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: 'v130-final-installer-${{ matrix.arch }}', path: proof/, if-no-files-found: warn}
+  candidate:
+    needs: [native,package,installer]
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {ref: '${{ env.PRODUCT }}', fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: v130-final-setup-bundle, path: setup-bundle}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: v130-final-installer-x64, path: proofs/x64}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: v130-final-installer-arm64, path: proofs/arm64}
+      - name: Assemble exact bridge candidate, retain old canonical EXE aliases and manifest
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCT"
+          python - <<'PY'
+          import json,pathlib as P,os
+          for a in ('x64','arm64'):
+            d=P.Path('setup-bundle')/a;p=P.Path('proofs')/a
+            old=json.loads((d/'build-proof.json').read_text(encoding='utf-8-sig'))
+            new=(p/'validated-build-proof.json').read_bytes();r=json.loads(new.decode('utf-8-sig'))
+            assert old['exe']==r['exe'] and old['source_commit']==r['source_commit']==os.environ['PRODUCT']
+            assert r['startup_bench']=='passed' and r['dynamic_msvc_runtime'] is False
+            assert 'ACTUAL_BRIDGE_SETUP_URLS' in (p/'setup-url-test.log').read_text(encoding='utf-8-sig')
+            (d/'build-proof.json').write_bytes(new)
+          PY
+          python tools/release/assemble.py --stage setup-bundle --proofs proofs --out release-assets --source "$PRODUCT" --run "$GITHUB_RUN_ID"
+          python tools/release/assemble.py --verify --out release-assets --source "$PRODUCT"
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: chasepaw-v1.3.0-final-candidate, path: release-assets/, if-no-files-found: error}
+  frozen-v120-parser:
+    needs: candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {ref: '${{ env.PRODUCT }}', fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: chasepaw-v1.3.0-final-candidate, path: release-assets}
+      - name: Frozen actual v1.2 parser on exact candidate bytes before rename and negative new-slug fixture
+        run: |
+          set -euo pipefail
+          python tools/release/assemble.py --verify --out release-assets --source "$PRODUCT" --fixture updater-fixture --fixture-repository "$LEGACY"
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+          test "$(git rev-parse 'v1.2.0^{commit}')" = "$OLD"
+          git worktree add --detach frozen-v120 "$OLD"
+          mkdir -p frozen-v120/qa/release
+          # Source of original legacy compatibility test also frozen to v1.2.
+          git show "$OLD:qa/release/legacy_bridge.rs" > frozen-v120/qa/release/legacy_bridge.rs
+          git show "$QA_FIXTURES:qa/v130-migration/legacy-rename-probe.rs" > frozen-v120/qa/release/legacy-rename-probe.rs
+          printf '\n#[cfg(test)]\n#[path = "../qa/release/legacy_bridge.rs"]\nmod migration_old_generic;\n#[cfg(test)]\n#[path = "../qa/release/legacy-rename-probe.rs"]\nmod migration_old_boundary;\n' >> frozen-v120/src/update_download.rs
+          export CHASEPAW_BRIDGE_FIXTURE_DIR="$PWD/updater-fixture"
+          # Compile the actual parser harness once and retain that exact binary
+          # for the actual public response verification prior to latest promotion.
+          rustup toolchain install 1.101.0 --profile minimal
+          (cd frozen-v120 && cargo +1.101.0 test --locked --release --bin CatCursorRust --no-run --message-format=json) > parser-build.json
+          parser=$(jq -r 'select(.reason=="compiler-artifact" and .target.name=="CatCursorRust" and .profile.test==true and .executable!=null)|.executable' parser-build.json)
+          test "$(printf "%s\n" "$parser"|wc -l)" = 1
+          test -x "$parser"
+          cp "$parser" frozen-v120-parser
+          ./frozen-v120-parser migration_old_ --nocapture --test-threads=1 2>&1 | tee old-parser.log
+          grep -F 'test result: ok. 2 passed; 0 failed' old-parser.log
+          grep -F 'CANDIDATE_BYTES_AND_METADATA_VERIFIED (synthetic API envelope; no public release)' old-parser.log
+          grep -F 'FROZEN_V120_RENAME_BOUNDARY x64 before:PASS' old-parser.log
+          grep -F 'FROZEN_V120_RENAME_BOUNDARY arm64 before:PASS' old-parser.log
+          sha256sum frozen-v120-parser > frozen-v120-parser.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v130-final-frozen-v120-parser
+          path: |
+            old-parser.log
+            frozen-v120-parser
+            frozen-v120-parser.sha256
