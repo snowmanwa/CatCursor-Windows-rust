@@ -73,7 +73,7 @@ impl Wand{
   self.tip=Some(q);q
  }
 }
-#[derive(Default)]pub struct Planner{last:Option<(i32,i32)>,stationary_since:f64,last_action:Option<f64>,groomed:bool,tailed:bool,walled:bool,pounced:bool}
+#[derive(Default)]pub struct Planner{last:Option<(i32,i32)>,stationary_since:f64,last_action:Option<f64>,groomed:bool,tailed:bool,walled:bool,pounced:bool,prefer_tail:bool}
 impl Planner{
  pub fn reset(&mut self){*self=Self::default();}
  /// Propose an action only in a contiguous quiet pointer episode. Motion owns
@@ -87,13 +87,12 @@ impl Planner{
   let distant=(f64::from(p.0)-f64::from(pet.0)).hypot(f64::from(p.1)-f64::from(pet.1))>180.*dpi;
   if distant&&quiet>=0.25&&!self.pounced {Some(Action::Pounce)}
   else if edge_distance>=0.&&edge_distance<22.*dpi&&quiet>=1.4&&!self.walled {Some(Action::WallScratch)}
-  else if !distant&&quiet>=9.&&!self.tailed {Some(Action::TailChase)}
-  else if !distant&&quiet>=3.&&!self.groomed {Some(Action::Groom)}
+  else if !distant&&quiet>=2.4&&!self.groomed&&!self.tailed {Some(if self.prefer_tail{Action::TailChase}else{Action::Groom})}
   else{None}
  }
  /// Consume a proposal even when the motion gate rejects it. This prevents
  /// continuous retries while a protected pose or existing action is active.
- pub fn consumed(&mut self,a:Action,t:f64){self.last_action=Some(t);match a{Action::Pounce=>self.pounced=true,Action::Groom=>self.groomed=true,Action::TailChase=>self.tailed=true,Action::WallScratch=>self.walled=true}}
+ pub fn consumed(&mut self,a:Action,t:f64){self.last_action=Some(t);match a{Action::Pounce=>self.pounced=true,Action::Groom=>{self.groomed=true;self.prefer_tail=true;},Action::TailChase=>{self.tailed=true;self.prefer_tail=false;},Action::WallScratch=>self.walled=true}}
 }
 #[cfg(test)]mod tests{
  use super::*;
@@ -116,5 +115,5 @@ impl Planner{
   assert!(on.into_iter().all(|v|v),"missing actual ground contact");assert!(off.into_iter().all(|v|v),"missing swing phase");
  }
  #[test]fn wand_stays_away_from_click_hotspot(){let mut w=Wand::default();for i in 0..300{let p=(i*2-100,(i as f64*0.1).sin() as i32*24);let q=w.tick(p,0.008,1.5);assert!((q.0-f64::from(p.0)).hypot(q.1-f64::from(p.1))>=26.99);}}
- #[test]fn planner_respects_cooldown_motion_and_block(){let mut p=Planner::default();assert!(p.propose(0.,(1,2),(5,6),1.,100.,false).is_none());assert_eq!(p.propose(3.1,(1,2),(5,6),1.,100.,false),Some(Action::Groom));p.consumed(Action::Groom,3.1);assert!(p.propose(4.,(1,2),(5,6),1.,100.,false).is_none());assert!(p.propose(10.,(1,2),(5,6),1.,100.,true).is_none());assert!(p.propose(11.,(1,2),(5,6),1.,100.,false).is_none());}
+ #[test]fn planner_respects_cooldown_motion_and_block(){let mut p=Planner::default();assert!(p.propose(0.,(1,2),(5,6),1.,100.,false).is_none());assert_eq!(p.propose(3.1,(1,2),(5,6),1.,100.,false),Some(Action::Groom));p.consumed(Action::Groom,3.1);assert!(p.propose(4.,(1,2),(5,6),1.,100.,false).is_none());assert!(p.propose(10.,(1,2),(5,6),1.,100.,true).is_none());assert!(p.propose(11.,(1,2),(5,6),1.,100.,false).is_none());let mut p=Planner::default();p.propose(0.,(0,0),(8,9),1.,100.,false);assert_eq!(p.propose(2.5,(0,0),(8,9),1.,100.,false),Some(Action::Groom));p.consumed(Action::Groom,2.5);p.propose(6.,(8,0),(8,9),1.,100.,false);assert_eq!(p.propose(8.5,(8,0),(8,9),1.,100.,false),Some(Action::TailChase));}
 }
