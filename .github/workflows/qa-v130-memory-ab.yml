@@ -1,0 +1,90 @@
+name: Focused v1.2 vs b91 actual Settings memory (x64, no release)
+on:
+  push:
+    branches: ['qa/v1.3-settings-memory-ab']
+    paths: ['.github/workflows/qa-v130-memory-ab.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  settings-memory:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Verify exact production candidate and old-build QA provenance (no rebuild)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if((git rev-parse 'v1.2.0^{commit}').Trim() -ne '03a6c1a18567dbccf0d5d7912cbab8e0213891b4'){throw 'old tag wrong'}
+          git diff --name-only b91b2ebe83d32056569468895e85e57ad5a52751 HEAD
+          git checkout f58dc15101249cab019138badfd763259bd78311 -- qa/v130-actual
+          if($LASTEXITCODE -ne 0){throw 'existing actual native QA helper overlay failed'}
+          @'
+          import pathlib as P, json, hashlib, zipfile, subprocess, os, io, struct
+          repo=os.environ['GITHUB_REPOSITORY']
+          d=subprocess.check_output(['gh','api',f'repos/{repo}/actions/artifacts/18412990521/zip'])
+          assert hashlib.sha256(d).hexdigest()=='b67b4ac3cb54c247df4ab96ac32efbd738203b45216b76dce673c9931b16f22b'
+          with zipfile.ZipFile(io.BytesIO(d)) as z:
+            assert z.testzip() is None
+            assert z.read('source.txt').decode('utf-8-sig').strip()=='b91b2ebe83d32056569468895e85e57ad5a52751'
+            b=json.loads(z.read('build.json'))
+            assert b['source']=='b91b2ebe83d32056569468895e85e57ad5a52751' and b['arch']=='x64' and b['target']=='x86_64-pc-windows-msvc'
+            exe=z.read('ChasePaw-v1.3.0-candidate-x64.exe')
+            assert len(exe)==5684736 and hashlib.sha256(exe).hexdigest()=='26724e7e57b77a730d9181142ac3c2739b3c20214da52042216ef0fd9b9039ce'
+            off=struct.unpack_from('<I',exe,60)[0]; assert struct.unpack_from('<H',exe,off+4)[0]==0x8664
+            p=P.Path('candidate');p.mkdir();(p/'ChasePaw-v1.3.0-candidate-x64.exe').write_bytes(exe)
+            print('SOURCE/ARCH/ZIP/SHA exact verified',b)
+          '@ | Set-Content verify-input.py
+          python verify-input.py
+          if($LASTEXITCODE -ne 0){throw 'input proof failed'}
+      - name: Same-host exact EXE native tray/settings three open and close cycles each
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $path='qa/v130-actual/settings-memory-ab.ps1'
+          $tokens=$null;$errs=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path).Path,[ref]$tokens,[ref]$errs)
+          if(@($errs).Count){$errs|Format-List;throw 'QA parser failure'}
+          & "./$path" -Candidate candidate/ChasePaw-v1.3.0-candidate-x64.exe -OutDir mem-proof
+      - name: Summarize sampled private commitment and working set
+        if: always()
+        shell: pwsh
+        run: |
+          @'
+          import pathlib as P, csv, json, itertools, statistics as S
+          root=P.Path('mem-proof')
+          if not root.exists():raise SystemExit(0)
+          summary={}
+          for path in sorted(root.glob('v*.csv')):
+            data=list(csv.DictReader(path.open(encoding='utf-8-sig')))
+            result=[]
+            for (cycle,stage), group in itertools.groupby(data,key=lambda r:(r['cycle'],r['stage'])):
+              rows=list(group)
+              if not rows:continue
+              med=lambda name:round(S.median(int(r[name]) for r in rows)/1048576,3)
+              high=lambda name:round(max(int(r[name]) for r in rows)/1048576,3)
+              last=rows[-1]
+              row={'cycle':int(cycle),'stage':stage,'samples':len(rows),'private_median_mib':med('private_bytes'),'private_peak_sampled_mib':high('private_bytes'),'private_last_mib':round(int(last['private_bytes'])/1048576,3),'ws_median_mib':med('working_set_bytes'),'ws_peak_os_mib':high('peak_ws_bytes'),'gdi_last':int(last['gdi']),'user_last':int(last['user']),'handles_last':int(last['handles']),'threads_last':int(last['threads'])}
+              result.append(row);print('MEMORY_STAGE',path.stem,json.dumps(row,separators=(',',':')))
+            summary[path.stem]=result
+          (root/'summary.json').write_text(json.dumps(summary,indent=2))
+          '@ | Set-Content summarize-memory.py
+          python summarize-memory.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v130-settings-memory-ab
+          path: |
+            mem-proof/v*.csv
+            mem-proof/stages.json
+            mem-proof/summary.json
+          if-no-files-found: warn
