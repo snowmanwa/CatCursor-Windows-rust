@@ -236,26 +236,32 @@ pub fn pointer_layout(panel_w: i32) -> PageLayout {
     }
     y += rows * (CARD_H + GAP) - GAP + 12;
 
-    // Dedicated paint area for the currently selected art and name. The
-    // renderer must bound the image to this rectangle (particularly on tiny
-    // clients); it must not turn the preview size into OS cursor metrics.
+    // A local preview control belongs beside the image it affects, not below
+    // the real pointer mode preferences. Keep the three real preview buttons
+    // in the theme card, directly below the grid. The Text role remains one
+    // of the 17 art cards; this space is not a second unsupported setting.
+    // The renderer bounds the image to its own available rectangle. These
+    // sizes are preview DIPs, never an OS cursor-size or DPI setting.
     if inner >= 420 {
-        let left = (inner - GAP) * 61 / 100;
-        layout.dynamic.push((DynamicField::PointerPreview, DipRect::new(x, y, left, 88)));
+        let left = (inner - GAP) * 52 / 100;
         let tx = x + left + GAP;
         let tw = inner - left - GAP;
-        push_text(&mut layout, tx, y + 7, tw, 27, "文本选择 · I-beam", "Text selection (I-beam)", TextKind::Label);
-        push_text(&mut layout, tx, y + 35, tw, 47, "文字输入情境示例；卡片可预览实际图形。",
-            "Text-entry example. Select its card to see the actual art.", TextKind::Note);
-        y += 94;
+        layout.dynamic.push((DynamicField::PointerPreview, DipRect::new(x, y, left, 98)));
+        push_text(&mut layout, tx, y, tw, 24, "预览尺寸（DIP）", "Preview size (DIP)", TextKind::Label);
+        push_text(&mut layout, tx, y + 25, tw, 32, "仅预览，不修改 Windows 实际指针尺寸。",
+            "Preview only; Windows cursor size is unchanged.", TextKind::Note);
+        let group_h = choice_group(&mut layout, SIZE_FIRST, tx, y + 61, tw);
+        y += (61 + group_h).max(98) + GAP;
     } else {
         layout.dynamic.push((DynamicField::PointerPreview, DipRect::new(x, y, inner, 94)));
         y += 100;
-        let h = if inner >= 228 { 48 } else { 72 };
-        push_text(&mut layout, x, y, inner, h,
-            "文本选择 · I-beam：文字输入情境示例。",
-            "Text selection (I-beam): text-entry example.", TextKind::Note);
+        let h = if inner >= 228 { 38 } else { 70 };
+        push_text(&mut layout, x, y, inner, 24, "预览尺寸（DIP）", "Preview size (DIP)", TextKind::Label);
+        y += 25;
+        push_text(&mut layout, x, y, inner, h, "仅预览，不修改 Windows 实际指针尺寸。",
+            "Preview only; Windows cursor size is unchanged.", TextKind::Note);
         y += h + 5;
+        y += choice_group(&mut layout, SIZE_FIRST, x, y, inner) + 8;
     }
     let theme_bottom = y + 5;
     layout.panels.push(DipRect::new(0, theme_top, panel_w, theme_bottom - theme_top));
@@ -282,16 +288,6 @@ pub fn pointer_layout(panel_w: i32) -> PageLayout {
     // enable/disable/Apply semantics remain enforced by modern_settings.
     control(&mut layout, SHAPES_ID, x, y, inner, 38);
     y += 46;
-
-    // Preview sizes never change the actual cursor scheme's physical DPI
-    // or accessibility size. Keep the distinguishing label visible.
-    let preview_note_h = if inner >= 420 { 26 } else if inner >= 228 { 38 } else { 70 };
-    push_text(&mut layout, x, y, inner, 24, "指针预览尺寸", "Pointer preview size", TextKind::Label);
-    y += 25;
-    push_text(&mut layout, x, y, inner, preview_note_h, "仅调整预览；不修改 Windows 实际指针尺寸。",
-        "Preview only. The Windows cursor size is unchanged.", TextKind::Note);
-    y += preview_note_h + 5;
-    y += choice_group(&mut layout, SIZE_FIRST, x, y, inner) + 12;
 
     layout.panels.push(DipRect::new(0, display_top, panel_w, y - display_top));
     layout.total = y + 12;
@@ -390,6 +386,25 @@ mod tests {
             assert!(p.controls.is_empty());
             assert!(p.panels.is_empty());
             assert_eq!(p.total,0);
+        }
+    }
+
+    #[test]
+    fn preview_sizes_next_to_theme_preview_instead_of_below_real_modes() {
+        for w in [296,320,440,520,620,680,800,1010,1440] {
+            let page = pointer_layout(w);
+            let preview = page.dynamic.iter().find_map(|(field,r)|
+                (*field == DynamicField::PointerPreview).then_some(*r)).unwrap();
+            let sizes: Vec<_> = page.controls.iter()
+                .filter(|(id,_)| preview_size_from_id(*id).is_some())
+                .map(|(_,rect)|*rect).collect();
+            assert_eq!(sizes.len(),3);
+            let mode = page.controls.iter().find(|c|c.0==POINTER_FIRST).unwrap().1;
+            for r in sizes {
+                assert!(inside(r,page.panels[0]));
+                assert!(r.y >= preview.y && bottom(r) < mode.y);
+                if w == 680 { assert!(bottom(r) <= 560, "desktop first-screen size visibility"); }
+            }
         }
     }
 
