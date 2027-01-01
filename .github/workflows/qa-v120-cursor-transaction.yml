@@ -1,0 +1,62 @@
+name: ChasePaw v1.2 isolated native cursor transaction proof (never publish)
+on:
+  push:
+    branches: ['qa/v1.2-cursor-win-native']
+    paths: ['.github/workflows/qa-v120-cursor-transaction.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, target: x86_64-pc-windows-msvc, os_arch: X64, runner: windows-2025}
+          - {arch: arm64, target: aarch64-pc-windows-msvc, os_arch: Arm64, runner: windows-11-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      NATIVE_OS_ARCH: ${{ matrix.os_arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build exact candidate and real native guard
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $source='d04ecf317b419dffb722776a4c777872ca84075d'
+          if((git diff --name-only $source HEAD).Trim() -ne '.github/workflows/qa-v120-cursor-transaction.yml'){throw 'QA marker mismatch'}
+          git checkout --detach $source
+          if((git rev-parse HEAD).Trim() -ne $source){throw 'source mismatch'}
+          if((git rev-parse "HEAD:src/cursor.rs").Trim() -ne (git rev-parse '22eb0091d7816a89dc0e158b31eab187580d8f74:src/cursor.rs').Trim()){throw 'cursor source mismatch'}
+          if((git rev-parse "HEAD:src/cursor_theme_art.rs").Trim() -ne 'b5bbf92090effedcf88d30802760903f314db7cf'){throw 'art source mismatch'}
+          if((git rev-parse "HEAD:src/cursor_theme_format.rs").Trim() -ne 'e79c7934b1c7043da8f703bd31ae992e24ae4d05'){throw 'format source mismatch'}
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:NATIVE_OS_ARCH){throw 'Wrong architecture'}
+          ./qa/v092/init-msvc.ps1 -TargetArch $env:ARCH
+          rustc -vV
+          New-Item -ItemType Directory cursor-proof|Out-Null
+          cargo build --locked --release --target $env:TARGET --bin CatCursorRust 2>&1|Tee-Object cursor-proof/build.log
+          if($LASTEXITCODE -ne 0){throw 'Guard application compile failed'}
+          $exe=(Resolve-Path "target/$env:TARGET/release/CatCursorRust.exe").Path
+          $env:CHASEPAW_NATIVE_CURSOR_THEME_QA_GUARD=$exe
+          [ordered]@{qa_source=$source;cursor_source='22eb0091d7816a89dc0e158b31eab187580d8f74';arch=$env:ARCH;target=$env:TARGET;rustc=@(rustc -vV);guard_exe_sha=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant();guard_exe_bytes=(Get-Item $exe).Length}|ConvertTo-Json -Depth 5|Set-Content cursor-proof/provenance.json
+          try {
+            cargo test --locked --release --target $env:TARGET --bin CatCursorRust -- theme_size_contract_and_role_ids --nocapture --test-threads=1 2>&1|Tee-Object cursor-proof/size.log
+            if($LASTEXITCODE -ne 0){throw 'Cursor size and role mapping tests failed'}
+            cargo test --locked --release --target $env:TARGET --bin CatCursorRust -- theme_native_transaction_rollback_restore --ignored --nocapture --test-threads=1 2>&1|Tee-Object cursor-proof/transaction.log
+            if($LASTEXITCODE -ne 0){throw 'Native cursor transaction failed'}
+          } finally {
+            # Isolation-only final safety cleanup, regardless of test outcome.
+            $restore=Start-Process -FilePath $exe -ArgumentList '--restore' -PassThru -Wait
+            if($restore.ExitCode -ne 0){throw 'Final native recovery failed'}
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: cursor-transaction-proof-${{ matrix.arch }}
+          path: cursor-proof/
+          if-no-files-found: warn
