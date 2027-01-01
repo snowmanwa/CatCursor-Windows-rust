@@ -625,5 +625,34 @@ mod v14_native_fun_motion_qa{
   assert_eq!(tested,2);
  }
 
+ #[test]
+ fn groom_reference_world_motion(){
+  crate::initialize_asset_runtime().unwrap();
+  let mut m=Motion::default();let mut f=FrameCache::new();let mut planner=Planner::default();
+  let p=(900,550);m.configure(0,TightFollow::default());m.set_fun_actions(true);
+  let mut start=None;
+  for i in 0..180{let t=i as f64/60.;let q=tick(&mut m,&mut f,p,t);let a=(q.cat.x.round()as i32,q.cat.y.round()as i32);
+   if let Some(action)=planner.propose(t,p,a,1.,100.,false){
+    planner.consumed(action,t);assert_eq!(action,FunAction::Groom);
+    assert!(m.request_fun_action_at(action,t,p),"seated reference grooming rejected at actual idle");start=Some(t);break;
+   }
+  }
+  let start=start.expect("actual quiet planner did not propose grooming");let anchor=m.world_anchor().unwrap();
+  let mut export=WorldExport::new("groom-reference-world",(anchor.0-220.,anchor.1-220.),440,440,p,None);
+  let mut max_drift=0f64;let duration=FunAction::Groom.duration();let frames=(duration*60.).floor()as u32;
+  let mut hashes=std::collections::BTreeSet::new();
+  for i in 0..frames{let t=start+i as f64/60.;let q=tick(&mut m,&mut f,p,t);
+    assert!(q.cat.transient&&m.fun.is_some(),"seated grooming canceled at {i}, t {t}");
+    verify_real_clearance(&q,p);
+    let drift=(q.cat.x-anchor.0).hypot(q.cat.y-anchor.1);max_drift=max_drift.max(drift);
+    if i%2==0{export.frame(&q,i,t-start);}
+    hashes.insert(format!("{:x}",Sha256::digest(q.cat.frame.pixels.as_slice())));
+  }
+  assert!(max_drift<=3.0,"seated root slid {max_drift} physical px");
+  assert!(hashes.len()>60,"missing independent native facial/limb motion");
+  export.finish();
+  println!("GROOM_REFERENCE actual planner start={start:.3}; native frames={frames}; max root drift={max_drift:.3}px; distinct native BGRA={}",hashes.len());
+ }
+
 }
 
