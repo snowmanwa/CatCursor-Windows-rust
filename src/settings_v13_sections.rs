@@ -186,9 +186,9 @@ pub fn interaction_layout(panel_w: i32) -> PageLayout {
     b.toggle(EXTRA_FIRST+2, false);
     b.note(("仅普通系统指针模式、猫系主题关闭时显示弹性逗猫棒。不会移动点击位置。","Elastic wand appears only in System pointer mode with the cursor theme off. Click hotspot is unchanged."));
     b.toggle(EXTRA_FIRST+3, false);
-    b.note(("爪印仅在能从真实步态得到落脚点时生成，数量和存活时间有限。","Prints appear at actual supported gait contacts; their count and lifetime are bounded."));
+    b.note(("黑猫实验：只从真实步态落脚点生成爪印，数量和存活时间有限。","Black cat experiment: prints appear at actual gait contacts; their count and lifetime are bounded."));
     b.toggle(EXTRA_FIRST+4, false);
-    b.note(("黑猫原创蓄力扑、舔爪、追尾、扒墙动作实验；尚未适配其他宠物。","Experimental original pounce, groom, tail chase and wall scratch for the black cat; other pets are not yet supported."));
+    b.note(("黑猫原创蓄力扑、舔爪洗脸、追尾、贴墙伸懒腰动作实验；尚未适配其他宠物。","Experimental original pounce, groom, tail chase and wall stretch for the black cat; other pets are not yet supported."));
     b.toggle(EXTRA_FIRST+5, false);
     b.note(("增强文字及候选框避让；不读取文本、键盘内容或剪贴板。","Additional text and candidate-window avoidance. Reads no text, key content or clipboard."));
     b.toggle(EXTRA_LAST, false);
