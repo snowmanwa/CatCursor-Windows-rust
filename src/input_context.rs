@@ -336,7 +336,7 @@ mod win {
         #[cfg(test)]fn CreateDIBSection(dc:H,info:*const BitmapInfo,usage:u32,bits:*mut H,section:H,offset:u32)->H;
         #[cfg(test)]fn CreateBitmap(w:i32,h:i32,planes:u32,bpp:u32,bits:*const u8)->H;
     }
-    #[cfg(test)]#[repr(C)]struct TestWndClass{style:u32,proc:unsafe extern "system"fn(H,u32,usize,isize)->isize,extra:i32,win_extra:i32,instance:H,icon:H,cursor:H,brush:H,menu:*const u16,class:*const u16}
+    #[cfg(test)]#[repr(C)]struct TestWndClass{style:u32,proc:unsafe extern "system" fn(H,u32,usize,isize)->isize,extra:i32,win_extra:i32,instance:H,icon:H,cursor:H,brush:H,menu:*const u16,class:*const u16}
     #[cfg(test)]#[link(name="kernel32")]extern "system"{fn GetCurrentProcess()->H;fn GetModuleHandleW(name:*const u16)->H;}
     pub(super) struct NativeProbe;
     struct IconOwned(IconInfo);
