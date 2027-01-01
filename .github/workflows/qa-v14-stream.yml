@@ -1,0 +1,39 @@
+name: v1.4 streaming pack independent native A/B (no release)
+on:
+  push:
+    branches: ['qa/v14-stream-pack']
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, target: x86_64-pc-windows-msvc, runner: windows-2025, os_arch: X64}
+          - {arch: arm64, target: aarch64-pc-windows-msvc, runner: windows-11-arm, os_arch: Arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Native exact source A/B with frozen whole-pack oracle
+        shell: pwsh
+        run: |
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne '${{ matrix.os_arch }}'){throw 'wrong native architecture'}
+          ./qa/v14-stream/verify.ps1 -Target '${{ matrix.target }}' -Arch '${{ matrix.arch }}'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: stream-proof-${{ matrix.arch }}
+          path: |
+            stream-proof/*.json
+            stream-proof/*.txt
+            stream-proof/*.log
+            stream-proof/*.jsonl
+            stream-proof/actual-*/memory.csv
+            stream-proof/actual-*/benchmark.txt
+            stream-proof/actual-*/benchmark-error.txt
+          if-no-files-found: error
