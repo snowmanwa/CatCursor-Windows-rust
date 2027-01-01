@@ -13,7 +13,7 @@ const LIVE_SERIAL_MAX:u32=(1<<22)-1;
 static LIVE_SERIAL:AtomicU32=AtomicU32::new(1);
 fn next_live_serial()->Option<u32>{LIVE_SERIAL.fetch_update(Ordering::Relaxed,Ordering::Relaxed,|v|if v<=LIVE_SERIAL_MAX{Some(v+1)}else{None}).ok()}
 fn appearance_value(s:&Settings,w:usize)->Option<isize>{match w{1=>Some(s.coat as isize),2=>Some(s.size as isize),3=>Some(s.opacity as isize),4=>Some(s.pointer as isize),_=>None}}
-fn valid_live(w:usize,v:isize)->bool{match w{1=>(0..COAT_COUNT as isize).contains(&v),2=>matches!(v,55|78|116),3=>(10..=100).contains(&v),4=>(0..=2).contains(&v),_=>false}}
+fn valid_live(w:usize,v:isize)->bool{match w{1=>(0..COAT_COUNT as isize).contains(&v),2=>matches!(v,55|78|116),3=>(10..=100).contains(&v),4=>(0..PointerMode::COUNT as isize).contains(&v),_=>false}}
 fn set_appearance(s:&mut Settings,w:usize,v:isize){if valid_live(w,v){match w{1=>s.coat=v as u8,2=>s.size=v as u16,3=>s.opacity=v as u8,4=>s.pointer=PointerMode::from_index(v as i32),_=>{}}}}
 pub fn encode_live(w:usize,v:isize,serial:u32)->Option<isize>{if !valid_live(w,v)||serial==0||serial>LIVE_SERIAL_MAX{return None}Some(((serial<<9)|((v as u32)<<2)|((w-1)as u32))as isize)}
 pub fn decode_live(raw:isize)->Option<(usize,isize,u32)>{let q=u32::try_from(raw).ok()?;if q&0x80000000!=0{return None}let w=(q&3)as usize+1;let v=((q>>2)&127)as isize;let serial=q>>9;if serial==0||!valid_live(w,v){return None}Some((w,v,serial))}
@@ -55,7 +55,7 @@ pub fn encode_apply(s:&Settings)->isize{
 }
 pub fn decode_apply(raw:isize)->Option<Settings>{
  let v=u64::try_from(raw).ok()?;if v&!0x17fffffff!=0 || (v&(1<<30)==0 && v&!0x7fffff!=0){return None}
- let coat=(v&15)as u8;let size=match(v>>4)&3{0=>55,1=>78,2=>116,_=>return None};let opacity=((v>>6)&127)as u8;let ptr=((v>>13)&3)as i32;let rate=((v>>20)&3)as i32;if usize::from(coat)>=COAT_COUNT||!(10..=100).contains(&opacity)||ptr>2||rate>2{return None}
+ let coat=(v&15)as u8;let size=match(v>>4)&3{0=>55,1=>78,2=>116,_=>return None};let opacity=((v>>6)&127)as u8;let ptr=((v>>13)&3)as i32;let rate=((v>>20)&3)as i32;if usize::from(coat)>=COAT_COUNT||!(10..=100).contains(&opacity)||ptr>=PointerMode::COUNT as i32||rate>2||(ptr==3&&v&(1<<30)==0){return None}
  let mut s=Settings::default();s.coat=coat;s.size=size;s.opacity=opacity;s.pointer=PointerMode::from_index(ptr);s.rate=RateMode::from_index(rate);let bit=|n:u32| (v&(1u64<<n))!=0u64;
  s.shapes=bit(15);s.sounds=bit(16);s.baked=bit(17);s.updates=bit(18);s.english=bit(19);s.auto_quiet=bit(22);if bit(30){for i in 0..7{s.set_tight_option(i,bit(23+i as u32));}s.enhanced_interaction=bit(32);}Some(s)
 }
@@ -64,6 +64,7 @@ pub const CARD_FIRST:i32=2100;pub const POINTER_FIRST:i32=2120;pub const SIZE_FI
 pub const OPACITY_ID:i32=2150;pub const SHAPES_ID:i32=2160;pub const SOUNDS_ID:i32=2161;pub const BAKED_ID:i32=2162;pub const QUIET_ID:i32=2163;pub const STARTUP_ID:i32=2164;pub const UPDATES_ID:i32=2165;
 pub const LANGUAGE_ID:i32=2170;pub const RESET_ID:i32=2171;pub const APPLY_ID:i32=2172;pub const PREVIEW_ID:i32=2173;pub const PAUSE_ID:i32=2174;
 pub const CARD_LAST:i32=CARD_FIRST+COAT_COUNT as i32-1;
+pub const POINTER_LAST:i32=POINTER_FIRST+PointerMode::COUNT as i32-1;
 pub const TIGHT_FIRST:i32=2180;pub const TIGHT_LAST:i32=TIGHT_FIRST+6;
 pub const ENHANCED_ID:i32=2166;
 const TOGGLES:[i32;7]=[SHAPES_ID,SOUNDS_ID,BAKED_ID,QUIET_ID,STARTUP_ID,UPDATES_ID,ENHANCED_ID];
@@ -86,7 +87,17 @@ fn footer_layout(w:i32,h:i32,left:i32,compact:bool)->[Rect;3]{
  else{let fy=(h-46).max(0);[Rect::new(left+16,fy,142,132),Rect::new(w-180,fy,92,32),Rect::new(w-78,fy,64,32)]}
 }
 fn compact_rows(w:i32)->bool{w<440}
-fn display_offsets(compact:bool)->[i32;6]{if compact{[35,60,95,120,155,180]}else{[43,43,86,86,128,128]}}
+// Four pointer modes share the original segment style. Preserve a wide
+// single row; when four labels would be cramped, use two native button rows.
+// The same geometry drives painting, scrolling, keyboard focus and QA.
+fn display_start(w:i32)->i32{if compact_rows(w){10}else{(w*34/100).max(100)}}
+fn pointer_columns(w:i32)->i32{if w-display_start(w)-18>=4*92+3*5{4}else{2}}
+fn pointer_extra(w:i32)->i32{if pointer_columns(w)==4{0}else{35}}
+fn display_offsets(w:i32)->[i32;6]{let e=pointer_extra(w);if compact_rows(w){[35,60,95+e,120+e,155+e,180+e]}else{[43,43,86+e,86+e,128+e,128+e]}}
+fn pointer_rects(w:i32,y:i32)->[Rect;4]{
+ let columns=pointer_columns(w);let start=display_start(w);let width=((w-start-18-(columns-1)*5)/columns).max(1);let top=y+display_offsets(w)[1];
+ std::array::from_fn(|i|{let i=i as i32;Rect::new(start+(i%columns)*(width+5),top+(i/columns)*35,width,30)})
+}
 fn rate_offsets(compact:bool)->[i32;3]{if compact{[35,60,105]}else{[39,39,84]}}
 fn footer_height(compact:bool)->i32{if compact{86}else{58}}
 fn focus_scroll_delta(top:i32,bottom:i32,view:i32,dpi:u32)->i32{
@@ -334,7 +345,8 @@ impl State{
   self.panel=CreateWindowExW(0x10000,wide(PANEL).as_ptr(),wide("").as_ptr(),WS_CHILD|WS_VISIBLE|WS_VSCROLL|WS_CLIPCHILDREN,0,0,1,1,self.main,null_mut(),self.instance,ptr);
   if self.panel.is_null(){return Err(io::Error::last_os_error())}
   for i in 0..COAT_COUNT as i32{self.make(self.panel,CARD_FIRST+i,"BUTTON","",WS_TABSTOP|0xb)?;}
-  for i in 0..3{self.make(self.panel,POINTER_FIRST+i,"BUTTON","",WS_TABSTOP|0xb)?;self.make(self.panel,SIZE_FIRST+i,"BUTTON","",WS_TABSTOP|0xb)?;self.make(self.panel,RATE_FIRST+i,"BUTTON","",WS_TABSTOP|0xb)?;}
+  for id in POINTER_FIRST..=POINTER_LAST{self.make(self.panel,id,"BUTTON","",WS_TABSTOP|0xb)?;}
+  for i in 0..3{self.make(self.panel,SIZE_FIRST+i,"BUTTON","",WS_TABSTOP|0xb)?;self.make(self.panel,RATE_FIRST+i,"BUTTON","",WS_TABSTOP|0xb)?;}
   self.make(self.panel,OPACITY_ID,"msctls_trackbar32","",WS_TABSTOP|0x10)?;
   for id in TOGGLES.into_iter().chain(TIGHT_FIRST..=TIGHT_LAST){self.make(self.panel,id,"BUTTON","",WS_TABSTOP|0xb)?;}
   for id in [PREVIEW_ID,PAUSE_ID,RESET_ID,APPLY_ID]{self.make(self.main,id,"BUTTON","",WS_TABSTOP|0xb)?;}
@@ -349,9 +361,10 @@ impl State{
   
   self.image_init()?;self.dpi=GetDpiForWindow(self.main).max(96);self.sync_title_icons();self.fonts();self.theme(true);self.sync();self.layout();SetTimer(self.main,2,1000,null_mut());Ok(())
  }
+ fn pointer_label(&self,mode:PointerMode)->&'static str{match mode{PointerMode::Laser=>self.tr("激光光标","Laser cursor"),PointerMode::System=>self.tr("系统指针","System pointer"),PointerMode::SystemDot=>self.tr("系统+红点","Pointer + dot"),PointerMode::Theme=>self.tr("猫系指针","Cat theme")}}
  fn label(&self,id:i32)->String{match id{
   CARD_FIRST..=CARD_LAST=>self.coat_name((id-CARD_FIRST)as usize).into(),
-  POINTER_FIRST..=2122=>[self.tr("激光光标","Laser cursor"),self.tr("系统指针","System pointer"),self.tr("系统+红点","Pointer + dot")][(id-POINTER_FIRST)as usize].into(),
+  POINTER_FIRST..=POINTER_LAST=>self.pointer_label(PointerMode::from_index(id-POINTER_FIRST)).into(),
   SIZE_FIRST..=2132=>["55","78","116"][(id-SIZE_FIRST)as usize].into(),
   RATE_FIRST..=2142=>[self.tr("自动高刷","Auto refresh"),"60 FPS","30 FPS"][(id-RATE_FIRST)as usize].into(),
   SHAPES_ID=>self.tr("自适应指针形状","Adaptive pointer shapes").into(),SOUNDS_ID=>self.tr("宠物音效","Animal sounds").into(),BAKED_ID=>self.tr("帧烘焙缓存（低 CPU）","Local baked frames (Low CPU)").into(),QUIET_ID=>self.tr("全屏 / 游戏自动静默","Auto-Quiet in Fullscreen/Games").into(),STARTUP_ID=>self.tr("开机静默自启","Launch silently at login").into(),
@@ -365,13 +378,13 @@ impl State{
    self.tr("三花德文加快下板","Devon Leaves the Board Faster")
   ][(id-TIGHT_FIRST) as usize].into(),
   ENHANCED_ID=>self.tr("互动增强（实验）","Enhanced interactions (experimental)").into(),UPDATES_ID=>self.tr("更新提醒","Update notifications").into(),RESET_ID=>self.tr("恢复默认","Reset defaults").into(),APPLY_ID=>if self.save_failed&&preferences_equal(&self.draft,&self.applied){self.tr("重试保存","Retry save").into()}else{self.tr("应用","Apply").into()},PREVIEW_ID=>self.tr("试听音效","Test sound").into(),PAUSE_ID=>if self.paused{self.tr("恢复","Resume").into()}else{self.tr("暂停","Pause").into()},_=>String::new()}}
- fn on(&self,id:i32)->bool{match id{CARD_FIRST..=CARD_LAST=>self.draft.coat as i32==id-CARD_FIRST,POINTER_FIRST..=2122=>self.draft.pointer as i32==id-POINTER_FIRST,SIZE_FIRST..=2132=>id==SIZE_FIRST+match self.draft.size{55=>0,116=>2,_=>1},RATE_FIRST..=2142=>self.draft.rate as i32==id-RATE_FIRST,SHAPES_ID=>self.draft.shapes,SOUNDS_ID=>self.draft.sounds,BAKED_ID=>self.draft.baked,QUIET_ID=>self.draft.auto_quiet,STARTUP_ID=>self.startup_draft,UPDATES_ID=>self.draft.updates,ENHANCED_ID=>self.draft.enhanced_interaction,TIGHT_FIRST..=TIGHT_LAST=>self.draft.tight_options()[(id-TIGHT_FIRST)as usize],_=>false}}
+ fn on(&self,id:i32)->bool{match id{CARD_FIRST..=CARD_LAST=>self.draft.coat as i32==id-CARD_FIRST,POINTER_FIRST..=POINTER_LAST=>self.draft.pointer as i32==id-POINTER_FIRST,SIZE_FIRST..=2132=>id==SIZE_FIRST+match self.draft.size{55=>0,116=>2,_=>1},RATE_FIRST..=2142=>self.draft.rate as i32==id-RATE_FIRST,SHAPES_ID=>self.draft.shapes,SOUNDS_ID=>self.draft.sounds,BAKED_ID=>self.draft.baked,QUIET_ID=>self.draft.auto_quiet,STARTUP_ID=>self.startup_draft,UPDATES_ID=>self.draft.updates,ENHANCED_ID=>self.draft.enhanced_interaction,TIGHT_FIRST..=TIGHT_LAST=>self.draft.tight_options()[(id-TIGHT_FIRST)as usize],_=>false}}
  fn access_name(&self,id:i32)->String{
   let label=if id==OPACITY_ID{self.tr("透明度","Opacity").into()}else{self.label(id)};
   // The owner's painted text remains unchanged. Supply the native control name
   // with its current state instead of leaving an owner-drawn switch ambiguous.
   if TOGGLES.contains(&id)||(TIGHT_FIRST..=TIGHT_LAST).contains(&id){format!("{}: {}",label,if self.on(id){self.tr("开启","On")}else{self.tr("关闭","Off")})}
-  else if (CARD_FIRST..=CARD_LAST).contains(&id)||(POINTER_FIRST..=POINTER_FIRST+2).contains(&id)||(SIZE_FIRST..=SIZE_FIRST+2).contains(&id)||(RATE_FIRST..=RATE_FIRST+2).contains(&id){if self.on(id){format!("{}: {}",label,self.tr("已选","Selected"))}else{label}}
+  else if (CARD_FIRST..=CARD_LAST).contains(&id)||(POINTER_FIRST..=POINTER_LAST).contains(&id)||(SIZE_FIRST..=SIZE_FIRST+2).contains(&id)||(RATE_FIRST..=RATE_FIRST+2).contains(&id){if self.on(id){format!("{}: {}",label,self.tr("已选","Selected"))}else{label}}
   else{label}
  }
  unsafe fn sync_name(&self,id:i32){let h=self.child(id);if !h.is_null(){SetWindowTextW(h,wide(&self.access_name(id)).as_ptr());}}
@@ -392,8 +405,8 @@ impl State{
     InvalidateRect(self.main,null(),0);
    },
    2=>{for id in SIZE_FIRST..=SIZE_FIRST+2{self.sync_name(id);InvalidateRect(self.child(id),null(),0);}},
-   3=>{let h=self.child(OPACITY_ID);if SendMessageW(h,0x400,0,0)!=self.draft.opacity as isize{SendMessageW(h,0x405,1,self.draft.opacity as isize);}let q=self.panel_rect(Rect::new(self.panel_w-60,self.row_display+display_offsets(compact_rows(self.panel_w))[5],50,33));InvalidateRect(self.panel,&q,0);},
-   4=>{for id in POINTER_FIRST..=POINTER_FIRST+2{self.sync_name(id);InvalidateRect(self.child(id),null(),0);}EnableWindow(self.child(SHAPES_ID),(self.draft.pointer==PointerMode::Laser)as i32);InvalidateRect(self.main,null(),0);},
+   3=>{let h=self.child(OPACITY_ID);if SendMessageW(h,0x400,0,0)!=self.draft.opacity as isize{SendMessageW(h,0x405,1,self.draft.opacity as isize);}let q=self.panel_rect(Rect::new(self.panel_w-60,self.row_display+display_offsets(self.panel_w)[5],50,33));InvalidateRect(self.panel,&q,0);},
+   4=>{for id in POINTER_FIRST..=POINTER_LAST{self.sync_name(id);InvalidateRect(self.child(id),null(),0);}EnableWindow(self.child(SHAPES_ID),(self.draft.pointer==PointerMode::Laser)as i32);InvalidateRect(self.main,null(),0);},
    _=>{}
   }
  }
@@ -444,12 +457,13 @@ impl State{
   self.layout_panel();self.reveal_focused_child();queue_layout_repaint(self.main);
  }
  unsafe fn layout_panel(&mut self){let mut r=Rect::default();if GetClientRect(self.panel,&mut r)==0{return}let w=self.dip(r.w()).max(80);self.view_h=self.dip(r.h()).max(1);self.panel_w=w;self.cols=if w>=420{4}else{2};
-  let compact=compact_rows(w);let rows=(COAT_COUNT as i32+self.cols-1)/self.cols;let card_stride=if compact{88}else{76};let sy=8;let first_h=42+rows*card_stride+10;let display_y=sy+first_h+12;let display_h=if compact{229}else{179};let pref_y=display_y+display_h+12;let ro=rate_offsets(compact);let pref_h=ro[2]+TOGGLES.len()as i32*40+8;let tight_y=pref_y+pref_h+12;let tight_h=42+7*40+10;
+  let compact=compact_rows(w);let rows=(COAT_COUNT as i32+self.cols-1)/self.cols;let card_stride=if compact{88}else{76};let sy=8;let first_h=42+rows*card_stride+10;let display_y=sy+first_h+12;let display_h=(if compact{229}else{179})+pointer_extra(w);let pref_y=display_y+display_h+12;let ro=rate_offsets(compact);let pref_h=ro[2]+TOGGLES.len()as i32*40+8;let tight_y=pref_y+pref_h+12;let tight_h=42+7*40+10;
   self.sections=[Rect::new(0,sy,w-2,first_h),Rect::new(0,display_y,w-2,display_h),Rect::new(0,pref_y,w-2,pref_h),Rect::new(0,tight_y,w-2,tight_h)];self.card_y=sy+40;self.row_display=display_y;self.row_pref=pref_y;self.total=tight_y+tight_h+12;self.scroll_max=(self.total-self.view_h).max(0);self.scroll=self.scroll.clamp(0,self.scroll_max);
   let sc=ScrollInfo{size:std::mem::size_of::<ScrollInfo>()as u32,mask:0x7,min:0,max:self.total-1,page:self.view_h as u32,pos:self.scroll,track:0};SetScrollInfo(self.panel,1,&sc,0);
   let gap=8;let card_w=((w-22-(self.cols-1)*gap)/self.cols).max(38);for i in 0..COAT_COUNT as i32{self.move_child(CARD_FIRST+i,Rect::new(10+(i%self.cols)*(card_w+gap),self.card_y+(i/self.cols)*card_stride,card_w,card_stride-8),true);}
-  let start=if compact{10}else{(w*34/100).max(100)};let sw=((w-start-18-2*5)/3).max(25);let [_,ptr,_,size,_,opacity]=display_offsets(compact);
-  for i in 0..3{self.move_child(POINTER_FIRST+i,Rect::new(start+i*(sw+5),display_y+ptr,sw,30),true);self.move_child(SIZE_FIRST+i,Rect::new(start+i*(sw+5),display_y+size,sw,30),true);self.move_child(RATE_FIRST+i,Rect::new(start+i*(sw+5),pref_y+ro[1],sw,31),true);}
+  let start=display_start(w);let sw=((w-start-18-2*5)/3).max(25);let [_,_,_,size,_,opacity]=display_offsets(w);
+  for (id,q) in (POINTER_FIRST..=POINTER_LAST).zip(pointer_rects(w,display_y)){self.move_child(id,q,true);}
+  for i in 0..3{self.move_child(SIZE_FIRST+i,Rect::new(start+i*(sw+5),display_y+size,sw,30),true);self.move_child(RATE_FIRST+i,Rect::new(start+i*(sw+5),pref_y+ro[1],sw,31),true);}
   self.move_child(OPACITY_ID,Rect::new(start,display_y+opacity,(w-start-64).max(30),33),true);
   for(i,id)in TOGGLES.iter().enumerate(){self.move_child(*id,Rect::new(10,pref_y+ro[2]+i as i32*40,w-22,35),true);}
   for id in TIGHT_FIRST..=TIGHT_LAST{let x=if id==TIGHT_FIRST{10}else{22};self.move_child(id,Rect::new(x,tight_y+42+(id-TIGHT_FIRST)*40,w-x-12,35),true);}
@@ -470,7 +484,7 @@ impl State{
  }
  unsafe fn scroll_msg(&mut self,code:usize){let old=self.scroll;let mut s=ScrollInfo{size:std::mem::size_of::<ScrollInfo>()as u32,mask:0x10,min:0,max:0,page:0,pos:0,track:0};GetScrollInfo(self.panel,1,&mut s);let n=match code&0xffff{0=>old-28,1=>old+28,2=>old-self.view_h+32,3=>old+self.view_h-32,4|5=>s.track,6=>0,7=>self.scroll_max,_=>old};self.scroll_to(n);}
  unsafe fn button(&mut self,id:i32,notify:u16){if id==LANGUAGE_ID&&notify==1{self.draft.english=SendMessageW(self.child(id),0x147,0,0)==1;self.sync();return}if notify!=0{return}
-  match id{CARD_FIRST..=CARD_LAST=>{self.live_change(1,(id-CARD_FIRST)as isize);return},POINTER_FIRST..=2122=>{self.live_change(4,(id-POINTER_FIRST)as isize);return},SIZE_FIRST..=2132=>{self.live_change(2,[55,78,116][(id-SIZE_FIRST)as usize]);return},RATE_FIRST..=2142=>self.draft.rate=RateMode::from_index(id-RATE_FIRST),
+  match id{CARD_FIRST..=CARD_LAST=>{self.live_change(1,(id-CARD_FIRST)as isize);return},POINTER_FIRST..=POINTER_LAST=>{self.live_change(4,(id-POINTER_FIRST)as isize);return},SIZE_FIRST..=2132=>{self.live_change(2,[55,78,116][(id-SIZE_FIRST)as usize]);return},RATE_FIRST..=2142=>self.draft.rate=RateMode::from_index(id-RATE_FIRST),
   SHAPES_ID if self.draft.pointer==PointerMode::Laser=>self.draft.shapes=!self.draft.shapes,SOUNDS_ID=>self.draft.sounds=!self.draft.sounds,BAKED_ID=>self.draft.baked=!self.draft.baked,QUIET_ID=>self.draft.auto_quiet=!self.draft.auto_quiet,STARTUP_ID=>self.startup_draft=!self.startup_draft,UPDATES_ID=>self.draft.updates=!self.draft.updates,ENHANCED_ID=>self.draft.enhanced_interaction=!self.draft.enhanced_interaction,
   TIGHT_FIRST..=TIGHT_LAST if self.draft.tight_available()&&(id==TIGHT_FIRST||self.draft.tight_follow)=>{let i=(id-TIGHT_FIRST)as usize;self.draft.set_tight_option(i,!self.draft.tight_options()[i]);},
   RESET_ID=>{let defaults=Settings::default();self.action_failed=false;let mut any_failed=false;for w in 1..=4{self.live_change(w,appearance_value(&defaults,w).unwrap());any_failed|=self.action_failed;}self.action_failed=any_failed;copy_preferences(&mut self.draft,&defaults);self.startup_draft=false;},
@@ -510,7 +524,7 @@ impl State{
   let bh=29;let by=20+self.preview+12;let badge=self.pr(Rect::new(30,by,(self.left-60).max(70),bh));rounded(dc,badge,p.pill,p.pill,self.px(22),1);let status=if self.quiet{self.tr("全屏静默中","Fullscreen quiet").into()}else if self.paused{self.tr("已暂停","Paused").into()}else if let Some(f)=self.fps{format!("{} · {:.0} FPS",if self.applied.baked{self.tr("运行中","Running")}else{self.tr("实时渲染","Live render")},f)}else{format!("{} · — FPS",self.tr("实时渲染","Live render"))};write(dc,&status,badge.inset(self.px(4)),self.small,p.pill_text,CENTER);
   let ty=20+self.preview+110;let name=format!("{}  {}",self.tr("当前宠物","Current pet"),self.coat_name(self.applied.coat as usize));let name_rect=self.pr(Rect::new(18,ty,self.left-36,24));if glass{rounded(dc,name_rect,p.surface,p.surface,self.px(4),1);}write(dc,&name,name_rect,self.bold,p.text,LEFT);
   if self.action_failed||self.save_failed||self.live.waiting(1){let text=if self.save_failed{self.tr("保存失败，请重试保存","Not saved. Retry save.").to_owned()}else if self.action_failed{self.tr("设置未完全应用，请重试","Change not fully applied").to_owned()}else{format!("{}  {}",self.tr("正在切换","Switching"),self.coat_name(self.draft.coat as usize))};let q=self.pr(Rect::new(18,ty+24,self.left-36,23));if glass{rounded(dc,q,p.surface,p.surface,self.px(4),1);}write(dc,&text,q,self.small,p.accent,LEFT);}
-  let runtime=if self.elapsed.is_finite()&&self.elapsed>0.{let secs=self.elapsed as u64;format!("{}  {:02}:{:02}:{:02}",self.tr("运行时间","Uptime"),secs/3600,(secs/60)%60,secs%60)}else{format!("{}  —",self.tr("运行时间","Uptime"))};let pointer=format!("{}  {}",self.tr("当前指针","Pointer"),[self.tr("激光光标","Laser cursor"),self.tr("系统指针","System pointer"),self.tr("系统+红点","Pointer + dot")][self.applied.pointer as usize]);
+  let runtime=if self.elapsed.is_finite()&&self.elapsed>0.{let secs=self.elapsed as u64;format!("{}  {:02}:{:02}:{:02}",self.tr("运行时间","Uptime"),secs/3600,(secs/60)%60,secs%60)}else{format!("{}  —",self.tr("运行时间","Uptime"))};let pointer=format!("{}  {}",self.tr("当前指针","Pointer"),self.pointer_label(self.applied.pointer));
   let rty=ty+52;if rty+68<footer{let info=self.pr(Rect::new(18,rty,self.left-36,64));rounded(dc,info,p.surface,p.border,self.px(10),1);write(dc,&runtime,self.pr(Rect::new(29,rty+8,self.left-58,22)),self.small,p.text,LEFT);write(dc,&pointer,self.pr(Rect::new(29,rty+31,self.left-58,22)),self.small,p.muted,LEFT);}
   if !self.hint.is_empty()&&rty+120<footer{let q=self.pr(Rect::new(18,rty+74,self.left-36,42));if glass{rounded(dc,q,p.surface,p.surface,self.px(4),1);}write(dc,&self.hint,q,self.small,p.muted,WRAP);}
   let fw=self.dip(r.w());solid(dc,self.pr(Rect::new(0,footer,fw,58)),p.surface);write(dc,concat!("v",env!("CARGO_PKG_VERSION")),self.pr(Rect::new((fw-170).max(0),footer+44,156.min(fw),14)),self.small,p.muted,LEFT|2);solid(dc,self.pr(Rect::new(0,footer,fw,1)),p.border);if self.dirty(){let gap=(fw-180-(self.left+174)-8).max(0);let hint=if self.save_failed{self.tr("保存失败","Not saved")}else{self.tr("有未应用更改","Unapplied changes")};write(dc,hint,self.pr(Rect::new(self.left+174,footer+9,gap.min(188),37)),self.small,p.accent,LEFT);}
@@ -529,7 +543,7 @@ impl State{
   let _=glass;
  }
  unsafe fn panel_paint(&self,dc:H,r:Rect,glass:bool){if !glass{solid(dc,r,self.pal.base);}let p=self.pal.paint();for q in self.sections{rounded(dc,self.panel_rect(q),p.surface,p.border,self.px(13),1)}
-  let w=self.panel_w;let a=self.sections[0].t;let b=self.row_display;let c=self.row_pref;let narrow=compact_rows(w);let off=display_offsets(narrow);let rate=rate_offsets(narrow);
+  let w=self.panel_w;let a=self.sections[0].t;let b=self.row_display;let c=self.row_pref;let narrow=compact_rows(w);let off=display_offsets(w);let rate=rate_offsets(narrow);
   for (yy,t) in [(a+6,self.tr("动物外观","Animal appearance")),(b+6,self.tr("指针与显示","Pointer and display")),(c+6,self.tr("偏好设置","Preferences")),(self.sections[3].t+6,self.tr("跟随行为","Follow Behavior"))]{dot(dc,self.panel_rect(Rect::new(14,yy+12,8,8)),p.accent);write(dc,t,self.panel_rect(Rect::new(29,yy,w-46,29)),self.bold,p.text,LEFT);}
   for(yy,t)in[(b+off[0],self.tr("指针模式","Pointer mode")),(b+off[2],self.tr("尺寸","Size")),(b+off[4],self.tr("透明度","Opacity")),(c+rate[0],self.tr("帧率上限","Frame rate"))]{write(dc,t,self.panel_rect(Rect::new(14,yy,if narrow{w-28}else{104},if narrow{24}else{33})),self.font,p.text,LEFT);}
   write(dc,&format!("{}%",self.draft.opacity),self.panel_rect(Rect::new(w-60,b+off[5],50,33)),self.font,p.text,CENTER);
@@ -738,8 +752,8 @@ impl SettingsWindow{
 #[cfg(test)]mod live_settings_tests{
  use super::*;
  #[test]fn bounded_live_protocol(){
-  for (w,values) in [(1,(0..COAT_COUNT as isize).collect::<Vec<_>>()),(2,vec![55,78,116]),(3,vec![10,11,55,100]),(4,vec![0,1,2])]{for v in values{for n in [1,LIVE_SERIAL_MAX]{assert_eq!(decode_live(encode_live(w,v,n).unwrap()),Some((w,v,n)));}}}
-  for (w,v,n) in [(0,1,1),(5,1,1),(1,COAT_COUNT as isize,1),(2,56,1),(3,101,1),(4,3,1),(1,1,0),(1,1,LIVE_SERIAL_MAX+1)]{assert!(encode_live(w,v,n).is_none());}
+  for (w,values) in [(1,(0..COAT_COUNT as isize).collect::<Vec<_>>()),(2,vec![55,78,116]),(3,vec![10,11,55,100]),(4,vec![0,1,2,3])]{for v in values{for n in [1,LIVE_SERIAL_MAX]{assert_eq!(decode_live(encode_live(w,v,n).unwrap()),Some((w,v,n)));}}}
+  for (w,v,n) in [(0,1,1),(5,1,1),(1,COAT_COUNT as isize,1),(2,56,1),(3,101,1),(4,4,1),(1,1,0),(1,1,LIVE_SERIAL_MAX+1)]{assert!(encode_live(w,v,n).is_none());}
   assert!(decode_live(-1).is_none());assert!(decode_live(0).is_none());assert!(decode_live(1isize<<31).is_none());
  }
  #[test]fn live_aba_stale_refresh_and_ack_never_rollback(){
@@ -801,5 +815,50 @@ impl SettingsWindow{
    let above=focus_scroll_delta(-11,29,100,dpi);assert!(i64::from(above)*i64::from(dpi)<=-11*96);
   }
   assert_eq!(focus_scroll_delta(12,90,70,96),12);
+ }
+}
+
+#[cfg(test)]mod v12_pointer_mode_tests{
+ use super::*;
+ #[test]fn theme_mode_payloads_and_legacy_numeric_compatibility(){
+  for pointer in PointerMode::ALL{
+   let mut s=Settings::default();s.pointer=pointer;s.enhanced_interaction=true;
+   let raw=encode_apply(&s);
+   assert_eq!((raw as u64>>13)&3,pointer as u64);
+   assert_eq!(decode_apply(raw),Some(s));
+   if pointer==PointerMode::Theme{assert!(decode_apply(raw&0x7fffff).is_none(),"unmarked legacy payload had no theme mode");}
+   else{assert_eq!(decode_apply(raw&0x7fffff).unwrap().pointer,pointer);}
+   for serial in [1,LIVE_SERIAL_MAX]{let payload=encode_live(4,pointer as isize,serial).unwrap();assert_eq!(decode_live(payload),Some((4,pointer as isize,serial)));}
+  }
+  assert!(encode_live(4,4,1).is_none());
+  assert!(encode_live(4,-1,1).is_none());
+ }
+ #[test]fn theme_live_pointer_is_independent_of_staged_preferences(){
+  let mut applied=Settings::default();let mut draft=applied;let mut live=LiveDraft::default();draft.sounds=false;draft.enhanced_interaction=true;
+  live.record(&mut draft,4,3,100);assert_eq!(draft.pointer,PointerMode::Theme);
+  let old=applied;refresh_draft(&mut draft,&old,&applied,&live,false);assert_eq!(draft.pointer,PointerMode::Theme);
+  let mut next=applied;next.pointer=PointerMode::Theme;
+  assert_eq!(live.ack(&mut applied,&mut draft,100,4,&next,true),Some(true));
+  assert_eq!((applied.pointer,draft.pointer),(PointerMode::Theme,PointerMode::Theme));
+  assert!(!draft.sounds&&draft.enhanced_interaction);
+  assert_eq!(applied.with_preferences_from(draft).pointer,PointerMode::Theme);
+  live.record(&mut draft,4,1,101);assert_eq!(live.ack(&mut applied,&mut draft,101,4,&next,false),Some(false));assert_eq!(draft.pointer,PointerMode::Theme);
+ }
+ #[test]fn four_pointer_buttons_fit_scaled_display_section(){
+  for dpi in [96_i64,120,144,168,192]{
+   for w in [80,240,260,279,300,319,390,439,440,450,580,600,607,608,630,700,760,840,1020]{
+    let y=100;let q=pointer_rects(w,y);
+    let s=|v:i32|((i64::from(v)*dpi+48)/96)as i32;
+    let mapped=q.map(|r|Rect{l:s(r.l),t:s(r.t),r:s(r.r),b:s(r.b)});
+    let offsets=display_offsets(w);
+    for r in mapped{
+     assert!(r.l>=s(0)&&r.r<=s(w-2)&&r.t>=s(y)&&r.b<=s(y+offsets[2]),"panel width={w}, dpi={dpi}");
+     assert!(r.w()>0&&r.h()>0);
+    }
+    for i in 0..4{for j in i+1..4{let a=mapped[i];let b=mapped[j];assert!(a.r<=b.l||b.r<=a.l||a.b<=b.t||b.b<=a.t,"button overlap, width={w}, dpi={dpi}");}}
+    assert_eq!(q[0].t,q[1].t);assert_eq!(q[2].t,q[3].t);
+    assert_eq!(q[0].t==q[2].t,pointer_columns(w)==4);
+   }
+  }
  }
 }
