@@ -9,7 +9,6 @@ $root=(Get-Location).Path
 $proof=(New-Item -ItemType Directory -Force "$root/stream-proof").FullName
 $baseDir="$env:RUNNER_TEMP/stream-base"
 $srcDir="$env:RUNNER_TEMP/stream-candidate"
-$env:CARGO_TARGET_DIR="$env:RUNNER_TEMP/stream-target"
 & "$root/tools/init-msvc.ps1" -TargetArch $Arch
 if($LASTEXITCODE){throw 'MSVC init failed'}
 rustc -vV | Set-Content "$proof/rust-version.txt"
@@ -27,23 +26,35 @@ function Assert-Native([string]$stage){
 function Build-Source([string]$dir,[string]$name){
  Push-Location $dir
  try {
+  # Cargo fingerprints are not safe across different worktrees with identical
+  # package IDs and checkout mtimes. Use independently empty target directories.
+  $env:CARGO_TARGET_DIR="$env:RUNNER_TEMP/stream-target-$name"
+  if(Test-Path $env:CARGO_TARGET_DIR){throw "$name target directory was not fresh"}
+  $want=if($name -eq 'base'){$base}else{$source}
+  if((git rev-parse HEAD).Trim() -ne $want){throw "$name wrong source checkout"}
+  $packBlob=(git rev-parse HEAD:src/m2/pack.rs).Trim()
+  git diff --quiet -- src/m2/pack.rs
+  if($LASTEXITCODE){throw "$name worktree pack source unexpectedly changed"}
+  $wantBlob=if($name -eq 'candidate'){'e5adf3b7be44141d87840c3a900df62c245bcb43'}else{'3f5d346e1ca588c91767b8d227cc13ab7dfb0907'}
+  if($packBlob -ne $wantBlob){throw "$name pack source bytes mismatch"}
+  Write-Output "STREAM_BUILD_SOURCE variant=$name commit=$want pack_blob=$packBlob target_dir=$env:CARGO_TARGET_DIR"
   New-Item -ItemType Directory -Force 'examples' | Out-Null
   Copy-Item $probe 'examples/v14_stream_probe.rs'
   cargo build --locked --release --target $Target --bin CatCursorRust --example v14_stream_probe 2>&1 | Tee-Object "$proof/$name-build.log"
   Assert-Native "$name release compile"
   Copy-Item "$env:CARGO_TARGET_DIR/$Target/release/CatCursorRust.exe" "$proof/$name-app.exe"
   Copy-Item "$env:CARGO_TARGET_DIR/$Target/release/examples/v14_stream_probe.exe" "$proof/$name-probe.exe"
-  if($name -eq 'candidate'){
-   cargo test --locked --release --target $Target --bin CatCursorRust v14_stream_ -- --nocapture --test-threads=1 2>&1 | Tee-Object "$proof/stream-tests.log"
-   Assert-Native "stream tests"
-   $testlog=(Get-Content -Raw "$proof/stream-tests.log")
-   if($testlog -notmatch 'test result: ok\.\s+4 passed;\s+0 failed' -or $testlog -notmatch 'STREAM_POOL_EXACT frames=18258 tails=1685 skins=15'){throw 'Focused test proof incomplete'}
-  }
+  # Candidate focused tests were independently compiled and passed in run
+  # 53180290306 on this unchanged source; this rerun repairs only the invalid
+  # release A/B caused by shared Cargo fingerprints.
  }finally{Pop-Location}
 }
 Build-Source $baseDir base
 Build-Source $srcDir candidate
-Get-FileHash "$proof/base-app.exe","$proof/candidate-app.exe","$proof/base-probe.exe","$proof/candidate-probe.exe" -Algorithm SHA256 | ConvertTo-Json -Depth 3 | Set-Content "$proof/build-sha.json"
+$hashes=@(Get-FileHash "$proof/base-app.exe","$proof/candidate-app.exe","$proof/base-probe.exe","$proof/candidate-probe.exe" -Algorithm SHA256)
+$hashes | ConvertTo-Json -Depth 3 | Set-Content "$proof/build-sha.json"
+if($hashes[0].Hash -eq $hashes[1].Hash -or $hashes[2].Hash -eq $hashes[3].Hash){throw 'Invalid A/B: baseline and candidate binaries unexpectedly identical'}
+Write-Output "STREAM_DISTINCT_EXE base=$($hashes[0].Hash) candidate=$($hashes[1].Hash) probe_base=$($hashes[2].Hash) probe_candidate=$($hashes[3].Hash)"
 # Render independent old/new implementations on the same native machine.
 & "$proof/base-probe.exe" --render "$proof/base-render.jsonl" | Tee-Object "$proof/base-render.log"
 Assert-Native "base actual realtime native renders"
@@ -74,10 +85,8 @@ for($i=0;$i -lt $sequence.Count;$i++){
  $pack+=$v
 }
 $pack | ConvertTo-Json -Depth 8 | Set-Content "$proof/pack-memory.json"
-# Resource-size measurement of actual pinned WAV bytes. No source/resource
-# change, no audio playback and no private PCM resident buffer in production.
-Push-Location $srcDir
-try { & "$proof/candidate-probe.exe" --sound "$proof/wav-account.json"; Assert-Native "sound compression proof"} finally {Pop-Location}
+# WAV size and lossless Rust decode were measured on the identical,
+# unchanged resources in 53180290306. Do not repeat them for this A/B repair.
 # Actual program startup through the public executable's controlled benchmark.
 # No cursor-theme mutation and a separate LOCALAPPDATA for every process.
 Add-Type -TypeDefinition @'
