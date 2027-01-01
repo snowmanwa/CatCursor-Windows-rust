@@ -22,5 +22,19 @@ jobs:
           Write-Host "candidate input blob=$candidate baseline input blob=$baseline"
           if ($candidate -ne '771be4bb57f11f0242506bbe48c7c06fe7d36270') { throw 'candidate source mismatch' }
           if ($baseline -ne '4e2076c2acba986550dd07d3e098d125173e9583') { throw 'baseline source mismatch' }
-          cargo run --release --locked --example v11_input_hot_probe
+          # This isolated input executable has no Windows resources or full-app
+          # target, so use the same locked dependencies and release profile in
+          # a disposable crate rather than invoking the app's resource builder.
+          $harness = Join-Path $env:RUNNER_TEMP v11-input-hotprobe
+          New-Item -ItemType Directory -Path "$harness/src","$harness/examples","$harness/qa/v11" -Force | Out-Null
+          $manifest = Get-Content Cargo.toml -Raw
+          $manifest = $manifest -replace '(?m)^build = .*\r?\n','' -replace '(?m)^default-run = .*\r?\n',''
+          $manifest = $manifest -replace '(?ms)^\[\[bin\]\]\r?\n.*?(?=^\[dependencies\])',''
+          Set-Content "$harness/Cargo.toml" $manifest -Encoding utf8
+          Copy-Item Cargo.lock "$harness/Cargo.lock"
+          Copy-Item src/input.rs "$harness/src/input.rs"
+          Copy-Item qa/v11/input_baseline.rs "$harness/qa/v11/input_baseline.rs"
+          Copy-Item examples/v11_input_hot_probe.rs "$harness/examples/v11_input_hot_probe.rs"
+          '// diagnostic harness' | Set-Content "$harness/src/lib.rs" -Encoding utf8
+          cargo run --release --locked --manifest-path "$harness/Cargo.toml" --example v11_input_hot_probe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
