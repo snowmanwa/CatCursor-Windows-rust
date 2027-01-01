@@ -288,7 +288,7 @@ pub(crate) fn recover_theme_on_startup()->Result<StartupRecovery,String>{
   Ok(Outcome::NoRecord)=>Ok(StartupRecovery{state:ThemeRecoveryState::Off,recovered_interrupted:false,detail:None}),
   Ok(Outcome::Cleared)=>Ok(StartupRecovery{state:ThemeRecoveryState::Off,recovered_interrupted:true,detail:None}),
   Ok(Outcome::RecoveredNeedsConfirm)=>Ok(StartupRecovery{state:ThemeRecoveryState::Off,recovered_interrupted:true,detail:None}),
-  Ok(Outcome::Conflict)=>Ok(StartupRecovery{state:ThemeRecoveryState::Conflict,recovered_interrupted:false,detail:Some("Windows cursor scheme changed; current scheme preserved, original backup retained".into())}),
+  Ok(Outcome::Conflict)=>Ok(StartupRecovery{state:ThemeRecoveryState::Conflict,recovered_interrupted:false,detail:Some("Windows cursor recovery needs a choice; original backup retained, no new system scheme overwritten".into())}),
   Err(e)=>Ok(StartupRecovery{state:ThemeRecoveryState::Failed,recovered_interrupted:false,detail:Some(e)}),
  }
 }
@@ -296,10 +296,11 @@ pub(crate) fn restore_for_external(pending_only:bool)->i32{
  let pending=match cursor_recovery::pending(){Ok(p)=>p,Err(_)=>return 3};
  // The uninstaller's no-record path is a true no-op. Keep the old explicit
  // --restore semantics for existing installations and recovery instructions.
- if !pending{return if pending_only||restore_scheme(){0}else{4}}
- match local_gate(||cursor_recovery::recover(Actor::External,Purpose::Uninstall,None)){
-  Ok(Ok(Outcome::NoRecord|Outcome::Cleared))=>0,
-  Ok(Ok(Outcome::Conflict|Outcome::RecoveredNeedsConfirm))=>2,
+ if !pending{return if pending_only||restore_scheme(){0}else{1}}
+ let purpose=if pending_only{Purpose::Uninstall}else{Purpose::Interrupted};
+ match local_gate(||cursor_recovery::recover(Actor::External,purpose,None)){
+  Ok(Ok(Outcome::NoRecord|Outcome::Cleared|Outcome::RecoveredNeedsConfirm))=>0,
+  Ok(Ok(Outcome::Conflict))=>2,
   Ok(Err(_))=>4,Err(_)=>3,
  }
 }
@@ -350,10 +351,25 @@ impl Cursor{
   }
   Ok(())
  }
- pub(crate) fn resolve_theme_recovery(&mut self,choice:RestoreChoice)->Result<(),String>{if self.installed&&!self.theme_installed()&&!self.theme_owned{self.restore()?;}self.recover_theme(Purpose::Explicit,Some(choice))}
+ fn arm_recovery(&mut self)->Result<(),String>{
+  if self.guard.is_none(){self.guard=Some(Recovery::new()?)}
+  let g=self.guard.as_ref().unwrap();if unsafe{WaitForSingleObject(g.process.0,0)}!=WAIT_TIMEOUT{return Err("cursor recovery unavailable".into())}
+  if unsafe{SetEvent(g.active.0)}==0{return Err(host::err("arm cursor recovery"))}Ok(())
+ }
+ pub(crate) fn resolve_theme_recovery(&mut self,choice:RestoreChoice)->Result<(),String>{
+  if self.installed&&!self.theme_installed()&&!self.theme_owned{self.restore()?;}
+  let claimed=match cursor_recovery::claim_explicit(){Ok(v)=>v,Err(e)=>{self.state=ThemeRecoveryState::Failed;return Err(e)}};
+  if claimed{
+   self.theme_owned=true;
+   if let Err(e)=self.arm_recovery(){self.state=ThemeRecoveryState::Failed;return Err(e)}
+  }
+  self.recover_theme(Purpose::Explicit,Some(choice))
+ }
  pub(crate) fn retry_theme_recovery(&mut self)->Result<(),String>{
   if self.installed&&!self.theme_installed()&&!self.theme_owned{self.restore()?;}
-  let purpose=if self.theme_owned{Purpose::Normal}else{Purpose::Interrupted};
+  let claimed=match cursor_recovery::claim_interrupted_intent(){Ok(v)=>v,Err(e)=>{self.state=ThemeRecoveryState::Failed;return Err(e)}};
+  if claimed{self.theme_owned=true;if let Err(e)=self.arm_recovery(){self.state=ThemeRecoveryState::Failed;return Err(e)}}
+  let purpose=if self.theme_owned&&!claimed{Purpose::Normal}else{Purpose::Interrupted};
   self.recover_theme(purpose,None)
  }
  fn theme_failure(&mut self,e:String)->Result<(),String>{
