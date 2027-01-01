@@ -65,3 +65,13 @@ fn run_new(trace:&[Sample],f:&Rc<Frame>)->f64{
  old_ms.sort_by(f64::total_cmp);new_ms.sort_by(f64::total_cmp);let a=(old_ms[4]+old_ms[5])/2.;let b=(new_ms[4]+new_ms[5])/2.;
  println!("QA_MOTION_MEDIAN old_ms={a:.6} new_ms={b:.6} delta_us_per_tick={:.6} pct={:.3} scope=motion_only",(b-a)*1000./(15*points.len())as f64,(b/a-1.)*100.);
 }
+
+// Baseline module carries its historical Windows-only tests; their trait
+// identity differs from the current module. Compile those unused tests
+// against the same cache implementation, without running them in diagnosis.
+#[cfg(windows)] impl old::MotionFrames for crate::cache::FrameCache{
+ fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{<Self as new::MotionFrames>::frame(self,id,scale)}
+ fn gait_pose(&mut self,id:u32,scale:f64)->Result<[f64;70],String>{<Self as new::MotionFrames>::gait_pose(self,id,scale)}
+ fn smoothed_frame(&mut self,id:u32,p:&[f64;70],scale:f64)->Result<Rc<Frame>,String>{<Self as new::MotionFrames>::smoothed_frame(self,id,p,scale)}
+ fn end_transition(&mut self){<Self as new::MotionFrames>::end_transition(self)}
+}

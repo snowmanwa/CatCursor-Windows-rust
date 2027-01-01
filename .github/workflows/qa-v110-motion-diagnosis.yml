@@ -1,4 +1,4 @@
-name: v1.1 exact classic motion hot-path diagnostic (QA only)
+name: v1.1 exact classic MSVC motion diagnosis (QA-only retry)
 on:
   push:
     branches: ['qa/v1.1-motion-hotpath-diagnosis']
@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest,windows-2025]
+        os: [windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
