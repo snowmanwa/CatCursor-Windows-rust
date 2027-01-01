@@ -47,6 +47,7 @@ mod render;
 mod clip_index;
 mod draw_sink;
 mod pose;
+mod fun_pose;
 mod animals_gen;
 mod rig_engine;
 mod rig_render;
