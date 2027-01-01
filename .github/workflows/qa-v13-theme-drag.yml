@@ -13,11 +13,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          ref: '62a376859242d45bbc6a43f45390470598425c53'
       - name: Build exact isolated candidate and exercise real input/guard path
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
-          git checkout --detach 62a376859242d45bbc6a43f45390470598425c53
           if((git rev-parse HEAD).Trim() -ne '62a376859242d45bbc6a43f45390470598425c53') { throw 'Unexpected source' }
           if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'X64') { throw 'Expected native x64' }
           ./qa/v092/init-msvc.ps1 -TargetArch x64
