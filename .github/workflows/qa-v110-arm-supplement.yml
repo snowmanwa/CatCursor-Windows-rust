@@ -1,0 +1,165 @@
+name: v1.1 ARM unexecuted tests plus original cross-ISA evidence
+on:
+  push:
+    branches: ['qa/v1.1-arm-supplement']
+    paths: ['.github/workflows/qa-v110-arm-supplement.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: 11056dbcf44afa170282252aeef05b3f3ab19111
+  RUN: '53141998729'
+jobs:
+  cross-isa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Original evidence artifact identities only, no rebuild/re-render
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/artifacts?per_page=100" > artifacts.json
+          jq -e '[.artifacts[]|select(.id==18402449732 and .name=="v110-native-quality-x64" and .digest=="sha256:bda811189e3a16c419aa70f01abc647db75256f78fb79fc36efd7fec88ae2337" and .expired==false)]|length==1' artifacts.json
+          jq -e '[.artifacts[]|select(.id==18402768721 and .name=="v110-native-quality-arm64" and .digest=="sha256:a69a2e82aad2c14ca4e234490d965a99557fe38c47401604de638d135c95069e" and .expired==false)]|length==1' artifacts.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: v110-native-quality-x64
+          path: quality-x64
+          run-id: '53141998729'
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: v110-native-quality-arm64
+          path: quality-arm64
+          run-id: '53141998729'
+          github-token: ${{ github.token }}
+      - name: Exact original 225 DPI and 540 transition samples across architectures
+        run: |
+          python3 - <<'PY'
+          import json,pathlib,os
+          source=os.environ['SOURCE'];report={}
+          for a in ('x64','arm64'):
+              assert pathlib.Path('quality-'+a,'source.txt').read_text(encoding='utf-8-sig').strip()==source
+          for name,file,n in [('matrix','matrix/dpi-matrix.jsonl',225),('transition','transition/first.jsonl',540)]:
+              rows=[[json.loads(l)for l in pathlib.Path('quality-'+a,file).read_text(encoding='utf-8-sig').splitlines()]for a in ('x64','arm64')]
+              assert len(rows[0])==len(rows[1])==n
+              keys=('coat','kind','size','dpi') if name=='matrix' else ('coat','kind','direction','frame','id','apiScale')
+              result=[]
+              for l,r in zip(*rows,strict=True):
+                  assert all(l[k]==r[k]for k in keys)
+                  result.append({**{k:l[k]for k in keys},'raw_commands_equal':l['commandsSha256']==r['commandsSha256'],
+                      'typed_equal':l['typedD2dSha256']==r['typedD2dSha256'],'bgra_equal':l['raw600_sha256']==r['raw600_sha256'],
+                      'crop_equal':l['cropSha256']==r['cropSha256'] and l['cropXYWH']==r['cropXYWH'],
+                      'x64_typed':l['typedD2dSha256'],'arm64_typed':r['typedD2dSha256'],'x64_bgra':l['raw600_sha256'],'arm64_bgra':r['raw600_sha256'],
+                      'x64_crop':l['cropSha256'],'arm64_crop':r['cropSha256']})
+              counts={k:sum(x[k]for x in result)for k in ('raw_commands_equal','typed_equal','bgra_equal','crop_equal')}
+              report[name]={'samples':n,'counts':counts,'rows':result}
+          pathlib.Path('cross-arch.json').write_text(json.dumps({'source':source,'original_run':53141998729,'products_rebuilt':False,'results':report},indent=2))
+          print(json.dumps({k:{'samples':v['samples'],'counts':v['counts']}for k,v in report.items()},indent=2))
+          assert all(v['counts'][k]==v['samples']for v in report.values()for k in ('typed_equal','bgra_equal','crop_equal')),'cross-ISA differences require historical same-ISA baseline diagnosis'
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: v110-cross-isa-original-evidence, path: 'cross-arch.json'}
+  arm-ui:
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Same source, separate UI test harness only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'Arm64'){throw 'not native ARM64'}
+          git diff --exit-code $env:SOURCE HEAD -- src Cargo.toml Cargo.lock build.rs resources assets installer
+          if($LASTEXITCODE -ne 0){throw 'product diff'}
+          $qa=(git rev-parse HEAD).Trim();git checkout --detach $env:SOURCE
+          if($LASTEXITCODE -ne 0){throw 'source checkout'}
+          git checkout $qa -- qa/v110/arm-scroll-proof.rs
+          if($LASTEXITCODE -ne 0){throw 'QA-only fixture unavailable'}
+          Copy-Item qa/v110/arm-scroll-proof.rs examples/v110_arm_scroll_proof.rs
+          New-Item -ItemType Directory evidence|Out-Null
+          $env:LOCALAPPDATA=Join-Path $env:RUNNER_TEMP 'v110-arm-ui-supplement'
+          New-Item -ItemType Directory $env:LOCALAPPDATA|Out-Null
+          "LOCALAPPDATA=$env:LOCALAPPDATA" >> $env:GITHUB_ENV
+          ./qa/v092/init-msvc.ps1 -TargetArch arm64
+          cargo build --locked --release --target aarch64-pc-windows-msvc --example v110_arm_scroll_proof 2>&1|Tee-Object evidence/build.log
+          if($LASTEXITCODE -ne 0){throw 'UI probe compile failed'}
+      - name: One new genuine desktop scroll attempt, fallback to separate HWND/window-only checks if host occluded
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $probe=(Resolve-Path target/aarch64-pc-windows-msvc/release/examples/v110_arm_scroll_proof.exe).Path
+          & $probe fixed evidence/desktop 2>&1|Tee-Object evidence/desktop.log
+          $exit=$LASTEXITCODE
+          if($exit -eq 0){
+            [ordered]@{source=$env:SOURCE;original_run=$env:RUN;desktop_compositor='PASS_HOSTED';window_only='NOT_NEEDED';physical_windows_tested=$false}|ConvertTo-Json|Set-Content evidence/scope.json
+          }else{
+            $log=Get-Content -Raw evidence/desktop.log
+            if($log -notmatch 'native QA crop occluded' -or $log -notmatch 'windows.ui.core.corewindow'){throw 'UI failure other than the specifically observed host occlusion'}
+            [ordered]@{source=$env:SOURCE;original_run=$env:RUN;desktop_compositor='UNTESTED_HOST_OCCLUDED';window_only='PENDING';physical_windows_tested=$false}|ConvertTo-Json|Set-Content evidence/scope.json
+            & $probe window-only evidence/window-only 2>&1|Tee-Object evidence/window-only.log
+            if($LASTEXITCODE -ne 0){throw 'separate actual HWND/PrintWindow/keyboard-thread evidence failed'}
+            if(!(Select-String -Path evidence/window-only.log -SimpleMatch 'QA_V110_REAL_ENHANCED_TOGGLE')){throw 'new native switch not exercised'}
+            [ordered]@{source=$env:SOURCE;original_run=$env:RUN;desktop_compositor='UNTESTED_HOST_OCCLUDED';window_only='PASS_HOSTED';physical_windows_tested=$false;scope='Real HWND coordinates, scroll messages, button click and staged Apply, thread keyboard and native PrintWindow only. Original desktop occlusion remains.'}|ConvertTo-Json|Set-Content evidence/scope.json
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: v110-arm-ui-supplement, path: evidence/, if-no-files-found: warn}
+  arm-runtime:
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Verify frozen native ARM64 candidate artifact identity
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          git checkout --detach $env:SOURCE
+          if($LASTEXITCODE -ne 0){throw 'source missing'}
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'Arm64'){throw 'not native ARM64'}
+          $r=gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN/artifacts?per_page=100"
+          if($LASTEXITCODE -ne 0){throw 'artifact lookup failure'}
+          $a=@(($r|ConvertFrom-Json).artifacts|Where-Object {$_.id -eq 18401854931 -and $_.name -eq 'chasepaw-native-arm64' -and $_.digest -eq 'sha256:c83ed384da94a5941e2c97118deee04c7500ad4f4f613844ced37c6942332131' -and !$_.expired})
+          if($a.Count -ne 1){throw 'wrong native ARM64 artifact'}
+          New-Item -ItemType Directory evidence|Out-Null
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: chasepaw-native-arm64
+          path: verified-exe
+          run-id: '53141998729'
+          github-token: ${{ github.token }}
+      - name: Actual normal laser start and graceful cursor restore
+        shell: pwsh
+        run: ./qa/v110/cursor-restore.ps1 -Exe verified-exe/CatCursorRust.exe -BuildProof verified-exe/build-proof.json -Out evidence/cursor-restore.json
+      - name: Exact normal executable, opt-in enabled; actual HWND motion in hosted ARM64
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $proof=Get-Content -Raw verified-exe/build-proof.json|ConvertFrom-Json
+          $exe=(Resolve-Path verified-exe/CatCursorRust.exe).Path
+          if($proof.source_commit -ne $env:SOURCE -or $proof.architecture -ne 'arm64' -or $proof.exe.sha256 -ne (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()){throw 'actual candidate artifact mismatch'}
+          $root=Join-Path $env:RUNNER_TEMP ('v110-arm-normal-'+[guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory "$root/CatCursorPure" -Force|Out-Null
+          @('black','78','0','fps=60','sounds=0','opacity=100','pointer=1','baked=0','updates=0','updates_schema=1','language=en','rate=60','autoquiet=0','enhanced_interaction=1')|Set-Content -Encoding ascii "$root/CatCursorPure/preferences.txt"
+          $env:LOCALAPPDATA=$root
+          Add-Type -Path qa/v110/native-motion-driver.cs
+          $p=$null
+          try{
+            $p=Start-Process -FilePath $exe -WorkingDirectory $PWD.Path -PassThru
+            $m=[ChasePawWarmLong]::Measure($p,$exe,12,48,(Join-Path $PWD.Path 'evidence/arm-normal-samples.csv'))
+            if(!$m.CursorRestored -or ![ChasePawWarmLong]::CloseOwned($p,$exe)){throw 'ARM native cursor/owned close failed'}
+            $m.OwnedProcessClosed=$true
+            $report=[ordered]@{source=$proof.source_commit;exe_sha256=$proof.exe.sha256;architecture='arm64';enhanced=$true;physical_windows_tested=$false;scope='normal app on hosted native ARM64, synthetic coordinate motion; not physical ARM or RawInput button test'}
+            foreach($f in $m.GetType().GetFields()){$report[$f.Name]=$f.GetValue($m)}
+            $report|ConvertTo-Json -Depth 5|Set-Content evidence/arm-normal-smoke.json
+          }finally{if($p -and !$p.HasExited){try{[void][ChasePawWarmLong]::CloseOwned($p,$exe)}catch{};if(!$p.HasExited){$p.Kill();[void]$p.WaitForExit(5000)}}}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: v110-arm-runtime-supplement, path: evidence/, if-no-files-found: warn}
