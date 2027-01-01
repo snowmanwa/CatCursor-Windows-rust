@@ -23,9 +23,10 @@ const NS_PER_SEC: u128 = 1_000_000_000;
 
 /// Source raster is 64 physical pixels at 96 DPI, rendered directly for the
 /// actual monitor. Extreme DPI is bounded by the art module's own size limit.
-pub(crate) fn raster_size(dpi: u32) -> usize {
+pub(crate) fn raster_size(dpi: u32) -> usize { raster_size_at(dpi, PREVIEW_DIP) }
+fn raster_size_at(dpi: u32, dip: u32) -> usize {
     let dpi = if dpi == 0 { 96 } else { dpi };
-    ((u64::from(PREVIEW_DIP) * u64::from(dpi) + 48) / 96)
+    ((u64::from(dip) * u64::from(dpi) + 48) / 96)
         .clamp(MIN_RASTER as u64, MAX_RASTER as u64) as usize
 }
 
@@ -62,6 +63,7 @@ fn mask_pixel(pixel: u32) -> u32 { (pixel >> 24) * 0x01010101 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct View {
     grid: bool,
+    dpi: u32,
     side: usize,
     role: usize,
 }
@@ -73,10 +75,16 @@ struct Cache {
     view: Option<View>,
     epoch: Option<Instant>,
     frame: usize,
+    // Window-local size option, never a persisted/system cursor size.
+    // The original API's default 64-DIP source stays backwards compatible.
+    preview_dip: u32,
     // Frame zero for each visible role; no unused images are pre-generated.
     static_images: [Option<Box<[u32]>>; ROLE_COUNT],
     // The selected role alone may have seven extra animated frames.
     animation: [Option<Box<[u32]>>; ANIMATION_FRAMES - 1],
+    // At 32/48 DIPs the chosen role needs its own exact-size art, not a
+    // downsampled 64-DIP bitmap. At equal raster size this array stays empty.
+    selected_images: [Option<Box<[u32]>>; ANIMATION_FRAMES],
     #[cfg(windows)]
     dib: Option<native::Dib>,
     rasterizations: usize,
@@ -89,8 +97,10 @@ impl Default for Cache {
             view: None,
             epoch: None,
             frame: 0,
+            preview_dip: PREVIEW_DIP,
             static_images: std::array::from_fn(|_| None),
             animation: std::array::from_fn(|_| None),
+            selected_images: std::array::from_fn(|_| None),
             #[cfg(windows)]
             dib: None,
             rasterizations: 0,
@@ -103,6 +113,7 @@ impl Default for Cache {
 impl Cache {
     fn drop_animation(&mut self) {
         for image in &mut self.animation { *image = None; }
+        for image in &mut self.selected_images { *image = None; }
         self.epoch = None;
         self.frame = 0;
     }
@@ -128,13 +139,14 @@ impl Cache {
             self.clear();
             return false;
         }
-        let new = View { grid, side: raster_size(dpi), role };
+        let dpi = if dpi==0 {96} else {dpi};
+        let new = View { grid, dpi, side: raster_size(dpi), role };
         if self.view == Some(new) { return true; }
         // DPI change or either page visibility transition drops all pixel/GDI
         // storage. A selection on the same grid keeps its reusable static
         // images but releases all former selection's nonzero animation frames.
         match self.view {
-            Some(old) if old.grid == new.grid && old.side == new.side && new.grid => {
+            Some(old) if old.grid == new.grid && old.dpi == new.dpi && old.side == new.side && new.grid => {
                 self.drop_animation();
             }
             _ => self.drop_images(),
@@ -142,6 +154,26 @@ impl Cache {
         self.view = Some(new);
         if new.animates() { self.epoch = Some(now); }
         true
+    }
+
+    fn set_preview_size(&mut self, dip: i32, now: Instant) -> bool {
+        if !matches!(dip,32|48|64) { return false; }
+        let dip=dip as u32;
+        if dip==self.preview_dip { return true; }
+        self.preview_dip=dip;
+        // Retain only a visible fixed grid's reusable frame-zero rasters and
+        // the one staging DIB. Discard every former selected-size frame.
+        if self.view.is_some_and(|v|!v.grid) {
+            for image in &mut self.static_images {*image=None;}
+        }
+        self.drop_animation();
+        if self.view.is_some_and(View::animates) { self.epoch=Some(now); }
+        true
+    }
+
+    fn selected_side(&self) -> Option<usize> {
+        let view=self.view?;
+        Some(raster_size_at(view.dpi,self.preview_dip))
     }
 
     fn tick_at(&mut self, now: Instant) -> bool {
@@ -154,8 +186,10 @@ impl Cache {
 
     fn frame_for(&self, role: usize, animated: bool) -> Option<(usize, usize)> {
         let view = self.view?;
-        if role >= ROLE_COUNT || (!view.grid && role != view.role) { return None; }
-        let step = if animated && view.animates() && role == view.role {
+        if role >= ROLE_COUNT || (!view.grid && (role != view.role || self.selected_side()!=Some(view.side))) {
+            return None;
+        }
+        let step = if animated && view.animates() && role == view.role && self.selected_side()==Some(view.side) {
             self.frame
         } else { 0 };
         Some((view.side, step))
@@ -181,8 +215,33 @@ impl Cache {
         Some((side, frame))
     }
 
+    fn selected_frame_for(&self, animated: bool) -> Option<(usize, usize, usize)> {
+        let view=self.view?;
+        let side=self.selected_side()?;
+        let frame=if animated && view.animates() {self.frame}else{0};
+        Some((view.role,side,frame))
+    }
+
+    fn prepare_selected(&mut self, animated: bool) -> Option<(usize, usize, usize)> {
+        let (role,side,frame)=self.selected_frame_for(animated)?;
+        if self.view?.side==side {
+            // The requested exact size matches the grid raster; reuse it,
+            // including the optional seven nonzero animation frames.
+            self.prepare(role,animated)?;
+        } else if self.selected_images[frame].is_none() {
+            let count=side.checked_mul(side)?;
+            let mut pixels=Vec::new();
+            pixels.try_reserve_exact(count).ok()?;
+            pixels.resize(count,0);
+            cursor_theme_art::rasterize(role,side as i32,frame,&mut pixels).ok()?;
+            self.selected_images[frame]=Some(pixels.into_boxed_slice());
+            self.rasterizations=self.rasterizations.saturating_add(1);
+        }
+        Some((role,side,frame))
+    }
+
     fn stats(&self) -> PreviewStats {
-        let images = self.static_images.iter().chain(self.animation.iter())
+        let images = self.static_images.iter().chain(self.animation.iter()).chain(self.selected_images.iter())
             .filter_map(Option::as_ref);
         let (image_count, pixel_bytes) = images.fold((0, 0), |(count, bytes), image| {
             (count + 1, bytes + image.len() * std::mem::size_of::<u32>())
@@ -220,7 +279,28 @@ impl Cache {
         let Cache { static_images, animation, dib, .. } = self;
         let image = if frame == 0 { &static_images[role] } else { &animation[frame - 1] };
         let (Some(image), Some(dib)) = (image.as_deref(), dib.as_mut()) else { return false; };
-        dib.blit(dc, x, y, draw_side, image, (role, frame, mask))
+        dib.blit(dc, x, y, draw_side, image, (role, frame, mask, side))
+    }
+
+    #[cfg(windows)]
+    unsafe fn paint_selected(&mut self, dc:*mut std::ffi::c_void,
+                             animated:bool,mask:bool,rect:[i32;4])->bool {
+        if dc.is_null(){return false;}
+        let Some((_,side,_))=self.selected_frame_for(animated) else {return false;};
+        let Some((x,y,draw_side))=fit_square(rect,side) else {return false;};
+        let Some((role,side,frame))=self.prepare_selected(animated) else {return false;};
+        let Some(view)=self.view else {return false;};
+        if self.dib.is_none() {
+            // The source DIB stays grid-sized; a smaller selected raster
+            // occupies its top-left subrectangle with the actual DIB stride.
+            self.dib=native::Dib::new(view.side);
+            if self.dib.is_some(){self.dib_allocations=self.dib_allocations.saturating_add(1);}
+        }
+        let Cache{static_images,animation,selected_images,dib,..}=self;
+        let image=if side!=view.side {&selected_images[frame]}
+            else if frame==0 {&static_images[role]}else{&animation[frame-1]};
+        let (Some(image),Some(dib))=(image.as_deref(),dib.as_mut()) else {return false;};
+        dib.blit(dc,x,y,draw_side,image,(role,frame,mask,side))
     }
 }
 
@@ -254,6 +334,14 @@ impl CursorPreviews {
     pub fn set_view(&self, active: bool, grid: bool, dpi: u32, selected_role: usize) -> bool {
         let Ok(mut cache) = self.cache.try_borrow_mut() else { return false; };
         cache.configure(active, grid, dpi, selected_role, Instant::now())
+    }
+
+    /// Change only the selected style-preview source raster DIP size; grid
+    /// cards continue using their independent fixed 64-DIP real rasters.
+    /// Invalid options do not alter selection or allocate resources.
+    pub fn set_preview_size(&self, dip:i32)->bool {
+        let Ok(mut cache)=self.cache.try_borrow_mut() else {return false;};
+        cache.set_preview_size(dip,Instant::now())
     }
 
     /// True only when an animated role is selected on a visible cursor page.
@@ -293,6 +381,17 @@ impl CursorPreviews {
                         animated: bool, mask: bool, rect: [i32; 4]) -> bool {
         let Ok(mut cache) = self.cache.try_borrow_mut() else { return false; };
         cache.paint(dc, role, animated, mask, rect)
+    }
+
+    /// Real selected 32/48/64-DIP style preview, sharing one exact-size frame
+    /// cache between the sidebar and the detail panel. The artwork is generated
+    /// at selected DIP x monitor DPI, so intentional <=32px art remains intact.
+    /// Same HDC/physical-rectangle/mask safety contract as paint().
+    #[cfg(windows)]
+    pub unsafe fn paint_selected(&self, dc:*mut std::ffi::c_void,animated:bool,
+                                 mask:bool,rect:[i32;4])->bool {
+        let Ok(mut cache)=self.cache.try_borrow_mut() else {return false;};
+        cache.paint_selected(dc,animated,mask,rect)
     }
 }
 
@@ -336,7 +435,7 @@ mod native {
         previous: H,
         bits: *mut u32,
         side: usize,
-        last: Option<(usize, usize, bool)>,
+        last: Option<(usize, usize, bool, usize)>,
     }
 
     impl Dib {
@@ -367,21 +466,31 @@ mod native {
         pub(super) fn bytes(&self) -> usize { self.side * self.side * 4 }
 
         pub(super) unsafe fn blit(&mut self, dst: H, x: i32, y: i32, n: i32,
-                                  image: &[u32], stamp: (usize, usize, bool)) -> bool {
-            if dst.is_null() || n <= 0 || image.len() != self.side*self.side { return false; }
+                                  image: &[u32], stamp: (usize, usize, bool, usize)) -> bool {
+            let source_side=stamp.3;
+            if dst.is_null() || n<=0 || !(MIN_RASTER..=self.side).contains(&source_side)
+                || image.len()!=source_side*source_side {return false;}
             if self.last != Some(stamp) {
                 self.last = None;
                 if GdiFlush() == 0 { return false; }
                 let pixels = std::slice::from_raw_parts_mut(self.bits, self.side*self.side);
-                if stamp.2 {
-                    for (p, source) in pixels.iter_mut().zip(image) { *p = mask_pixel(*source); }
-                } else {
+                if source_side==self.side && !stamp.2 {
                     pixels.copy_from_slice(image);
+                } else {
+                    // A smaller source occupies only the top-left region.
+                    // Copy rows using the actual DIB stride, not source stride.
+                    for (row,src) in image.chunks_exact(source_side).enumerate() {
+                        let start=row*self.side;
+                        let dst=&mut pixels[start..start+source_side];
+                        if stamp.2 {
+                            for (p,source) in dst.iter_mut().zip(src) {*p=mask_pixel(*source);}
+                        }else{dst.copy_from_slice(src);}
+                    }
                 }
                 self.last = Some(stamp);
             }
             let ok = AlphaBlend(dst, x, y, n, n, self.dc, 0, 0,
-                                self.side as i32, self.side as i32,
+                                source_side as i32, source_side as i32,
                                 Blend { op: 0, flags: 0, alpha: 255, format: 1 }) != 0;
             let flushed = GdiFlush() != 0;
             if !ok || !flushed { self.last = None; }
@@ -530,6 +639,106 @@ mod tests {
             }
             c.clear();
         }
+    }
+
+    #[test]
+    fn selected_size_is_a_real_art_raster_and_caches_only_current_selection() {
+        let mut c=Cache::default();
+        let now=Instant::now();
+        let mut samples=0;
+        for dpi in DPIS {
+            assert!(c.configure(true,true,dpi,0,now));
+            let grid_side=raster_size(dpi);
+            assert_eq!(c.prepare(0,false),Some((grid_side,0)));
+            for dip in [32,48,64] {
+                assert!(c.set_preview_size(dip,now));
+                assert_eq!(c.selected_images.iter().filter(|p|p.is_some()).count(),0);
+                for role in 0..ROLE_COUNT {
+                    assert!(c.configure(true,true,dpi,role,now));
+                    let side=raster_size_at(dpi,dip as u32);
+                    assert_eq!(c.prepare_selected(false),Some((role,side,0)));
+                    let actual=if side==grid_side{c.static_images[role].as_deref()}else{c.selected_images[0].as_deref()};
+                    assert_eq!(actual.unwrap(),reference(role,side,0),"role {role} DPI {dpi} choice {dip}");
+                    samples+=1;
+                }
+            }
+            assert!(!c.set_preview_size(17,now));
+            assert_eq!(c.preview_dip,64);
+            assert!(c.set_preview_size(32,now));
+            assert!(c.configure(true,true,dpi,2,now));
+            let side=raster_size_at(dpi,32);
+            for frame in 0..ANIMATION_FRAMES {
+                let ns=((frame as u64)*8*1_000_000_000+59)/60;
+                c.tick_at(now+Duration::from_nanos(ns));
+                assert_eq!(c.prepare_selected(true),Some((2,side,frame)));
+                assert_eq!(c.selected_images[frame].as_deref().unwrap(),reference(2,side,frame));
+            }
+            assert_eq!(c.selected_images.iter().filter(|p|p.is_some()).count(),8);
+            assert!(c.animation.iter().all(Option::is_none),"only selected-size animated storage");
+            assert!(c.set_preview_size(48,now));
+            assert!(c.selected_images.iter().all(Option::is_none));
+            assert_eq!(c.prepare_selected(true),Some((2,raster_size_at(dpi,48),0)));
+            assert!(c.configure(true,false,dpi,2,now));
+            assert_eq!(c.stats().image_count,0);
+            assert_eq!(c.prepare_selected(true),Some((2,raster_size_at(dpi,48),0)));
+            assert_eq!(c.stats().image_count,1);
+            assert!(!c.stats().animated);
+            assert!(c.prepare(2,false).is_none(),"no second sidebar cache");
+            c.clear();
+            assert_eq!(c.stats().pixel_bytes,0);
+        }
+        assert_eq!(samples,255);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_selected_sizes_use_exact_art_and_one_shared_staging_dib() {
+        let p=CursorPreviews::default();
+        let mut samples=0;
+        for dpi in DPIS {
+            let grid_side=raster_size(dpi);
+            assert!(p.set_view(true,true,dpi,0));
+            let before=p.stats().dib_allocations;
+            let grid_dst=unsafe{native::Dib::new(grid_side).unwrap()};
+            unsafe{
+                assert!(p.paint(grid_dst.dc(),0,false,false,[0,0,grid_side as i32,grid_side as i32]));
+            }
+            assert_eq!(p.stats().dib_allocations,before+1);
+            for dip in [32,48,64] {
+                assert!(p.set_preview_size(dip));
+                let side=raster_size_at(dpi,dip as u32);
+                let rect=[0,0,side as i32,side as i32];
+                let mut dest=unsafe{native::Dib::new(side).unwrap()};
+                for role in [0,8,9,10,14,2,3] {
+                    assert!(p.set_view(true,true,dpi,role));
+                    let start=p.cache.borrow().epoch.unwrap_or_else(Instant::now);
+                    let count=if is_animated(role){ANIMATION_FRAMES}else{1};
+                    for frame in 0..count {
+                        if is_animated(role) {
+                            let ns=((frame as u64)*8*1_000_000_000+59)/60;
+                            p.cache.borrow_mut().tick_at(start+Duration::from_nanos(ns));
+                        }
+                        let approved=reference(role,side,frame);
+                        unsafe {
+                            dest.fill_for_test(0);
+                            assert!(p.paint_selected(dest.dc(),true,false,rect));
+                            assert_eq!(dest.bytes_for_test(),approved,"selected {role} {dip} DIP @ {dpi} frame {frame}");
+                            dest.fill_for_test(0);
+                            assert!(p.paint_selected(dest.dc(),true,true,rect));
+                            assert_eq!(dest.bytes_for_test(),approved.iter().copied().map(mask_pixel).collect::<Vec<_>>());
+                        }
+                        assert_eq!(p.stats().dib_allocations,before+1,"no second staging DIB");
+                        assert_eq!(p.stats().dib_bytes,grid_side*grid_side*4);
+                        samples+=1;
+                    }
+                }
+            }
+            p.clear();
+            assert_eq!(p.stats().pixel_bytes,0);
+            assert_eq!(p.stats().dib_bytes,0);
+        }
+        assert_eq!(samples,315);
+        println!("v1.3 preview: {samples} selected exact-size GDI BGRA and {samples} alpha masks; 32/48/64 DIP at all five DPI, single source DIB");
     }
 
     #[cfg(windows)]
