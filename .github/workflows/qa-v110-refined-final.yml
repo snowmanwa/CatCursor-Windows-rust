@@ -1,0 +1,330 @@
+name: ChasePaw v1.1 refined final candidate QA (never publish)
+on:
+  push:
+    branches: ['qa/v1.1-refined-final']
+    paths: ['qa/v110/REFINED_FINAL_READY']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: chasepaw-v110-refined-final-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      previous_tag: ${{ steps.version.outputs.previous_tag }}
+      source: ${{ steps.version.outputs.source }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      C_SOURCE: 36855635bcf6e6b7f01f72284f3665f3058bf215
+      BUILD_RUN: '53146628966'
+      X64_ARTIFACT: '18404407467'
+      X64_ARTIFACT_DIGEST: 'sha256:00f12069d5b8589464bd3a46ca943ec71ab0a425c053e3643d2903a8b662ad60'
+      ARM64_ARTIFACT: '18404563528'
+      ARM64_ARTIFACT_DIGEST: 'sha256:50e8d71ed08c9f4c65789dbdd6366138fbcda5272a2e3c61c6ab9ac7a8f9461d'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.12'}
+      - name: Verify exact refined native artifacts and QA-only overlay; no product rebuild
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          SOURCE="$(tr -d '\r\n' <qa/v110/REFINED_FINAL_READY)"
+          test "$SOURCE" = "$C_SOURCE"
+          test "$(git diff --name-only "$SOURCE" HEAD | sort)" = "$(printf '%s\n' .github/workflows/qa-v110-refined-final.yml qa/v110/REFINED_FINAL_READY qa/v110/run-performance.ps1 | sort)"
+          git diff --name-only 11056dbcf44afa170282252aeef05b3f3ab19111 "$SOURCE" | sort > changed-product.txt
+          test "$(cat changed-product.txt)" = "$(printf '%s\n' src/app.rs src/motion.rs src/motion_rest.rs src/pet.rs | sort)"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" > build-run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/jobs?per_page=100" > build-jobs.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN/artifacts?per_page=100" > build-artifacts.json
+          python3 - <<'PY'
+          import json,os
+          load=lambda p:json.load(open(p,encoding='utf8'))
+          run=load('build-run.json')
+          assert str(run['id'])==os.environ['BUILD_RUN'] and run['head_sha']=='3217ca417506ee3c6d2c706e3915becb4f4d846d' and run['status']=='completed' and run['conclusion']=='success'
+          js=load('build-jobs.json')['jobs']
+          assert len(js)==4 and all(j['conclusion']=='success' for j in js)
+          artifacts=load('build-artifacts.json')['artifacts']
+          for arch in ('x64','arm64'):
+              r=[x for x in artifacts if x['name']=='chasepaw-native-'+arch and x['id']==int(os.environ[arch.upper()+'_ARTIFACT']) and x['digest']==os.environ[arch.upper()+'_ARTIFACT_DIGEST'] and not x['expired']]
+              assert len(r)==1, (arch,r)
+          print('Exact native build job and artifact provenance verified; not recompiling.')
+          PY
+          git checkout --detach "$SOURCE"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          echo "source=$SOURCE" >> "$GITHUB_OUTPUT"
+          python qa/release/version.py --github-output "$GITHUB_OUTPUT"
+          grep -Fx version=1.1.0 "$GITHUB_OUTPUT"
+          grep -Fx previous_tag=v1.0.1 "$GITHUB_OUTPUT"
+          python qa/v110/protected-content.py protected-content.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v110-refined-final-provenance
+          path: |
+            protected-content.json
+            changed-product.txt
+            build-run.json
+            build-jobs.json
+            build-artifacts.json
+  package:
+    needs: [version]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PREVIOUS_TAG: ${{ needs.version.outputs.previous_tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout exact frozen candidate source
+        shell: bash
+        run: |
+          git checkout --detach '${{ needs.version.outputs.source }}'
+          test "$(git rev-parse HEAD)" = '${{ needs.version.outputs.source }}'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: chasepaw-native-x64
+          path: native-input/x64
+          run-id: '53146628966'
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: chasepaw-native-arm64
+          path: native-input/arm64
+          run-id: '53146628966'
+          github-token: ${{ github.token }}
+      - name: Use exact tested native EXE for portable and Setup packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          python -m py_compile qa/release/version.py qa/release/assemble.py qa/v09/package-candidate.py
+          if($LASTEXITCODE -ne 0){throw 'Packaging syntax failure'}
+          foreach($arch in @('x64','arm64')){
+            $input="native-input/$arch";$dest="setup-bundle/$arch"
+            $proof=Get-Content -Raw "$input/build-proof.json"|ConvertFrom-Json
+            $exe="$input/CatCursorRust.exe"
+            if($proof.source_commit -ne '${{ needs.version.outputs.source }}' -or $proof.architecture -ne $arch -or $proof.version -ne $env:VERSION -or $proof.exe.name -ne 'CatCursorRust.exe'){throw "$arch native proof mismatch"}
+            if((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $proof.exe.sha256 -or (Get-Item $exe).Length -ne $proof.exe.bytes){throw "$arch checksum mismatch"}
+            python qa/v09/package-candidate.py --exe $exe --root . --out $dest --arch $arch --previous-tag $env:PREVIOUS_TAG
+            if($LASTEXITCODE -ne 0){throw "$arch portable package gate failed"}
+            $m=Get-Content -Raw "$dest/build-manifest.json"|ConvertFrom-Json
+            Copy-Item "$input/build-proof.json","$input/pe-dependents.txt" -Destination $dest
+            ./installer/Build-Setup.ps1 -Arch $arch -Exe "$dest/$($m.exe.name)" -OutDir $dest -ThirdPartyLicenses "$dest/$($m.third_party_licenses.name)" 2>&1|Tee-Object "$dest/setup-compiler.log"
+            if($LASTEXITCODE -ne 0 -or !(Test-Path "$dest/ChasePaw-v$env:VERSION-Windows-$arch-Setup.exe")){throw "$arch Setup build failed"}
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: chasepaw-setup-bundle
+          path: setup-bundle/
+          if-no-files-found: error
+  verify-installer:
+    needs: [version, package]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, other: arm64, runner: windows-2025}
+          - {arch: arm64, other: x64, runner: windows-11-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+      OTHER: ${{ matrix.other }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout exact frozen candidate source
+        shell: bash
+        run: |
+          git checkout --detach '${{ needs.version.outputs.source }}'
+          test "$(git rev-parse HEAD)" = '${{ needs.version.outputs.source }}'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: chasepaw-setup-bundle
+          path: setup-bundle
+      - name: Native same-byte Setup and wrong-architecture rejection
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $arch=$env:ARCH;$other=$env:OTHER;$v=$env:VERSION
+          $d="setup-bundle/$arch"
+          $m=Get-Content -Raw "$d/build-manifest.json"|ConvertFrom-Json
+          ./installer/Test-Setup.ps1 -Arch $arch -Setup "$d/ChasePaw-v$v-Windows-$arch-Setup.exe" -Exe "$d/$($m.exe.name)" -ThirdPartyLicenses "$d/$($m.third_party_licenses.name)" -WrongArchSetup "setup-bundle/$other/ChasePaw-v$v-Windows-$other-Setup.exe" -SourceCommit '${{ needs.version.outputs.source }}' -OutDir proof
+          if(!(Test-Path proof/setup-proof.json)){throw 'Native Setup proof missing'}
+      - name: Real old released helper health handoff if a normal user desktop is available
+        if: needs.version.outputs.version == '1.0.1'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+          if($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or -not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0){
+            [ordered]@{result='UNTESTED';architecture=$env:ARCH;actual_old_helper=$false;reason='Actual published helper requires normal non-elevated interactive Windows user desktop.'}|ConvertTo-Json|Set-Content proof/legacy-helper-status.json
+            Get-Content proof/legacy-helper-status.json
+          }else{
+            $old=Join-Path $env:RUNNER_TEMP "legacy-v100-$env:ARCH.exe"
+            $url="https://github.com/snowmanwa/CatCursor-Windows-rust/releases/download/v1.0.0/ChasePaw-v1.0.0-Windows-$env:ARCH.exe"
+            curl.exe -fLsS --retry 2 $url -o $old
+            if($LASTEXITCODE -ne 0){throw 'Actual old published EXE download failed'}
+            $d="setup-bundle/$env:ARCH";$m=Get-Content -Raw "$d/build-manifest.json"|ConvertFrom-Json
+            $work=Join-Path $env:RUNNER_TEMP ('chasepaw-old-helper-'+[guid]::NewGuid().ToString('N'))
+            ./qa/v101/Test-LegacyHelper.ps1 -Arch $env:ARCH -OldExe $old -NewExe "$d/$($m.exe.name)" -WorkRoot $work -CandidateVersion $env:VERSION 2>&1|Tee-Object proof/legacy-helper.log
+            if(!(Test-Path "$work/actual-legacy-helper.json")){throw 'Actual old helper evidence missing'}
+            Copy-Item "$work/actual-legacy-helper.json" -Destination proof/legacy-helper-status.json
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: chasepaw-setup-proof-${{ matrix.arch }}
+          path: proof/
+  candidate:
+    needs: [version, package, verify-installer]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout exact frozen candidate source
+        shell: bash
+        run: |
+          git checkout --detach '${{ needs.version.outputs.source }}'
+          test "$(git rev-parse HEAD)" = '${{ needs.version.outputs.source }}'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: {name: chasepaw-setup-bundle, path: setup-bundle}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: {name: chasepaw-setup-proof-x64, path: proofs/x64}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: {name: chasepaw-setup-proof-arm64, path: proofs/arm64}
+      - name: Assemble candidate and independently verify manifest/checksums
+        run: |
+          set -euo pipefail
+          python qa/release/assemble.py --stage setup-bundle --proofs proofs --out release-assets --source "${{ needs.version.outputs.source }}" --run "$GITHUB_RUN_ID"
+          python qa/release/assemble.py --verify --out release-assets --source "${{ needs.version.outputs.source }}"
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: chasepaw-candidate-v${{ needs.version.outputs.version }}
+          path: release-assets/
+          if-no-files-found: error
+  verify-old-updater:
+    needs: [version, candidate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout exact frozen candidate source
+        shell: bash
+        run: |
+          git checkout --detach '${{ needs.version.outputs.source }}'
+          test "$(git rev-parse HEAD)" = '${{ needs.version.outputs.source }}'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: chasepaw-candidate-v${{ needs.version.outputs.version }}
+          path: release-assets
+      - name: Verify artifact roundtrip and frozen v1.0.1 updater on actual candidate bytes
+        run: |
+          set -euo pipefail
+          python qa/release/assemble.py --verify --out release-assets --source "${{ needs.version.outputs.source }}" --fixture updater-fixture
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+          OLD=aa30219070d7bbafbfde1538c5f12e438d423ff0
+          test "$(git rev-parse 'v1.0.1^{commit}')" = "$OLD"
+          git worktree add --detach frozen-updater "$OLD"
+          mkdir -p frozen-updater/qa/release
+          cp qa/release/legacy_bridge.rs frozen-updater/qa/release/
+          printf '\n#[cfg(test)]\n#[path = "../qa/release/legacy_bridge.rs"]\nmod candidate_legacy_bridge_qa;\n' >> frozen-updater/src/update_download.rs
+          export CHASEPAW_BRIDGE_FIXTURE_DIR="$PWD/updater-fixture"
+          (cd frozen-updater && cargo test --locked --release --bin CatCursorRust candidate_legacy_bridge_qa -- --nocapture --test-threads=1) 2>&1 | tee old-updater.log
+          grep -F 'test result: ok. 1 passed; 0 failed' old-updater.log
+          grep -F CANDIDATE_BYTES_AND_METADATA_VERIFIED old-updater.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: chasepaw-frozen-updater-evidence
+          path: old-updater.log
+  performance:
+    needs: [version]
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: Frozen candidate source
+        shell: bash
+        run: |
+          set -euo pipefail
+          QA_HEAD="$(git rev-parse HEAD)"
+          git checkout --detach '${{ needs.version.outputs.source }}'
+          test "$(git rev-parse HEAD)" = '${{ needs.version.outputs.source }}'
+          git show "$QA_HEAD:qa/v110/run-performance.ps1" > qa/v110/run-performance.ps1
+          test "$(git hash-object qa/v110/run-performance.ps1)" = '0e800928b5b4005dc7d8235d78cef4b171dd3256'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: chasepaw-native-x64
+          path: verified-exe
+          run-id: '53146628966'
+          github-token: ${{ github.token }}
+      - name: Same machine actual v1.0.1 and exact candidate normal modes plus internal FPS
+        shell: pwsh
+        run: |
+          ./qa/v110/run-performance.ps1 -CandidateExe verified-exe/CatCursorRust.exe -BuildProof verified-exe/build-proof.json -OutDir perf
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v110-refined-final-performance
+          path: |
+            verified-exe/build-proof.json
+            perf/**/*.json
+            perf/**/*.csv
+            perf/**/benchmark.txt
+            perf/**/*ps1
+          if-no-files-found: warn
+
+  summary:
+    needs: [version, package, verify-installer, candidate, verify-old-updater, performance]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Preserve explicit gate results (failure is not hidden)
+        shell: bash
+        run: |
+          printf '%s\n' 'Refined exact source: ${{ needs.version.outputs.source }}' \
+            'Native build and old-vs-refined oracle run 53146628966: ${{ needs.version.result }} (exact installed artifact proof)' \
+            'Package: ${{ needs.candidate.result }}' \
+            'Setup: ${{ needs.verify-installer.result }}' \
+            'Frozen v1.0.1 parser: ${{ needs.verify-old-updater.result }}' \
+            'Only final full same-machine CPU/FPS/memory/sleep gate: ${{ needs.performance.result }}' \
+            'Original failure run53142825372 retained; A/A short diagnostic run53145962938 supplementary only.' \
+            'Prior unchanged asset/render/cache identity and original scoped exact pixel/crop evidence: run53141998729 and supplement53143442941.' \
+            'Physical Win11/ARM64, mixed-monitor hardware, physical RawInput: UNTESTED. ARM normal/laser compositor unavailable in both old and original candidate hosted runs.' > summary.txt
+          cat summary.txt
+          for result in '${{ needs.version.result }}' '${{ needs.package.result }}' '${{ needs.verify-installer.result }}' '${{ needs.candidate.result }}' '${{ needs.verify-old-updater.result }}' '${{ needs.performance.result }}'; do test "$result" = success || exit 1; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v110-refined-final-aggregate
+          path: summary.txt
