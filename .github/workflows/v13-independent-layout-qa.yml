@@ -1,0 +1,53 @@
+name: v1.3 independent settings geometry
+on:
+  push:
+    branches: [dev/v1.3-settings-layout]
+permissions:
+  contents: read
+jobs:
+  pure-dip:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile exact three layout modules and audit control routing
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc -Vv
+          git fetch --no-tags --depth=1 origin 7ea99ab6baca9988724032dbe14a34a44dc468eb
+          git fetch --no-tags --depth=1 origin 6da832b49312cc210dda2cf11b012a8fc5dcb952
+          git show 7ea99ab6baca9988724032dbe14a34a44dc468eb:src/settings_v13_pointer.rs > src/settings_v13_pointer.rs
+          git show 6da832b49312cc210dda2cf11b012a8fc5dcb952:src/settings_v13_sections.rs > src/settings_v13_sections.rs
+          echo "Actual source blobs:"
+          git hash-object src/settings_v13_layout.rs src/settings_v13_pointer.rs src/settings_v13_sections.rs
+          cat > v13-layout-qa.rs <<'EOF'
+          #[path="src/settings_v13_layout.rs"] mod settings_v13_layout;
+          #[path="src/settings_v13_pointer.rs"] mod settings_v13_pointer;
+          #[path="src/settings_v13_sections.rs"] mod settings_v13_sections;
+          #[test]fn all_four_pages_route_71_unique_native_controls_without_duplicates(){
+              use settings_v13_layout::{shell_layout,appearance_layout,Tab};
+              use settings_v13_pointer::pointer_layout;
+              use settings_v13_sections::{interaction_layout,performance_layout};
+              for (w,h) in [(320,260),(390,346),(700,390),(760,540),(1020,680),(1280,800)] {
+                  let s=shell_layout(w,h);
+                  let width=(s.panel.w-16).max(160);
+                  let pages=[appearance_layout(width),pointer_layout(width),interaction_layout(width),performance_layout(width)];
+                  let mut ids=std::collections::BTreeSet::new();
+                  assert_eq!(s.controls.len(),12);
+                  for (id,_) in s.controls {assert!(ids.insert(id),"duplicate shell control {id}");}
+                  for (tab,p) in Tab::ALL.into_iter().zip(pages) {
+                      assert!(p.total>0);
+                      for (id,_) in p.controls {assert!(ids.insert(id),"duplicated {id} on {tab:?}");}
+                  }
+                  assert_eq!(ids.len(),71,"missing control at {w}x{h}");
+                  for id in [2166,2163,2161,2170,2171,2172,2173,2174] {assert!(ids.contains(&id));}
+                  println!("{w}x{h}: 71 unique native IDs; scroll content and shell separated");
+              }
+          }
+          EOF
+          rustc --edition=2021 --test v13-layout-qa.rs -o v13-layout-qa.exe
+          ./v13-layout-qa.exe --nocapture
