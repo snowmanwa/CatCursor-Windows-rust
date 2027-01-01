@@ -215,7 +215,7 @@ fn tail_pose(base:&[f64;70],coat:u8,t:f64)->[f64;70]{
  q[8]+=(-5.-base[8])*curved;q[9]+=(24.-base[9])*curved;q[10]+=(-12.-base[10])*curved;
  q[12]+=(6.-base[12])*curved;q[13]+=(26.-base[13])*curved;q[14]+=(10.-base[14])*curved;
  q[11]-=0.15*curved;q[15]+=0.18*curved;
- q[16]+=7.*curved;q[17]-=11.*press;q[18]-=5.*press;
+ q[16]+=7.*curved;q[17]-=17.*press;q[18]-=5.*press;
  q[19]+=1.35*engaged;q[20]+=0.48*press;q[21]-=0.10*curved;
  q[50]+=0.42*engaged;
  // Actual 52-unit, 12-segment tail: curve around the right flank rather than
@@ -225,6 +225,9 @@ fn tail_pose(base:&[f64;70],coat:u8,t:f64)->[f64;70]{
  for (i,target) in tail.into_iter().enumerate(){q[42+i]+=(target-base[42+i])*curved;}
  let flick=(t*TAU*5.).sin()*(1.-held)*engaged;
  q[43]+=0.24*flick;q[46]+=0.12*flick;q[47]+=TAU*t*(1.-held);
+ // The final press uses the existing tail ground constraint: on the held
+ // pose the real terminal sphere settles at floor height.
+ q[42]+=(-0.52-q[42])*held;q[44]+=(-0.64-q[44])*held;
  // Walk the turn, with at least one diagonal pair planted at all times.
  let g=((t-0.16)/0.46).clamp(0.,1.);
  let steps=bell(t,0.16,0.37,0.62);
@@ -239,6 +242,13 @@ fn tail_pose(base:&[f64;70],coat:u8,t:f64)->[f64;70]{
  // End the turn before the test pounce: near front paw presses the tail's
  // actual terminal sphere, not an arbitrary painted tip.
  let mut p=crate::pose::Pose::default();crate::pose::array_to_pose(&q,&mut p);
+ let first=re::solveSkeleton(&p,&spec,None);
+ let tail_tip=first.tail[(spec.tailN.round()as usize).clamp(1,12)];
+ let toward=inverse_vector(&first.F,tail_tip-first.head);
+ let yaw=toward.x.atan2(toward.z).clamp(-1.95,1.95);
+ let pitch=(-toward.y).atan2(toward.x.hypot(toward.z)).clamp(-0.35,0.78);
+ q[19]+=(yaw-q[19])*held;q[20]+=(pitch-q[20])*held;
+ crate::pose::array_to_pose(&q,&mut p);
  let old=p.legFL;let sk=re::solveSkeleton(&p,&spec,None);
  let tip=sk.tail[(spec.tailN.round()as usize).clamp(1,12)];
  let n=v3(0.,1.,0.);let point=tip+n*(sk.tr(spec.tailN)*sk.F.sq);
@@ -322,7 +332,7 @@ fn groom_contact(q:&[f64;70],spec:&AnimalSpec,t:f64)->serde_json::Value{
  #[test] fn tail_terminal_contact_is_real_before_release(){
   crate::initialize_asset_runtime().unwrap();let spec=crate::animals_gen::skin_at(0).unwrap().spec;
   let id=crate::clip_index::sprite_id(0,crate::clip_index::Clip::NkIdle,0.85,0.5);let base=crate::rig_render::LiveRig::gait_pose(id).unwrap();
-  for i in 35..=39{let t=i as f64/47.;let q=pose(&base,0,Action::TailChase,t).unwrap();let proof=tail_contact(&q,&spec);assert!(proof["gap"].as_f64().unwrap()<0.8&&proof["tangent_plane_clearance"].as_f64().unwrap()>=-0.1&&proof["leg_reach_ratio"].as_f64().unwrap()<1.35,"frame {i}: {proof}");}
+  for i in 35..=39{let t=i as f64/47.;let q=pose(&base,0,Action::TailChase,t).unwrap();let proof=tail_contact(&q,&spec);assert!(proof["gap"].as_f64().unwrap()<0.8&&proof["tangent_plane_clearance"].as_f64().unwrap()>=-0.1&&proof["leg_reach_ratio"].as_f64().unwrap()<1.35&&proof["tail_tip"][1].as_f64().unwrap()<4.0,"frame {i}: {proof}");}
  }
  #[cfg(windows)]
  fn tongue_pixels(frame:&crate::render::Frame,proof:&serde_json::Value,scale:f64)->usize{
