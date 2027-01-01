@@ -1,0 +1,21 @@
+name: Research-only analytic trajectory and foot clocks
+on:
+  push:
+    branches: [qa/v14-natural-trajectory]
+permissions:
+  contents: read
+jobs:
+  pure:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 'f28e03ce3438cd72a987bed1855afc8505c0d105'
+      - name: Compile and run standalone physical trajectory tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 'f28e03ce3438cd72a987bed1855afc8505c0d105'
+          rustc --version
+          rustc --edition=2021 --test -O src/fun_trajectory.rs -o /tmp/natural-trajectory-test
+          /tmp/natural-trajectory-test --nocapture
