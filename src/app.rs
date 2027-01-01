@@ -30,6 +30,24 @@ impl SaveDebounce{
  fn complete(&mut self,saved:bool){self.deadline=None;self.failed=!saved;}
  fn cap_wait(&self,now:f64,wait:Option<Duration>)->Option<Duration>{match self.deadline{Some(d)=>{let until=Duration::from_secs_f64((d-now).max(0.001));Some(wait.map_or(until,|w|w.min(until)))},None=>wait}}
 }
+// The selected appearance is durable, but native substitutions are suspended
+// while manually paused, fullscreen-quiet, or holding the pet.
+fn effective_pointer(pointer:PointerMode,inactive:bool,dragging:bool)->PointerMode{
+ if inactive||dragging{PointerMode::System}else{pointer}
+}
+// Pure, localized explanation for the explicit selection path. Pause,
+// resume and display repair must never open this informational dialog.
+fn theme_limit_note(english:bool,installed:u32,skipped:u32,animated:u32)->Option<String>{
+ const ZH:[&str;17]=["正常选择","链接选择","忙碌","后台运行","不可用","精确选择","文本选择","帮助选择","手写","备用选择","上下调整","左右调整","对角调整↘","对角调整↗","移动","位置选择","人员选择"];
+ const EN:[&str;17]=["Normal","Link","Busy","Working in background","Unavailable","Precision","Text","Help","Handwriting","Alternate select","Vertical resize","Horizontal resize","Diagonal NW-SE","Diagonal NE-SW","Move","Location","Person"];
+ let names=if english{&EN}else{&ZH};
+ let list=|mask:u32|names.iter().enumerate().filter_map(|(i,n)|(mask&(1u32<<i)!=0).then_some(*n)).collect::<Vec<_>>().join(if english{", "}else{"、"});
+ let mut parts=Vec::new();
+ if skipped!=0{parts.push(format!("{}{}",if english{"Windows pointers retained: "}else{"以下角色继续使用 Windows 指针："},list(skipped)));}
+ let static_roles=((1u32<<2)|(1u32<<3))&installed&!animated;
+ if static_roles!=0{parts.push(format!("{}{}",if english{"Static cat pointers used: "}else{"以下角色使用静态猫系指针："},list(static_roles)));}
+ if parts.is_empty(){None}else{Some(parts.join("\n"))}
+}
 fn appearance_action(a:SettingAction)->bool{matches!(a,SettingAction::Coat(_)|SettingAction::Size(_)|SettingAction::Opacity(_)|SettingAction::Pointer(_))}
 fn cap_timeout(wait:Option<Duration>,pending:Option<Duration>)->Option<Duration>{match (wait,pending){(Some(a),Some(b))=>Some(a.min(b)),(Some(a),None)|(None,Some(a))=>Some(a),(None,None)=>None}}
 fn fade_maintenance_deadline(render:Option<f64>,fade:Option<f64>)->Option<f64>{if fade.zip(render).is_some_and(|(d,r)|r<=d+0.008){None}else{fade}}
@@ -80,7 +98,35 @@ impl App{
  fn hint(&self)->String{if self.quiet{return if self.paused{self.tr("全屏静默；退出后保持手动暂停。","Fullscreen quiet; manual pause remains after leaving.")}else{self.tr("全屏/游戏自动静默中","Auto-quiet in fullscreen/game")}.into()}match self.bake.state{1=>format!("{} {}/{} ({}%)",self.tr("本地烘焙","Local baking"),self.bake.done,self.bake.total,if self.bake.total>0{100*self.bake.done/self.bake.total}else{0}),2=>self.tr("本地缓存已就绪","Local cache ready").into(),3=>self.tr("烘焙失败，使用实时渲染","Baking failed; using live rendering").into(),_=>String::new()}}
  fn refresh_dialog(&mut self){if self.dialog.is_some(){let hint=self.hint();let startup=startup_state();let fps=if self.inactive()||self.sleeping{None}else{self.measured_fps};let elapsed=host::now()-self.start;if let Some(d)=self.dialog.as_mut(){d.refresh(&self.settings,self.paused,startup,&hint);d.set_save_failed(self.save_debounce.failed);d.set_status(fps,elapsed,self.quiet);}}}
  fn open_dialog(&mut self){if let Some(d)=self.dialog.as_ref().filter(|d|d.is_open()){d.focus();return}let hint=self.hint();match SettingsDialog::open(HINSTANCE(self.host.instance),HWND(self.host.control),&self.settings,self.paused,startup_state(),&hint){Ok(d)=>{self.dialog=Some(d);self.refresh_dialog();},Err(e)=>host::message(&format!("Settings: {e}"))}}
- fn apply_pointer(&mut self,force:bool){if self.mode.benchmark(){return}let laser=!self.inactive()&&!self.input.dragging&&self.settings.pointer==PointerMode::Laser;if let Err(e)=self.cursor.apply(laser,self.settings.shapes,force){self.settings.pointer=PointerMode::System;let _=self.cursor.restore();host::message(&format!("Pointer unchanged or restored. {e}"));}if self.inactive()||self.input.dragging||self.settings.pointer!=PointerMode::SystemDot{self.dot.hide()}}
+ fn apply_pointer(&mut self,force:bool){
+  if self.mode.benchmark(){return}
+  let mode=effective_pointer(self.settings.pointer,self.inactive(),self.input.dragging);
+  let theme_related=mode==PointerMode::Theme||self.cursor.theme_installed();
+  let result=if mode==PointerMode::Theme{self.cursor.apply_theme(true,force)}else{self.cursor.apply(mode==PointerMode::Laser,self.settings.shapes,force)};
+  if let Err(e)=result{
+   self.settings.pointer=PointerMode::System;
+   let restored=self.cursor.restore();
+   if theme_related{
+    // A failed theme must not be reinstalled at the next resume/start.
+    // Live settings will save immediately; other events use the existing
+    // persistence deadline, including the final flush on exit.
+    self.save_debounce.defer(host::now());
+    if let Err(restore)=restored{
+     // Never block on a modal error with a potentially half-installed
+     // global cursor scheme. Exit while the recovery event is still armed.
+     self.dot.hide();self.quit=true;
+     // If the failure happened during a render/monitor transition rather
+     // than a queued command, wake the message wait immediately.
+     unsafe{host::PostMessageW(self.host.control,0x10,0,0);}
+     eprintln!("Theme pointer restore failed; recovery remains armed: {e}; {restore}");
+     return;
+    }
+   }
+   if theme_related{host::message(&format!("{} {e}",self.tr("指针切换失败，已恢复系统指针。","Pointer change failed; system pointers restored.")));}
+   else{host::message(&format!("Pointer unchanged or restored. {e}"));}
+  }
+  if self.inactive()||self.input.dragging||self.settings.pointer!=PointerMode::SystemDot{self.dot.hide()}
+ }
  fn inactive(&self)->bool{self.paused||self.quiet}
  fn poll_update(&mut self){
   if self.mode.benchmark()||self.quiet||self.dialog.as_ref().is_some_and(|d|d.is_open()){return;}
@@ -100,7 +146,15 @@ impl App{
  }
  fn hz(&self)->u32{desktop_policy::effective_hz(self.settings.rate,self.display_hz,self.scheduler.high_resolution())}
  fn interval(&self)->f64{1./f64::from(self.hz())}
- fn refresh_rate(&mut self,force:bool){let key=self.pet.screen_key().filter(|&k|k!=0).unwrap_or_else(||host::cursor_pos().map(desktop_policy::monitor_at).unwrap_or(0));if !force&&key==self.rate_monitor{return;}let old_hz=self.hz();self.rate_monitor=key;self.display_hz=desktop_policy::query_monitor_hz(key);let hz=self.hz();self.pet.set_cap_hz(hz);if hz!=old_hz&&!self.sleeping&&!self.inactive(){self.next=self.last+1./f64::from(hz);}}
+ fn refresh_rate(&mut self,force:bool){
+  let key=self.pet.screen_key().filter(|&k|k!=0).unwrap_or_else(||host::cursor_pos().map(desktop_policy::monitor_at).unwrap_or(0));if !force&&key==self.rate_monitor{return;}
+  // Reuse the established monitor transition; do not add a pointer timer.
+  // Startup, periodic force checks, and display/resume keep their existing
+  // ordering. The install layer returns immediately at the same size.
+  let theme_monitor_changed=!force&&key!=0&&self.rate_monitor!=0&&key!=self.rate_monitor&&effective_pointer(self.settings.pointer,self.inactive(),self.input.dragging)==PointerMode::Theme;
+  let old_hz=self.hz();self.rate_monitor=key;self.display_hz=desktop_policy::query_monitor_hz(key);let hz=self.hz();self.pet.set_cap_hz(hz);if hz!=old_hz&&!self.sleeping&&!self.inactive(){self.next=self.last+1./f64::from(hz);}
+  if theme_monitor_changed{self.apply_pointer(false);}
+ }
  fn refresh_status(&mut self){if self.paused{self.tooltip(self.tr("已暂停","Paused"));}else if self.quiet{self.tooltip(self.tr("全屏/游戏静默","Fullscreen quiet"));}else{self.tooltip(self.tr("运行中","Active"));}self.refresh_dialog();}
  // Both inactive states suppress all pet interaction and native cursor replacement.
  fn suspend(&mut self,t:f64){self.input_screen=None;self.measured_fps=None;self.input.set_paused(true);self.pet.drag(false,t);let _=host::listen(false);self.pet.cancel_bake();self.bake=BakeStatus::default();self.pet.hide();self.dot.hide();self.pet.stop();self.pet.reset();self.pet.clear();self.pet.release_render_resources();self.sleep_reclaim_at=None;self.scheduler.disarm();if let Err(e)=self.cursor.restore(){self.quit=true;host::message(&format!("Could not restore the system pointer; exiting safely: {e}"));}}
@@ -150,6 +204,14 @@ impl App{
   self.dirty=true;
   if matches!(a,SettingAction::Opacity(_)){self.save_debounce.defer(host::now());}
   else{self.persist_settings(old.updates);}
+  if matches!(a,SettingAction::Pointer(PointerMode::Theme))&&self.settings.pointer==PointerMode::Theme{
+   if let Some(status)=self.cursor.theme_status(){
+    if let Some(message)=theme_limit_note(self.settings.english,status.installed_roles,status.skipped_roles,status.animated_roles){
+     let text=host::wide(&message);let title=host::wide(self.tr("猫系指针","Cat theme"));
+     unsafe{host::MessageBoxW(self.host.control,text.as_ptr(),title.as_ptr(),0x40);}
+    }
+   }
+  }
   // Report actual state to the UI, including the recovery-to-System cursor path.
   self.settings==new
  }
@@ -366,7 +428,23 @@ pub fn entry()->i32{
    assert_eq!(fade_maintenance_deadline(Some(1.02),Some(1.)),Some(1.));
    assert_eq!(fade_maintenance_deadline(Some(1.02),None),None);
   }
-  #[test]fn only_four_appearance_actions(){
+  #[test]fn pointer_modes_suspend_without_changing_the_selected_setting(){
+  for mode in [PointerMode::Laser,PointerMode::System,PointerMode::SystemDot,PointerMode::Theme]{
+   assert_eq!(effective_pointer(mode,false,false),mode);
+   for (inactive,dragging) in [(true,false),(false,true),(true,true)]{
+    assert_eq!(effective_pointer(mode,inactive,dragging),PointerMode::System);
+   }
+  }
+  assert!(appearance_action(SettingAction::Pointer(PointerMode::Theme)));
+ }
+ #[test]fn theme_fallback_explains_only_the_actual_roles(){
+  const ALL:u32=(1<<17)-1;const ANIM:u32=(1<<2)|(1<<3);
+  assert_eq!(theme_limit_note(false,ALL,0,ANIM),None);
+  let skipped=1<<15;let note=theme_limit_note(false,ALL&!skipped,skipped,1<<2).unwrap();
+  assert_eq!(note,"以下角色继续使用 Windows 指针：位置选择\n以下角色使用静态猫系指针：后台运行");
+  assert_eq!(theme_limit_note(true,ALL&!ANIM,ANIM,0).unwrap(),"Windows pointers retained: Busy, Working in background");
+ }
+ #[test]fn only_four_appearance_actions(){
   assert!(appearance_action(SettingAction::Coat(0)));assert!(appearance_action(SettingAction::Size(55)));
   assert!(appearance_action(SettingAction::Opacity(50)));assert!(appearance_action(SettingAction::Pointer(PointerMode::System)));
   assert!(!appearance_action(SettingAction::Pause));assert!(!appearance_action(SettingAction::Startup(true)));
