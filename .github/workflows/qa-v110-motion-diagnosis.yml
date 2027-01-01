@@ -1,0 +1,50 @@
+name: v1.1 exact classic motion hot-path diagnostic (QA only)
+on:
+  push:
+    branches: ['qa/v1.1-motion-hotpath-diagnosis']
+    paths: ['.github/workflows/qa-v110-motion-diagnosis.yml']
+permissions: {contents: read}
+jobs:
+  hotpath:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest,windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {fetch-depth: 0,persist-credentials: false}
+      - name: Use exact old and candidate source; add temporary test harness only
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --name-only 11056dbcf44afa170282252aeef05b3f3ab19111 HEAD
+          test "$(git diff --name-only 11056dbcf44afa170282252aeef05b3f3ab19111 HEAD | wc -l)" -eq 2
+          git diff --exit-code 11056dbcf44afa170282252aeef05b3f3ab19111 -- src assets resources Cargo.toml Cargo.lock installer
+          mkdir src/v110_old_motion
+          for p in motion.rs motion_rest.rs gait_envelope.rs; do
+            git show aa30219070d7bbafbfde1538c5f12e438d423ff0:src/$p > src/v110_old_motion/$p
+          done
+          cp qa/v110/diagnostic-motion.rs src/perf_motion_diagnosis.rs
+          printf '\n#[cfg(test)] #[path="v110_old_motion/motion.rs"] mod v110_old_motion;\n#[cfg(test)] mod perf_motion_diagnosis;\n' >> src/main.rs
+          rustc -vV
+      - name: Paired same-process pure motion trace and timing (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --release --bin CatCursorRust perf_motion_diagnosis::motion_hotpath_diagnosis -- --exact --nocapture --test-threads=1 2>&1 | tee motion-diagnosis.log
+      - name: Paired same-process pure motion trace and timing (Windows MSVC x64)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          ./qa/v092/init-msvc.ps1 -TargetArch x64
+          cargo test --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust perf_motion_diagnosis::motion_hotpath_diagnosis -- --exact --nocapture --test-threads=1 2>&1 | Tee-Object motion-diagnosis.log
+          if($LASTEXITCODE -ne 0){throw 'diagnostic compile or exact trace failed'}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v110-motion-hotpath-${{ matrix.os }}
+          path: motion-diagnosis.log
