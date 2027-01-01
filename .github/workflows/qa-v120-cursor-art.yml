@@ -34,6 +34,13 @@ jobs:
           New-Item -ItemType Directory proof|Out-Null
           rustc "+$toolchain" -vV | Tee-Object proof/toolchain.txt
           if($LASTEXITCODE -ne 0){throw 'Rust compiler unavailable'}
+          # Git for Windows checkout converts LF to CRLF. Check committed blob first;
+          # normalize only the proven line-ending conversion before comparing byte hashes.
+          $blob=(git rev-parse HEAD:src/cursor_theme_art.rs).Trim()
+          if($LASTEXITCODE -ne 0 -or $blob -ne 'b5bbf92090effedcf88d30802760903f314db7cf'){throw "Unexpected committed art blob: $blob"}
+          $art=(Resolve-Path src/cursor_theme_art.rs).Path
+          $text=[IO.File]::ReadAllText($art,[Text.Encoding]::UTF8)
+          [IO.File]::WriteAllText($art,$text.Replace("`r`n","`n"),[Text.UTF8Encoding]::new($false))
           $sha=(Get-FileHash src/cursor_theme_art.rs -Algorithm SHA256).Hash.ToLowerInvariant()
           if($sha -ne 'f70b090c8bea13199cc5a1dd1280e6949e05017c9fd687c1ca8313c158ece581'){throw "Source digest differs: $sha"}
           rustc "+$toolchain" --edition 2021 --target $env:TARGET -O --test src/cursor_theme_art.rs -o proof/art-tests.exe
