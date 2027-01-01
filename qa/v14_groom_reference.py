@@ -19,13 +19,22 @@ def compose_gif(p,out,label):
   b.paste(im,(0,0),im)
   ImageDraw.Draw(b).text((8,im.height+7),label,fill='#1a2934')
   frames.append(b)
+ # GIF delays are multiples of 10 ms. Quantize cumulative timestamps,
+ # not each 33ms frame (which systematically sped up the old preview).
  if 'seconds' in m[0]:
-  d=[round(max(0.012,m[i+1]['seconds']-m[i]['seconds'])*1000) for i in range(len(m)-1)];d.append(d[-1] if d else 33)
- else:d=round(m[0]['duration_seconds']*1000/len(m))
+  ts=[r['seconds'] for r in m]
+  interval=ts[-1]-ts[-2] if len(ts)>1 else 1/30
+  ends=ts+[ts[-1]+interval]
+ else:
+  ts=[r['progress']*r['duration_seconds'] for r in m]
+  interval=ts[-1]-ts[-2] if len(ts)>1 else 1/30
+  ends=ts+[ts[-1]+interval]
+ d=[max(10,10*(round(ends[i+1]*100)-round(ends[i]*100))) for i in range(len(frames))]
+ print(out, len(frames), 'native samples; exact GIF time ms',sum(d))
  frames[0].save(out,save_all=True,append_images=frames[1:],duration=d,loop=0,disposal=2)
 if (pose/'manifest.json').exists():
  m,images,box=load(pose)
- compose_gif(pose,pose/'groom-seated-pose.gif','Native seated pose | fixed render origin')
+ compose_gif(pose,pose/'groom-seated-pose.gif','Native seated pose | relaxed 5.9 s')
  # Eight original render samples across both lick-wipe cycles. Whole body
  # fixed crop, allowing support, rump and forearm motion to be judged.
  desired=[(.12,'Sit / tuck back feet'),(.27,'Lick wrist 1'),(.40,'Wash eye / ear 1'),(.47,'Paw leaves face'),(.57,'Lick wrist 2'),(.70,'Wash eye / ear 2'),(.83,'Lower paw'),(.94,'Rise')]
@@ -58,4 +67,4 @@ if (pose/'manifest.json').exists():
   d.text((X+8,Y+285),f"Beat {v['cycle']+1} | {v['phase']} | gap {v['gap']:.2f}",fill='#1a2934')
  detail.save(pose/'groom-contact-wipe-detail.png')
 if (world/'manifest.json').exists():
- compose_gif(world,world.parent/'groom-actual-world.gif','Native actual world anchor | seated wash')
+ compose_gif(world,world.parent/'groom-actual-world.gif','Native 30 Hz preview | seated wash, 5.9 s')

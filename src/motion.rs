@@ -651,7 +651,20 @@ mod v14_native_fun_motion_qa{
   assert!(max_drift<=3.0,"seated root slid {max_drift} physical px");
   assert!(hashes.len()>60,"missing independent native facial/limb motion");
   export.finish();
-  println!("GROOM_REFERENCE actual planner start={start:.3}; native frames={frames}; max root drift={max_drift:.3}px; distinct native BGRA={}",hashes.len());
+  // The new longer duration is still the same production state machine;
+  // completion must actually leave its transient action and return to follow.
+  let q=tick(&mut m,&mut f,p,start+duration+1./60.);
+  assert!(m.fun.is_none(),"groom retained after exact duration");
+  verify_real_clearance(&q,p);
+  // Real input interrupts the slowed action immediately, not after 5.9 s.
+  let mut m2=Motion::default();let mut f2=FrameCache::new();
+  quiet(&mut m2,&mut f2,p);m2.set_fun_actions(true);
+  assert!(m2.request_fun_action_at(FunAction::Groom,1.,p));
+  let _=tick(&mut m2,&mut f2,p,1.);
+  let moved=(p.0+12,p.1);let q=tick(&mut m2,&mut f2,moved,1.+1./60.);
+  assert!(m2.fun.is_none(),"user movement did not interrupt grooming");
+  verify_real_clearance(&q,moved);
+  println!("GROOM_REFERENCE actual planner start={start:.3}; duration={duration:.3}; native frames={frames}; max root drift={max_drift:.3}px; distinct native BGRA={}; returned and input-canceled",hashes.len());
  }
 
 }
