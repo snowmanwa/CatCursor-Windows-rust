@@ -23,9 +23,12 @@ use std::{mem::size_of,ptr::{null_mut,copy_nonoverlapping},rc::Rc};
  fn CreateCompatibleDC(dc:H)->H;fn DeleteDC(dc:H)->i32;fn SelectObject(dc:H,o:H)->H;fn DeleteObject(o:H)->i32;
  fn CreateDIBSection(dc:H,info:*const BitmapInfo,usage:u32,bits:*mut H,section:H,offset:u32)->H;
 }
-struct Layer{hwnd:H,dc:H,bitmap:H,old:H,bits:H,width:u32,height:u32,bitmap_scale:Option<u64>,frame:Option<(u32,u64,u32,u32)>,shown:bool,last:Option<(i32,i32,u8)>,base_alpha:Option<u8>,shown_crop:Option<(u32,u32)>,#[cfg(test)] allocations:u64}
+#[derive(Default,Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) struct PresentStats{pub full:u64,pub moved:u64,pub unchanged:u64,pub move_fallback:u64}
+impl PresentStats{fn combined(self,other:Self)->Self{Self{full:self.full.saturating_add(other.full),moved:self.moved.saturating_add(other.moved),unchanged:self.unchanged.saturating_add(other.unchanged),move_fallback:self.move_fallback.saturating_add(other.move_fallback)}}}
+struct Layer{hwnd:H,dc:H,bitmap:H,old:H,bits:H,width:u32,height:u32,bitmap_scale:Option<u64>,frame:Option<(u32,u64,u32,u32,i32,i32)>,shown:bool,last:Option<(i32,i32,u8)>,base_alpha:Option<u8>,shown_crop:Option<(u32,u32)>,present:PresentStats,#[cfg(test)] allocations:u64,#[cfg(test)] force_full_for_test:bool,#[cfg(test)] force_move_failure:bool}
 impl Layer{
- fn new(hwnd:H)->Result<Self,String>{let dc=unsafe{CreateCompatibleDC(null_mut())};if dc.is_null(){return Err(host::err("pet DC"))}Ok(Self{hwnd,dc,bitmap:null_mut(),old:null_mut(),bits:null_mut(),width:0,height:0,bitmap_scale:None,frame:None,shown:false,last:None,base_alpha:None,shown_crop:None,#[cfg(test)] allocations:0})}
+ fn new(hwnd:H)->Result<Self,String>{let dc=unsafe{CreateCompatibleDC(null_mut())};if dc.is_null(){return Err(host::err("pet DC"))}Ok(Self{hwnd,dc,bitmap:null_mut(),old:null_mut(),bits:null_mut(),width:0,height:0,bitmap_scale:None,frame:None,shown:false,last:None,base_alpha:None,shown_crop:None,present:PresentStats::default(),#[cfg(test)] allocations:0,#[cfg(test)] force_full_for_test:false,#[cfg(test)] force_move_failure:false})}
  fn clear_bitmap(&mut self){unsafe{if !self.old.is_null(){SelectObject(self.dc,self.old);}if !self.bitmap.is_null(){DeleteObject(self.bitmap);}}self.old=null_mut();self.bitmap=null_mut();self.bits=null_mut();self.width=0;self.height=0;self.bitmap_scale=None;self.frame=None;self.last=None;self.base_alpha=None;self.shown_crop=None;}
  fn bitmap(&mut self,width:u32,height:u32,scale:u64,exact:bool)->Result<(),String>{
   let previous=(self.bitmap_scale==Some(scale)&&!self.bits.is_null()).then_some((self.width,self.height));
@@ -43,7 +46,7 @@ impl Layer{
  // Const tracking specializes the ordinary path: no fade multiplication,
  // bookkeeping or optional metadata writes when interactions are off.
  fn show_impl<const TRACK:bool>(&mut self,d:&Draw,exact:bool,alpha:u8)->Result<(),String>{let f=&d.frame;let needed=(f.width as usize).checked_mul(f.height as usize).and_then(|v|v.checked_mul(4)).ok_or("pet frame overflow")?;if f.pixels.len()!=needed||!d.x.is_finite()||!d.y.is_finite(){return Err("bad pet frame".into())}
-  self.bitmap(f.width,f.height,d.scale.to_bits(),exact)?;let key=(d.id,d.scale.to_bits(),f.width,f.height);let changed=d.transient||self.frame!=Some(key);
+  self.bitmap(f.width,f.height,d.scale.to_bits(),exact)?;let key=(d.id,d.scale.to_bits(),f.width,f.height,f.x,f.y);let changed=d.transient||self.frame!=Some(key);
   if changed{
     // A top-down 32-bit DIB's row pitch is its allocated width × 4.
     // Only the visible crop is submitted; ULW psize below is never the
@@ -52,9 +55,32 @@ impl Layer{
     unsafe{if row==pitch{copy_nonoverlapping(f.pixels.as_ptr(),self.bits.cast::<u8>(),needed);}else{for y in 0..f.height as usize{copy_nonoverlapping(f.pixels.as_ptr().add(y*row),self.bits.cast::<u8>().add(y*pitch),row);}}}
     self.frame=if d.transient{None}else{Some(key)};
    }
-  let dst=((d.x.round() as i32).saturating_add(f.x),(d.y.round() as i32).saturating_add(f.y),alpha);if TRACK{self.base_alpha=Some(d.alpha);self.shown_crop=Some((f.width,f.height));}if !changed&&self.last==Some(dst)&&self.shown&&host::is_visible(self.hwnd){return Ok(())}
+  let dst=((d.x.round() as i32).saturating_add(f.x),(d.y.round() as i32).saturating_add(f.y),alpha);if TRACK{self.base_alpha=Some(d.alpha);self.shown_crop=Some((f.width,f.height));}
+  // Existing visible layered-window pixels and identical crop/alpha: a pure
+  // translation is not a new image. Avoid asking the compositor to import the
+  // same DIB merely for position. Any uncertainty, hide/reset, transient
+  // pose, alpha/crop/scale change or failed move still uses the full ULW path.
+  if !changed&&self.shown&&host::is_visible(self.hwnd){
+   if self.last==Some(dst){self.present.unchanged=self.present.unchanged.saturating_add(1);return Ok(())}
+   if !self.bitmap.is_null()&&!self.bits.is_null()&&self.last.is_some_and(|(_,_,a)|a==alpha)&&self.position_only_enabled(){
+    if self.move_existing(dst.0,dst.1){
+     self.last=Some(dst);self.present.moved=self.present.moved.saturating_add(1);return Ok(())
+    }
+    self.present.move_fallback=self.present.move_fallback.saturating_add(1);
+   }
+  }
   let pos=Point{x:dst.0,y:dst.1};let size=Size{w:f.width as i32,h:f.height as i32};let src=Point::default();let blend=Blend{op:0,flags:0,alpha,format:1};
-  if unsafe{UpdateLayeredWindow(self.hwnd,null_mut(),&pos,&size,self.dc,&src,0,&blend,2)}==0{return Err(host::err("pet layered update"))}if !self.shown||!host::is_visible(self.hwnd){unsafe{host::ShowWindow(self.hwnd,4);}}self.shown=true;self.last=Some(dst);Ok(())
+  if unsafe{UpdateLayeredWindow(self.hwnd,null_mut(),&pos,&size,self.dc,&src,0,&blend,2)}==0{return Err(host::err("pet layered update"))}
+  self.present.full=self.present.full.saturating_add(1);if !self.shown||!host::is_visible(self.hwnd){unsafe{host::ShowWindow(self.hwnd,4);}}self.shown=true;self.last=Some(dst);Ok(())
+ }
+ fn position_only_enabled(&self)->bool{
+  #[cfg(test)] if self.force_full_for_test{return false;}
+  true
+ }
+ fn move_existing(&mut self,x:i32,y:i32)->bool{
+  #[cfg(test)] if self.force_move_failure{return false;}
+  // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER.
+  unsafe{SetWindowPos(self.hwnd,null_mut(),x,y,0,0,0x0001|0x0004|0x0010|0x0200)!=0}
  }
  // Re-submit the existing crop/DIB and original base alpha only. No Motion, cache,
  // raster decode, allocation or pixel copy is involved in a text-only transition.
@@ -62,7 +88,7 @@ impl Layer{
   let (Some((x,y,last)),Some(base),Some((w,h)))=(self.last,self.base_alpha,self.shown_crop)else{return Ok(())};
   let alpha=fade.alpha(base);if alpha==last||!self.shown||self.bits.is_null()||!host::is_visible(self.hwnd){return Ok(())}
   let pos=Point{x,y};let size=Size{w:w as i32,h:h as i32};let src=Point::default();let blend=Blend{op:0,flags:0,alpha,format:1};
-  if unsafe{UpdateLayeredWindow(self.hwnd,null_mut(),&pos,&size,self.dc,&src,0,&blend,2)}==0{return Err(host::err("pet layered alpha update"))}self.last=Some((x,y,alpha));Ok(())
+  if unsafe{UpdateLayeredWindow(self.hwnd,null_mut(),&pos,&size,self.dc,&src,0,&blend,2)}==0{return Err(host::err("pet layered alpha update"))}self.present.full=self.present.full.saturating_add(1);self.last=Some((x,y,alpha));Ok(())
  }
  fn forget_fade(&mut self){self.base_alpha=None;self.shown_crop=None;}
  fn hide(&mut self){if self.shown{unsafe{host::ShowWindow(self.hwnd,0);}}self.shown=false;self.last=None;if self.base_alpha.is_some(){self.forget_fade();}}
@@ -151,6 +177,7 @@ impl Pet{
  pub fn rest_observed(&self)->bool{self.motion.rest_observed()}
  pub fn deep_sleep(&self)->bool{self.motion.deep_sleep()}
  pub fn diagnostic_cache(&self)->(usize,usize){self.cache.diagnostic_cache()}
+ pub(crate) fn diagnostic_present(&self)->PresentStats{self.cat.present.combined(self.yarn.present)}
  pub fn state(&self)->PetState{PetState{x:self.motion.last.0,y:self.motion.last.1,drag:self.motion.drag as i32,dpi:self.motion.dpi}}
  pub fn set_audible(&mut self,value:bool){if self.audible&&!value{self.stop();}self.audible=value;}
  pub fn preview_sound(&mut self,coat:u8,t:f64){if coat<15&&self.settings.sounds&&self.audible{self.audio.call(coat,true,t,true);}}
@@ -184,6 +211,61 @@ mod dib_native_tests{
    h.update(actual);
   }
   format!("{:x}",h.finalize())
+ }
+ #[test]
+ fn native_position_only_exact_crop_alpha_hidden_transient_and_failure(){
+  let _pack=crate::initialize_asset_runtime().unwrap();
+  let host=host::Host::new(true).unwrap();
+  let mut reference=Layer::new(host.cat).unwrap();reference.force_full_for_test=true;
+  let mut candidate=Layer::new(host.yarn).unwrap();
+  let mut session=RenderSession::new().unwrap();
+  let mut samples=0usize;
+  let mut digest=Sha256::new();
+  // Exercise actual official-pack silhouettes including odd sizes, five
+  // native DPI factors, several species; no generated replacement assets.
+  for coat in [0,7,14]{for size in [55u16,78,116]{for dpi in [1.,1.25,1.5,1.75,2.]{
+   let scale=dpi*f64::from(size)/200.;
+   let id=render::sprite_id(coat,Clip::Sit,-0.7853981633974483,0.27);
+   let f=Rc::new(session.render(id,scale).unwrap());
+   let mut d=Draw{id,scale,frame:f,x:310.25,y:290.75,alpha:177,transient:false};
+   reference.show(&d,false).unwrap();candidate.show(&d,false).unwrap();let alloc=candidate.allocations;
+   for i in 1..=6{
+    d.x=310.25+f64::from(i*3);d.y=290.75-f64::from(i*2);
+    let moves=candidate.present.moved;let full=candidate.present.full;
+    reference.show(&d,false).unwrap();candidate.show(&d,false).unwrap();
+    assert_eq!(candidate.present.moved,moves+1);assert_eq!(candidate.present.full,full);
+    assert_eq!(candidate.allocations,alloc);
+    let a=actual_visible_sha(&reference,&d);let b=actual_visible_sha(&candidate,&d);
+    assert_eq!(a,b,"native position/source mismatch coat={coat} size={size} dpi={dpi} move={i}");
+    digest.update(a.as_bytes());samples+=1;
+   }
+   let unchanged=candidate.present.unchanged;candidate.show(&d,false).unwrap();
+   assert_eq!(candidate.present.unchanged,unchanged+1);
+   d.alpha=95;d.x+=2.;let full=candidate.present.full;
+   reference.show(&d,false).unwrap();candidate.show(&d,false).unwrap();assert_eq!(candidate.present.full,full+1);
+   assert_eq!(actual_visible_sha(&reference,&d),actual_visible_sha(&candidate,&d));
+  }}}
+  let mut d=Draw{id:91,scale:0.39,frame:Rc::new(Frame::from_pixels(5,7,-2,-3,vec![20;5*7*4]).unwrap()),x:340.,y:290.,alpha:132,transient:false};
+  reference.show(&d,true).unwrap();candidate.show(&d,true).unwrap();
+  let mut full=candidate.present.full;
+  d.frame=Rc::new(Frame::from_pixels(5,7,-1,-3,vec![20;5*7*4]).unwrap());
+  reference.show(&d,true).unwrap();candidate.show(&d,true).unwrap();full+=1;assert_eq!(candidate.present.full,full);
+  assert_eq!(actual_visible_sha(&reference,&d),actual_visible_sha(&candidate,&d));
+  d.transient=true;d.x+=11.;reference.show(&d,true).unwrap();candidate.show(&d,true).unwrap();full+=1;assert_eq!(candidate.present.full,full);
+  assert_eq!(actual_visible_sha(&reference,&d),actual_visible_sha(&candidate,&d));
+  d.transient=false;reference.show(&d,true).unwrap();candidate.show(&d,true).unwrap();full+=1;assert_eq!(candidate.present.full,full);
+  // Simulate failed native move; the successful path above uses actual SetWindowPos.
+  candidate.force_move_failure=true;let failures=candidate.present.move_fallback;d.y+=9.;
+  reference.show(&d,true).unwrap();candidate.show(&d,true).unwrap();full+=1;
+  assert_eq!(candidate.present.full,full);assert_eq!(candidate.present.move_fallback,failures+1);
+  assert_eq!(actual_visible_sha(&reference,&d),actual_visible_sha(&candidate,&d));candidate.force_move_failure=false;
+  reference.hide();candidate.hide();d.x+=9.;reference.show(&d,true).unwrap();candidate.show(&d,true).unwrap();full+=1;assert_eq!(candidate.present.full,full);
+  assert_eq!(actual_visible_sha(&reference,&d),actual_visible_sha(&candidate,&d));
+  d.scale=0.40;reference.show(&d,true).unwrap();candidate.show(&d,true).unwrap();full+=1;assert_eq!(candidate.present.full,full);
+  assert_eq!(actual_visible_sha(&reference,&d),actual_visible_sha(&candidate,&d));
+  assert_eq!(samples,270);assert_eq!(candidate.present.moved,samples as u64);assert_eq!(reference.present.moved,0);
+  assert!(reference.present.full>candidate.present.full);
+  println!("POSITION_NATIVE_PROOF samples={samples} sha={:x} baseline={:?} candidate={:?}",digest.finalize(),reference.present,candidate.present);
  }
  #[test]
  fn native_text_fade_recomposes_retained_crop_without_render_or_allocation(){
