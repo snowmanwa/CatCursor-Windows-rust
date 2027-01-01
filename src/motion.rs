@@ -251,6 +251,7 @@ impl Motion{
       let pose=crate::fun_pose::pose_on_wall(&base,self.coat,0.5,side)?;
       let plane=(base[0]+crate::fun_pose::WALL_PLANE_UNITS*f64::from(side))*2.*scale;
       let contacts=crate::fun_pose::wall_contact_x(&base,0.5,side,scale)?;
+      #[cfg(test)] eprintln!("WALL_SUPPORT side={side} scale={scale} plane={plane} contacts={contacts:?}");
       if contacts.iter().any(|&v|!v.is_finite()||(v-plane).abs()>0.75){return None;}
       let apex=frames.smoothed_frame(fun.base_id,&pose,scale).ok()?;
       // The physical paw support surface excludes its native sticker
@@ -504,8 +505,8 @@ mod v14_wall_failure_diag{
  use std::sync::atomic::Ordering;
  fn run(old:bool,side:i8,dpi:f64)->Result<(u32,f64),String>{
   V14_OLD_WALL_INSET.store(old,Ordering::Relaxed);
-  let screen=Screen{key:1,left:0,top:0,right:2500,bottom:1400,dpi};
-  let p=if side<0{(4,720)}else{(2495,720)};
+  let screen=Screen{key:1,left:0,top:0,right:2500,bottom:1200,dpi};
+  let p=if side<0{(4,620)}else{(2495,620)};
   let dt=1./60.;let mut m=Motion::default();m.set_enhanced(true);m.configure(0,TightFollow::default());let mut f=FrameCache::new();
   let step=|m:&mut Motion,f:&mut FrameCache,t:f64|m.tick_with_frames(p,t,dt,screen,0,78,100,false,f);
   for i in 0..60{step(&mut m,&mut f,i as f64*dt)?;}
@@ -516,7 +517,7 @@ mod v14_wall_failure_diag{
    let track=m.fun.ok_or_else(||format!("old={old} side={side} dpi={dpi} i={i} phase={progress:.6} canceled world={:?}",m.world_anchor()))?;
    if !q.cat.transient{return Err(format!("not transient {i}"));}
    let a=(q.cat.x.round(),q.cat.y.round());let crop=&q.cat.frame;
-   if a.0+crop.x as f64<0.||a.0+crop.x as f64+crop.width as f64>2500.||a.1+crop.y as f64<0.||a.1+crop.y as f64+crop.height as f64>1400.{return Err(format!("cropped old={old} side={side} i={i}"));}
+   if (a.0+crop.x as f64)<0.||a.0+crop.x as f64+crop.width as f64>2500.||(a.1+crop.y as f64)<0.||a.1+crop.y as f64+crop.height as f64>1200.{return Err(format!("cropped old={old} side={side} i={i}"));}
    let mut nearest=f64::INFINITY;
    for y in 0..crop.height{for x in 0..crop.width{if crop.pixels[((y*crop.width+x)*4+3)as usize]>=16{
     let xx=a.0+crop.x as f64+x as f64+0.5;let yy=a.1+crop.y as f64+y as f64+0.5;nearest=nearest.min((xx-p.0 as f64).hypot(yy-p.1 as f64));
