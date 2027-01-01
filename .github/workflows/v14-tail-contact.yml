@@ -1,8 +1,8 @@
-name: Native Tail Chase Readable Silhouette Research
+name: Native Tail Chase Final Targeted Contact Revision
 on:
   push:
     branches:
-      - research/v14-tail-contact-visual
+      - research/v14-tail-contact-final
     paths:
       - 'src/fun_pose_tail.rs'
       - 'src/fun_tail_qa.rs'
@@ -40,5 +40,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: v14-native-tail-readable-silhouette-study
+          name: v14-native-tail-final-targeted-study
           path: native-tail-world/
