@@ -32,6 +32,7 @@ impl SaveDebounce{
 }
 fn appearance_action(a:SettingAction)->bool{matches!(a,SettingAction::Coat(_)|SettingAction::Size(_)|SettingAction::Opacity(_)|SettingAction::Pointer(_))}
 fn cap_timeout(wait:Option<Duration>,pending:Option<Duration>)->Option<Duration>{match (wait,pending){(Some(a),Some(b))=>Some(a.min(b)),(Some(a),None)|(None,Some(a))=>Some(a),(None,None)=>None}}
+fn fade_maintenance_deadline(render:Option<f64>,fade:Option<f64>)->Option<f64>{if fade.zip(render).is_some_and(|(d,r)|r<=d+0.008){None}else{fade}}
 // Keep only frequently used shortcuts in the tray; detailed settings remain in SettingsWindow.
 fn tray_items(settings:&Settings,paused:bool,startup:bool)->Vec<(usize,String,bool)>{
  let tr=|zh:&str,en:&str|if settings.english{en.to_owned()}else{zh.to_owned()};
@@ -248,8 +249,8 @@ impl App{
    if !self.inactive()&&(t>=self.next_bake_poll||self.pet.bake_delay_remaining().is_some_and(|d|d.is_zero())){self.next_bake_poll=t+0.25;self.poll_bake()}
    if !self.mode.benchmark()&&!self.cursor.alive(){let _=self.cursor.restore();return Err("cursor recovery stopped; application exits safely".into())}
    if !self.inactive(){
-    let maintenance_text=t-self.last_repair>=2.;if maintenance_text{self.repair_overlay();self.refresh_rate(true);self.refresh_audio(false);self.refresh_button_policy(t);self.last_repair=t;}
-     if self.input.hold_deadline().is_some_and(|d|t>=d){if let Some(p)=host::cursor_pos(){self.poll_input(p,t,false);}else{self.cancel_enhanced_input(t);}}
+    let maintenance_text=t-self.last_repair>=2.;if maintenance_text{self.repair_overlay();self.refresh_rate(true);self.refresh_audio(false);if self.settings.enhanced_interaction{self.refresh_button_policy(t);}self.last_repair=t;}
+     if self.settings.enhanced_interaction&&self.input.hold_deadline().is_some_and(|d|t>=d){if let Some(p)=host::cursor_pos(){self.poll_input(p,t,false);}else{self.cancel_enhanced_input(t);}}
     if self.sleeping&&self.sleep_reclaim_at.is_some_and(|deadline|t>=deadline){self.pet.release_render_resources();self.sleep_reclaim_at=Some(f64::INFINITY);}
     if self.sleeping&&t>=self.next_probe{self.next_probe=t+1.;if self.mode==Mode::Idle {if t-self.start>=18.{self.dirty=true}}else if !self.mode.benchmark(){if let Some(p)=host::cursor_pos(){if self.input.cursor_changed(p){self.poll_input(p,t,true);}}}}
     if self.mode==Mode::Sleep&&self.sleep_probe.wake_trigger.is_none()&&t-self.start>=60.{self.sleep_probe.wake_trigger=Some(host::now());self.dirty=true;}
@@ -257,7 +258,11 @@ impl App{
     let render_now=!self.sleeping&&t>=self.next;
      // A stationary text-role change or fade deadline reuses the retained
      // layered DIB. A regular frame uses the same newly sampled factor once.
-     if self.settings.enhanced_interaction&&!render_now&&(maintenance_text||self.pet.next_fade_deadline().is_some_and(|d|t>=d)){self.pet.observe_text(t,true)?;}
+     if self.settings.enhanced_interaction&&!render_now&&(maintenance_text||self.pet.next_fade_deadline().is_some_and(|d|t>=d)){
+      // Do not submit a second ULW just before the scheduled frame. A nearly
+      // due render samples the fresh cursor role and composes it once.
+      if self.sleeping||self.next>t+0.008{self.pet.observe_text(t,true)?;}
+     }
      if render_now{
      let p=if self.mode.benchmark(){self.benchmark_position(t)}else{host::cursor_pos().unwrap_or_else(||{let p=self.pet.state();(p.x,p.y)})};
      if !self.mode.benchmark(){self.poll_input(p,t,false);if self.settings.enhanced_interaction{self.pet.observe_text(t,false)?;}}
@@ -280,6 +285,8 @@ impl App{
    if self.total>0||self.inactive(){if let Some(nonce)=update_health.take(){crate::update_install::signal_health(nonce);}}
     let now=host::now();let extra=self.cursor.guard_handle();let active=!self.inactive();
     let render_deadline=(active&&!self.sleeping).then_some(self.next);
+     let enhanced=active&&self.settings.enhanced_interaction;
+     let fade_deadline=if enhanced{fade_maintenance_deadline(render_deadline,self.pet.next_fade_deadline())}else{None};
     let bake_wait=if active{self.pet.bake_delay_remaining()}else{None};
     let deferred=cap_timeout(self.save_debounce.cap_wait(now,None),bake_wait).map(|d|now+d.as_secs_f64());
     // A multi-second static rest can delay neither the fullscreen fallback
@@ -290,13 +297,16 @@ impl App{
      active.then_some(self.last_repair+2.),
      (active&&self.sleeping).then_some(self.next_probe),
      if active&&self.sleeping{self.sleep_reclaim_at}else{None},
-      if active{self.input.hold_deadline()}else{None},
-      if active&&self.settings.enhanced_interaction{self.pet.next_fade_deadline()}else{None},
      self.dialog.as_ref().filter(|d|d.is_open()).map(|_|self.last_ui_status+1.),
      (self.mode==Mode::Sleep&&self.sleep_probe.wake_trigger.is_none()).then_some(self.start+60.),
      deferred,
+      if enhanced{self.input.hold_deadline()}else{None},
+      fade_deadline,
     ];
-    let (render_timer,timeout)=desktop_policy::plan_wait(now,render_deadline,&maintenance);
+    // The original eight maintenance entries alone determine classic
+    // scheduling. Enhanced-only deadlines cannot alter default wake order.
+    let relevant=if enhanced{&maintenance[..]}else{&maintenance[..maintenance.len()-2]};
+    let (render_timer,timeout)=desktop_policy::plan_wait(now,render_deadline,relevant);
     let wake=if render_timer{self.scheduler.wait(timeout,extra.as_slice())}else{self.scheduler.wait_idle(timeout,extra.as_slice())}.map_err(|e|e.to_string())?;
    if matches!(wake,Wake::External(_)){let _=self.cursor.restore();return Err("cursor recovery exited".into())}
   }self.flush_pending_settings();Ok(())
@@ -349,7 +359,14 @@ pub fn entry()->i32{
   assert_eq!(cap_timeout(Some(Duration::from_millis(10)),delay),Some(Duration::from_millis(10)));
   assert_eq!(cap_timeout(None,None),None);
  }
- #[test]fn only_four_appearance_actions(){
+ #[test]fn fade_deadline_coalesces_only_with_near_render(){
+   assert_eq!(fade_maintenance_deadline(None,Some(1.)),Some(1.));
+   assert_eq!(fade_maintenance_deadline(Some(1.007),Some(1.)),None);
+   assert_eq!(fade_maintenance_deadline(Some(0.9),Some(1.)),None);
+   assert_eq!(fade_maintenance_deadline(Some(1.02),Some(1.)),Some(1.));
+   assert_eq!(fade_maintenance_deadline(Some(1.02),None),None);
+  }
+  #[test]fn only_four_appearance_actions(){
   assert!(appearance_action(SettingAction::Coat(0)));assert!(appearance_action(SettingAction::Size(55)));
   assert!(appearance_action(SettingAction::Opacity(50)));assert!(appearance_action(SettingAction::Pointer(PointerMode::System)));
   assert!(!appearance_action(SettingAction::Pause));assert!(!appearance_action(SettingAction::Startup(true)));

@@ -58,7 +58,7 @@ impl Motion{
  pub(crate) fn set_orbit_blocked(&mut self,blocked:bool,t:f64){if !self.enhanced{return}if blocked&&!self.orbit_blocked{self.cancel_orbit(t);}self.orbit_blocked=blocked;}
  fn recovery_gain(&mut self,t:f64,target:(f64,f64),size:f64)->f64{if !self.enhanced||!self.orbit_recovery.active(){return 1.}match self.orbit_recovery.phase(t,target,size){OrbitPhase::Rejoin{gain}=>gain,OrbitPhase::Tumble{..}=>0.,OrbitPhase::Idle=>{self.orbit_clip=None;1.}}}
  fn target_position(&mut self,coat:u8,scale:f64,screen:Screen,p:(f64,f64),a:(f64,f64),radius:f64,min_top:f64)->(f64,f64){
-  self.envelope.update(coat,scale);if self.enhanced{self.envelope.place_bounded(p,a,radius,min_top,screen,self.placement_side).map_or(a,|q|q.anchor)}else{self.envelope.place(p,a,radius,min_top).unwrap_or(a)}
+  debug_assert!(self.enhanced);self.envelope.update(coat,scale);self.envelope.place_bounded(p,a,radius,min_top,screen,self.placement_side).map_or(a,|q|q.anchor)
  }
  pub fn configure(&mut self,coat:u8,mut tight:TightFollow){self.coat=coat;tight.enabled&=rest::supports(coat);self.tight=tight;}
  pub fn placement_screen_point(&mut self,p:(i32,i32),t:f64,size:u16)->(i32,i32){if self.enhanced&&self.orbit_recovery.active(){return p;}if rest::supports(self.coat)&&self.rendered_coat==Some(self.coat){self.prepare_rest_screen(p,t,size);if self.screen.is_some()&&self.holds_position(t){return (self.x.round()as i32,self.y.round()as i32);}}p}
@@ -77,13 +77,13 @@ impl Motion{
  // Loading is baked/preview-only upstream, not a hidden user input action.
  pub fn trigger(&mut self,action:i32,t:f64)->Option<SoundCue>{
   if !t.is_finite(){return None}
-  self.cancel_orbit(t);
+  if self.enhanced{self.cancel_orbit(t);}
   let(clip,seconds)=match action{8=>(Clip::PawLeft,0.42),9=>(Clip::PawRight,0.42),10=>(Clip::PawBoth,0.52),14=>(Clip::Meow,1.1),15=>(Clip::Roll,0.64),_=>return None};
   if action==8{self.reset_gesture();}
   if clip==Clip::Roll&&self.action.is_some_and(|a|(a.clip==Clip::Roll||a.clip==Clip::NkRoll)&&t-a.start<a.duration){return None}
   Some(self.play(clip,seconds,t))
  }
- pub fn set_drag(&mut self,held:bool,t:f64){if held{self.cancel_orbit(t);}if !held&&self.drag{self.drag=false;self.released=t;self.last_move=t;self.reset_gesture();self.state.push_speed=0.;self.state.push_phase=0.;}else if held&&!self.drag{self.drag=true;self.shake.reset();self.gesture=None;}}
+ pub fn set_drag(&mut self,held:bool,t:f64){if held&&self.enhanced{self.cancel_orbit(t);}if !held&&self.drag{self.drag=false;self.released=t;self.last_move=t;self.reset_gesture();self.state.push_speed=0.;self.state.push_phase=0.;}else if held&&!self.drag{self.drag=true;self.shake.reset();self.gesture=None;}}
  pub fn tick<F>(&mut self,p:(i32,i32),t:f64,dt:f64,screen:Screen,coat:u8,size:u16,opacity:u8,voice:bool,frame:F)->Result<Step,String> where F:FnMut(u32,f64)->Result<Rc<Frame>,String>{
    self.tick_with_frames(p,t,dt,screen,coat,size,opacity,voice,&mut PlainFrames(frame))
  }
@@ -137,7 +137,7 @@ impl Motion{
    if self.wake_active(t){self.last_move=t;if self.wake_full&&(disp>RUN_WAKE_PX||(pointer_velocity>RUN_WAKE_SPEED&&disp>WAKE_PX+8.)){let progress=self.wake_progress(t);self.wake=t-(progress/WAKE_RISE)*FAST_WAKE;self.wake_full=false;}gestures=true;}
    else if !self.drag&&quiet_before>=SLEEP_AFTER&&disp<=WAKE_PX{ignored_asleep_move=true;}
    else{if !self.drag&&quiet_before>=SLEEP_AFTER{let fast=disp>RUN_WAKE_PX||pointer_velocity>RUN_WAKE_SPEED;self.wake=t;self.wake_full=!fast&&!(self.tight.enabled&&self.tight.wake);self.last_move=t;}else{self.last_move=t;self.rest_anchor=Some((lx,ly));}gestures=true;}
-   if gestures&&!self.orbit_recovery.active(){if self.drag{self.shake.reset();self.gesture=None;}else{
+   if gestures&&(!self.enhanced||!self.orbit_recovery.active()){if self.drag{self.shake.reset();self.gesture=None;}else{
     let ms=t*1000.;if let Some((gx,gy,gt))=self.gesture{if (lx-gx).hypot(ly-gy)>150.&&ms-gt>70.{self.shake.reset();}}
     self.gesture=Some((lx,ly,ms));if self.shake.add(lx,ly,ms){let kind=self.shake.read(ms);let spinning=active(self.action,t)&&self.action.is_some_and(|a|a.clip==Clip::SpinFall);let purring=active(self.action,t)&&self.action.is_some_and(|a|a.clip==Clip::Purr360);
      if kind!=Kind::None&&t>=self.gesture_ready&&!spinning&&!(kind==Kind::Soft&&purring){self.gesture_ready=t+1.2;match kind{Kind::Hard=>{let c=self.play(Clip::SpinFall,2.2,t);cues.stop_happy|=c.stop_happy},Kind::Soft=>{let c=self.play(Clip::Purr360,2.6,t);cues.stop_happy|=c.stop_happy;if voice{self.turn_sound=true;cues.start_happy=true}},Kind::None=>{}}self.shake.reset();self.gesture=None;}
@@ -150,7 +150,7 @@ impl Motion{
   let interactive=self.drag||active(self.action,t);if self.turn_sound&&!(active(self.action,t)&&self.action.is_some_and(|a|a.clip==Clip::Purr360)){self.turn_sound=false;cues.stop_happy=true;}
   let ty0=if self.drag{bcy-48.*s*ey}else{py-gap*ey};let ty=if interactive{bounded(ty0,f64::from(screen.top)+80.*s,f64::from(screen.bottom)-12.*s)}else{ty0.min(f64::from(screen.bottom)-12.*s)};
   let radius=12.*self.dpi+0.5;let min_top=f64::from(screen.top)+44.*self.dpi;
-  let (ntx,nty)=if !interactive{self.target_position(coat,scale,screen,(px,py),(tx,ty),radius,min_top)}else{(tx,ty)};
+  let (ntx,nty)=if !interactive{if self.enhanced{self.target_position(coat,scale,screen,(px,py),(tx,ty),radius,min_top)}else{self.envelope.update(coat,scale);self.envelope.place((px,py),(tx,ty),radius,min_top).unwrap_or((tx,ty))}}else{(tx,ty)};
   let speed=(ntx-self.x).hypot(nty-self.y)/s;let mut clip=Clip::Idle;let mut progress=(t/4.).rem_euclid(1.);let mut hz=self.cap_hz;
   if self.drag{clip=Clip::Stretch;progress=(t/2.8).rem_euclid(1.);}
   else if let Some(a)=self.action.filter(|a|t-a.start<a.duration){clip=a.clip;progress=(t-a.start)/a.duration;}
@@ -161,7 +161,7 @@ impl Motion{
   else if speed>2.5{clip=if speed>20.{Clip::Run}else{Clip::Walk};self.phase=(self.phase+dt*if speed>20.{2.27}else{1.39}).rem_euclid(1.);progress=self.phase;}
   else if quiet>0.85{hz=15.;}
   let id=render::sprite_id(coat,clip,self.angle,progress);
-  let recovering=self.enhanced&&self.orbit_recovery.active();let follow=(1.-(-dt*if self.drag{28.}else if self.tight.enabled{32.}else{15.}).exp())*self.recovery_gain(t,(ntx,nty),f64::from(size)*self.dpi);
+  let recovering=self.enhanced&&self.orbit_recovery.active();let mut follow=1.-(-dt*if self.drag{28.}else if self.tight.enabled{32.}else{15.}).exp();if recovering{follow*=self.recovery_gain(t,(ntx,nty),f64::from(size)*self.dpi);}
   if changed{self.x=ntx;self.y=nty;}else if !ignored_asleep_move{self.x+=(ntx-self.x)*follow;self.y+=(nty-self.y)*follow;if speed<2.5&&!recovering{self.x=ntx;self.y=nty;}}
   let (f,transient)=self.mix.present(clip,id,interactive,scale,t,dt,frame)?;
   let (show_x,show_y)=self.display_position(clip,&f,interactive,screen,(px,py),scale);
