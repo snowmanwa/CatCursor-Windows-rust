@@ -1,0 +1,236 @@
+name: Reviewed native action acceptance
+on:
+  push:
+    branches: [qa/v140-actions-acceptance]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verified:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, runner: windows-2025, target: x86_64-pc-windows-msvc, actual: X64}
+          - {arch: arm64, runner: windows-11-arm, target: aarch64-pc-windows-msvc, actual: Arm64}
+    timeout-minutes: 45
+    env:
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      EXPECTED_OS: ${{ matrix.actual }}
+      PRODUCT_SOURCE: '0ab0f2216f4b232badae21e9a2ea456c3e6ffd83'
+      PRODUCT_TREE: '9be624d5a91f257d1d085ec45100e78c37bc07aa'
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: product
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: '0ab0f2216f4b232badae21e9a2ea456c3e6ffd83', path: product, persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {ref: '${{ github.sha }}', path: qa, persist-credentials: false, sparse-checkout: 'validation', sparse-checkout-cone-mode: false}
+      - name: Build exactly the frozen clean tree for this native runner
+        run: |
+          $ErrorActionPreference='Stop'
+          if ((git rev-parse HEAD).Trim() -cne $env:PRODUCT_SOURCE -or (git rev-parse 'HEAD^{tree}').Trim() -cne $env:PRODUCT_TREE) {throw 'source identity mismatch'}
+          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -cne $env:EXPECTED_OS) {throw 'wrong native runner'}
+          if(!(Test-Path src/fun_pose.rs) -or (git ls-files '*_qa.rs' 'qa/*')){throw 'action source absent or temporary fixture leaked into product'}
+          if((git status --porcelain)){throw 'dirty checkout'}
+          New-Item -ItemType Directory proof | Out-Null
+          ./tools/init-msvc.ps1 -TargetArch $env:ARCH
+          $tc="1.101.0-$env:TARGET"
+          rustup toolchain install $tc --profile minimal
+          if($LASTEXITCODE -ne 0){throw 'toolchain install'}
+          rustc "+$tc" -vV|Tee-Object proof/toolchain.txt
+          cargo "+$tc" build --locked --release --target $env:TARGET --bin CatCursorRust 2>&1|Tee-Object proof/release-build.log
+          if($LASTEXITCODE -ne 0){throw 'production release build failed'}
+          $candidate="proof/ChasePaw-v1.4.0-actions-TEST-Windows-$($env:ARCH).exe"
+          Copy-Item "target/$($env:TARGET)/release/CatCursorRust.exe" $candidate
+          $sha=(Get-FileHash $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
+          $bytes=[IO.File]::ReadAllBytes((Resolve-Path $candidate).Path)
+          $pe=[BitConverter]::ToInt32($bytes,0x3c)
+          $machine=[BitConverter]::ToUInt16($bytes,$pe+4)
+          $expect=if($env:ARCH -eq 'x64'){0x8664}else{0xAA64}
+          if([Text.Encoding]::ASCII.GetString($bytes,0,2) -cne 'MZ' -or [Text.Encoding]::ASCII.GetString($bytes,$pe,2) -cne 'PE' -or $machine -ne $expect -or [BitConverter]::ToUInt16($bytes,$pe+24+68) -ne 2){throw 'PE identity'}
+          if((Get-Item $candidate).VersionInfo.FileVersion -notmatch '^1\.4\.0(\.0)?$'){throw 'PE version'}
+          $proof=[ordered]@{source=$env:PRODUCT_SOURCE;tree=$env:PRODUCT_TREE;arch=$env:ARCH;target=$env:TARGET;bytes=$bytes.Length;sha256=$sha;version=(Get-Item $candidate).VersionInfo.FileVersion;candidate_only=$true;action_scope='black-only';qa=$env:GITHUB_SHA;workflow_run=$env:GITHUB_RUN_ID;os=[System.Environment]::OSVersion.VersionString;signature=(Get-AuthenticodeSignature $candidate).Status.ToString();native_tests_passed=$false}
+          $proof|ConvertTo-Json|Set-Content -Encoding utf8 proof/build-proof.json
+          Write-Host "V140_TEST_EXE $candidate bytes=$($bytes.Length) sha256=$sha"
+          if($proof.signature -ne 'NotSigned'){throw 'unexpected signature state'}
+          $env:PYTHONUTF8='1';if($env:ARCH -eq 'x64'){python tools/verify-windows-pe.py $candidate|Tee-Object proof/pe.txt;if($LASTEXITCODE -ne 0){throw 'resource verification'}}
+      - name: Ordinary standalone EXE GUI launch, close, registry unchanged (hosted session)
+        run: |
+          $root=(Resolve-Path ../qa/validation).Path
+          & "$root/ordinary.ps1";exit 0
+      - name: Exercise opted-in real native frames, closed-loop geometry and default/native input behavior
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=(Resolve-Path ../qa/validation).Path
+          & "$root/overlay.ps1" $root
+          $tc="1.101.0-$env:TARGET"
+          cargo "+$tc" test --locked --release --target $env:TARGET --bin CatCursorRust --no-run --message-format=json > proof/test-compile.json
+          if($LASTEXITCODE -ne 0){Get-Content proof/test-compile.json | ForEach-Object {$v=$_|ConvertFrom-Json; if($v.reason -eq 'compiler-message' -and $v.message.level -eq 'error'){$v.message.rendered}};throw 'QA-only independent integration fixture compile'}
+          $rows=@(Get-Content proof/test-compile.json|ForEach-Object{$_|ConvertFrom-Json}|Where-Object{$_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'CatCursorRust' -and $_.profile.test -eq $true -and $_.executable})
+          if($rows.Count -ne 1){throw 'native test EXE identity'}
+          $runner=$rows[0].executable
+          $env:CP_PROOF=(New-Item -Type Directory proof/samples).FullName
+          $env:CHASEPAW_QA_COAT='0'
+          $filters=@('cp_groom_geometry::','cp_qa_groom::','cp_qa_pounce::','cp_qa_tail::','cp_qa_wall::','cp_qa_helpers::','planner_respects_cooldown_motion_and_block','packed_roundtrip_and_invalid_inputs','native_contextual_drag_app_input_edges_and_motion_handoff','native_position_only_exact_crop_alpha_hidden_transient_and_failure')
+          $out=@();$failed=@()
+          foreach($filter in $filters){$safe=$filter.Replace(':','_');$log="proof/test-$safe.log";& $runner $filter --nocapture --test-threads=1 *>&1 | Tee-Object $log
+            $exit=$LASTEXITCODE;$summary=@(Get-Content $log|Where-Object{$_ -match '^test result: ok\. [1-9][0-9]* passed; 0 failed;'});$out+=@{filter=$filter;exit=$exit;summary=$summary}
+            if($exit -ne 0 -or $summary.Count -ne 1){$failed+=$filter}}
+          $env:CHASEPAW_NATIVE_CURSOR_THEME_QA_GUARD=(Resolve-Path "proof/ChasePaw-v1.4.0-actions-TEST-Windows-$($env:ARCH).exe").Path
+          foreach($filter in @('native_theme_drag_keeps_exact_cursors_and_releases_without_transaction','theme_native_transaction_rollback_restore')){
+            $log="proof/test-$filter.log";& $runner $filter --ignored --nocapture --test-threads=1 *>&1|Tee-Object $log
+            $rc=$LASTEXITCODE;$summary=@(Get-Content $log|Where-Object{$_ -match '^test result: ok\. [1-9][0-9]* passed; 0 failed;'})
+            if($rc -eq 0 -and $summary.Count -eq 1){$out+=@{filter=$filter;result='PASS';summary=$summary}}
+            elseif((Get-Content $log -Raw).Contains('UNTESTED_ENVIRONMENT: default input desktop unavailable')){$out+=@{filter=$filter;result='SKIP_DEFAULT_DESKTOP_UNAVAILABLE'}}
+            else{$out+=@{filter=$filter;result='FAIL';exit=$rc};$failed+=$filter}
+          }
+          $out | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 proof/native-assertions.json
+          $proof=Get-Content proof/build-proof.json -Raw|ConvertFrom-Json -AsHashtable
+          $proof.native_tests_passed=($failed.Count -eq 0);$proof|ConvertTo-Json|Set-Content -Encoding utf8 proof/build-proof.json
+          if((Get-FileHash "proof/ChasePaw-v1.4.0-actions-TEST-Windows-$($env:ARCH).exe").Hash.ToLowerInvariant() -cne $proof.sha256){throw 'candidate changed after native QA'}
+          if($failed.Count){throw "Native failures: $failed"};exit 0
+      - name: Same-runner frozen v1.4 core and exact action candidate active/full-warm benchmark (no rebake)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $proof=(Resolve-Path proof).Path
+          $aidCore=if($env:ARCH -eq 'x64'){18420857518}else{18421111837}
+          $zsha=if($env:ARCH -eq 'x64'){'6139b4aa26d51fe61fb93408d5a76e65d6e822fe9ae677ae5e23cd87a00fb4fe'}else{'8d844241ed2d996672907835c802a937f562721a84176f39dbac06338da80d75'}
+          $esha=if($env:ARCH -eq 'x64'){'0d5011706af37dca4110223d5ae82ff29ca71e8e0361a596b13568d7fc755f5b'}else{'2fe4518e1b2ca8b385d44c3a9c25f447633a2c6c194be0a60dd364673c967c3a'}
+          $tmp=Join-Path $env:RUNNER_TEMP 'coreproof.zip';$dd=Join-Path $env:RUNNER_TEMP 'coreproof'
+          curl.exe -fsSL --header "Authorization: Bearer $env:GH_TOKEN" "https://api.github.com/repos/snowmanwa/ChasePaw/actions/artifacts/$aidCore/zip" -o $tmp
+          if($LASTEXITCODE -ne 0 -or (Get-FileHash $tmp).Hash.ToLowerInvariant() -cne $zsha){throw 'core archive identity'}
+          Expand-Archive $tmp -DestinationPath $dd
+          $old=(Get-ChildItem $dd -Recurse -Filter "ChasePaw-v1.4.0-TEST-Windows-$($env:ARCH).exe").FullName
+          if((Get-FileHash $old).Hash.ToLowerInvariant() -cne $esha){throw 'core binary identity'}
+          $new=Join-Path $proof "ChasePaw-v1.4.0-actions-TEST-Windows-$($env:ARCH).exe"
+          $want=Get-Content (Join-Path $proof 'build-proof.json') -Raw | ConvertFrom-Json
+          if(!$want.native_tests_passed -or (Get-FileHash $new -Algorithm SHA256).Hash.ToLowerInvariant() -cne $want.sha256){throw 'unverified candidate'}
+          $aid=if($env:ARCH -eq 'x64'){18417888449}else{18418049318}
+          $zipSha=if($env:ARCH -eq 'x64'){'4eab10582fe4fa503de2ac5219a3da713958e7cb9a4d18008078ef658edb056d'}else{'189789038804f9031e43b5da884a339f08ef85f45f5eac44cd77fcac8050bc86'}
+          $prior=Join-Path $env:RUNNER_TEMP 'v140-prior-v9.zip';$fixture=Join-Path $env:RUNNER_TEMP 'v140-prior-v9-extract'
+          curl.exe -fsSL --header "Authorization: Bearer $env:GH_TOKEN" "https://api.github.com/repos/snowmanwa/ChasePaw/actions/artifacts/$aid/zip" -o $prior
+          if($LASTEXITCODE -ne 0 -or (Get-FileHash $prior -Algorithm SHA256).Hash.ToLowerInvariant() -cne $zipSha){throw 'old warm fixture ZIP identity'}
+          Expand-Archive $prior -DestinationPath $fixture
+          $packs=@(Get-ChildItem -File -Recurse $fixture -Filter '*.ccrp')
+          if($packs.Count -ne 1){throw 'expected one old full pack'}
+          $pack=$packs[0];$idx=[IO.Path]::ChangeExtension($pack.FullName,'ccri')
+          $expectedPack=if($env:ARCH -eq 'x64'){'833a27e6be5e7fa0a3264a90d0f23c7e907a9cddc7d9e7b6480e0458aa95c810'}else{'9bd365ede67c56fdff5c18e73f9684a49379c9fc4225990778e8b37c92ca3827'}
+          $expectedIndex=if($env:ARCH -eq 'x64'){'0eaaef1349a2a0a7c385bde2c08746a62a99b532324c818a05a3b9e06761b28a'}else{'1284ddc69aba1e5e53954bf6531f2b07a8f140a7069764d2492d44fcaae3caef'}
+          if((Get-FileHash $pack.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expectedPack -or (Get-FileHash $idx -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expectedIndex){throw 'old pack/index content changed'}
+          $raw=[IO.File]::ReadAllBytes($idx)
+          if([Text.Encoding]::ASCII.GetString($raw,0,8) -cne 'CCRI0001' -or [BitConverter]::ToUInt64($raw,8) -ne [uint64]$pack.Length){throw 'old sidecar identity'}
+          $sec=[BitConverter]::ToUInt64($raw,16);$nano=[BitConverter]::ToUInt32($raw,24)
+          if($nano%100 -ne 0){throw 'prior mtime cannot be represented'}
+          $stamp=[DateTimeOffset]::FromUnixTimeSeconds([long]$sec).UtcDateTime.AddTicks([long]($nano/100))
+          $baselineLocal=$env:LOCALAPPDATA
+          $results=@()
+          $cases=@(@{phase='active';version='A'},@{phase='active';version='B'},@{phase='active';version='B'},@{phase='active';version='A'},@{phase='warm';version='B'},@{phase='warm';version='A'},@{phase='warm';version='A'},@{phase='warm';version='B'})
+          $i=0
+          try{
+            foreach($case in $cases){
+              $i++
+              $id="{0:D2}-{1}-{2}" -f $i,$case.phase,$case.version
+              $work=Join-Path $proof $id
+              New-Item -ItemType Directory $work|Out-Null
+              $scratch=Join-Path $env:RUNNER_TEMP ("v140-benchmark-"+$id)
+              New-Item -ItemType Directory $scratch|Out-Null
+              $env:LOCALAPPDATA=$scratch
+              $warm=$case.phase -eq 'warm'
+              $arg=if($warm){'--benchmark-baked'}else{'--benchmark-auto'}
+              $exe=if($case.version -eq 'A'){$old}else{$new}
+              if($warm){
+                $dest=Join-Path $scratch ('CatCursorPure/'+$pack.Directory.Name)
+                New-Item -ItemType Directory $dest -Force|Out-Null
+                $destPack=Join-Path $dest $pack.Name
+                $destIdx=[IO.Path]::ChangeExtension($destPack,'ccri')
+                Copy-Item $pack.FullName $destPack
+                Copy-Item $idx $destIdx
+                [IO.File]::SetLastWriteTimeUtc($destPack,$stamp)
+              }
+              $sw=[Diagnostics.Stopwatch]::StartNew()
+              $proc=Start-Process -FilePath $exe -ArgumentList $arg -WorkingDirectory $work -PassThru
+              $samples=@()
+              try{
+                while(!$proc.HasExited -and $sw.Elapsed.TotalSeconds -lt 18){
+                  Start-Sleep -Milliseconds 250
+                  $proc.Refresh()
+                  if(!$proc.HasExited){try{$samples+=[pscustomobject]@{t=$sw.Elapsed.TotalSeconds;cpu=$proc.TotalProcessorTime.TotalSeconds;privateBytes=$proc.PrivateMemorySize64;workingSetBytes=$proc.WorkingSet64}}catch{}}
+                }
+                if(!$proc.HasExited){$proc.Kill();throw "benchmark timeout $id"}
+                $proc.WaitForExit()
+                if($proc.ExitCode -ne 0){throw "benchmark exit=$($proc.ExitCode) $id"}
+              } finally {
+                $samples|ConvertTo-Json -Depth 3|Set-Content (Join-Path $work 'samples.json') -Encoding utf8
+              }
+              $b=Get-Content (Join-Path $work 'benchmark.txt') -Raw
+              if($b -notmatch 'fps\s+([0-9.]+)'){throw 'benchmark did not record FPS'}
+              $fps=[double]$Matches[1]
+              if($b -notmatch '(?m)^baked_state\s+(\d+)'){throw 'baked state missing'}
+              $state=[int]$Matches[1]
+              $range=@($samples|Where-Object{$_.t -ge 1 -and $_.t -le 9.5})
+              if($range.Count -lt 20){throw "insufficient actual samples $id"}
+              $cpu=100*($range[-1].cpu-$range[0].cpu)/($range[-1].t-$range[0].t)
+              $meanMem=($range|Measure-Object -Property privateBytes -Average).Average/1MB
+              $peakMem=($range|Measure-Object -Property privateBytes -Maximum).Maximum/1MB
+              $unchanged=if($warm){(Get-FileHash $destPack -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $expectedPack -and (Get-FileHash $destIdx -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $expectedIndex -and @(Get-ChildItem $scratch -Recurse -File -Filter '*.ccrp').Count -eq 1}else{$true}
+              $valid=if($warm){$state -eq 2 -and $unchanged}else{$state -eq 0}
+              $row=[ordered]@{id=$id;phase=$case.phase;version=$case.version;sha256=(Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant();samples=$range.Count;one_core_cpu_pct=$cpu;private_mean_mib=$meanMem;private_peak_mib=$peakMem;fps=$fps;baked_state=$state;old_bytes_unchanged=$unchanged;valid=$valid}
+              $results+=[pscustomobject]$row
+              $row|ConvertTo-Json -Compress|Write-Host
+              $results|ConvertTo-Json -Depth 4|Set-Content (Join-Path $proof 'benchmark-comparison.json') -Encoding utf8
+              if(!$valid){throw "not the intended same-mode warm/active observation: $id"}
+              Remove-Item $scratch -Recurse -Force
+              Start-Sleep -Milliseconds 500
+            }
+          }finally{$env:LOCALAPPDATA=$baselineLocal}
+      - name: Retain independent unsigned test executable and logs only (no GitHub Release)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reviewed-actions-${{ matrix.arch }}
+          path: product/proof
+          retention-days: 14
+          if-no-files-found: error
+  orange_research_only:
+    continue-on-error: true
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      CHASEPAW_QA_COAT: '1'
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: product
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: '0ab0f2216f4b232badae21e9a2ea456c3e6ffd83', path: product, persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {ref: '${{ github.sha }}', path: qa, persist-credentials: false, sparse-checkout: 'validation', sparse-checkout-cone-mode: false}
+      - name: Orange is experimental only, never change either distributable
+        run: |
+          if((git rev-parse HEAD).Trim() -cne '0ab0f2216f4b232badae21e9a2ea456c3e6ffd83'){throw 'source identity'}
+          $root=(Resolve-Path ../qa/validation).Path
+          & "$root/orange.ps1"
+          & "$root/overlay.ps1" $root
+          $env:CP_PROOF=(New-Item -Type Directory proof).FullName
+          git diff -- src/fun_pose_pounce.rs src/fun_pose_tail.rs src/wall_pose.rs src/motion.rs src/fun_pose.rs | Out-File proof/orange-only-diff.txt
+          ./tools/init-msvc.ps1 -TargetArch x64
+          $tc='1.101.0-x86_64-pc-windows-msvc';rustup toolchain install $tc --profile minimal
+          cargo "+$tc" test --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust --no-run --message-format=json > proof/compile.json
+          if($LASTEXITCODE -ne 0){Get-Content proof/compile.json|ForEach-Object{$v=$_|ConvertFrom-Json;if($v.message.level -eq 'error'){$v.message.rendered}};throw 'orange experimental compile'}
+          $tests=@(Get-Content proof/compile.json|ForEach-Object{$_|ConvertFrom-Json}|Where-Object{$_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'CatCursorRust' -and $_.profile.test -eq $true -and $_.executable})
+          if($tests.Count -ne 1){throw 'no test executable'};$exe=$tests[0].executable;$fails=@()
+          foreach($suite in @('cp_groom_geometry::','cp_qa_groom::','cp_qa_pounce::','cp_qa_tail::','cp_qa_wall::','drag_disable_cursor_movement_cancel_first_step','transient_groom_never_aliases_canonical_frame_on_demand')){$log='proof/orange-'+$suite.Replace(':','_')+'.log';& $exe $suite --nocapture --test-threads=1 *>&1|Tee-Object $log;if($LASTEXITCODE -ne 0 -or !(Get-Content $log|Where-Object{$_ -match '^test result: ok\. [1-9][0-9]* passed; 0 failed;'})){$fails+=$suite}}
+          $modes=@('groom','pounce','wall-left','wall-right','tail')
+          foreach($m in $modes){$p="proof/coat-1-$m.json";if(!(Test-Path $p)){$fails+="MISSING $m";continue};$r=Get-Content $p -Raw|ConvertFrom-Json;if($r.coat -ne 1 -or $r.ginger -lt 12){$fails+="NOT_ORANGE $m"}}
+          if($fails.Count){throw "Independent exploratory failures: $fails"};Write-Host 'EXPERIMENTAL_ORANGE_4_NATIVE_PASS - NOT enabled in product';exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: orange-experiment-not-in-product, path: product/proof, retention-days: 14}
