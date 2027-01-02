@@ -69,6 +69,7 @@ jobs:
           $ErrorActionPreference='Stop'
           $root=(Resolve-Path ../qa/validation).Path
           & "$root/overlay.ps1" $root
+          ./tools/init-msvc.ps1 -TargetArch $env:ARCH
           $tc="1.101.0-$env:TARGET"
           cargo "+$tc" test --locked --release --target $env:TARGET --bin CatCursorRust --no-run --message-format=json > proof/test-compile.json
           if($LASTEXITCODE -ne 0){Get-Content proof/test-compile.json | ForEach-Object {$v=$_|ConvertFrom-Json; if($v.reason -eq 'compiler-message' -and $v.message.level -eq 'error'){$v.message.rendered}};throw 'QA-only independent integration fixture compile'}
