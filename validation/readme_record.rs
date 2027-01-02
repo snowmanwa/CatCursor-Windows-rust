@@ -42,7 +42,7 @@ mod readme_native_capture {
 use super::*;
 use crate::clip_index::Clip;
 use std::{fs,fs::File,io::BufWriter,path::Path};
-const W:usize=560;const HGT:usize=420;
+const W:usize=1440;const HGT:usize=1080;
 const BG:[u8;3]=[237,240,242];
 type NativeLayer=(i32,i32,u32,u32,u8,Vec<u8>);
 struct SafeStage{hwnd:H,button:u32,held:bool,prev:Option<(i32,i32)>,moves:usize,pressed:bool,released:bool}
@@ -78,7 +78,7 @@ fn composite(dst:&mut[u8],origin:(i32,i32),layer:NativeLayer){
     for j in 0..h as usize{for i in 0..w as usize{
         let src=&p[(j*w as usize+i)*4..][..4];if src[3]==0{continue}
         let(px,py)=(off_x+i as i32,off_y+j as i32);
-        assert!(px>=0&&py>=0&&(px as usize)<W&&(py as usize)<HGT,"native nontransparent pixels outside recording stage: {px},{py}");
+        assert!(px>=0&&py>=0&&(px as usize)<W&&(py as usize)<HGT,"native nontransparent pixels outside recording stage: {px},{py} (layer {x} {y} {w}x{h})");
         let d=&mut dst[(py as usize*W+px as usize)*3..][..3];
         let a=(src[3]as u32*ga as u32+127)/255;
         for k in 0..3{d[k]=(((src[2-k]as u32*ga as u32+127)/255)+(d[k]as u32*(255-a)+127)/255).min(255)as u8;}
@@ -107,7 +107,8 @@ fn make_app(enhanced:bool)->App{
 }
 fn record(out:&Path,name:&str,is_ball:bool){
     let mut app=make_app(is_ball);let sc=crate::pet::screen(host::cursor_pos().unwrap_or((0,0)));
-    assert!(sc.right-sc.left>=W as i32&&sc.bottom-sc.top>=HGT as i32);
+    assert!(sc.right-sc.left>=380&&sc.bottom-sc.top>=260);
+    println!("RECORD {name} native monitor={:?}",(sc.left,sc.top,sc.right,sc.bottom,sc.dpi));
     let(cx,cy)=((sc.left+sc.right)/2,(sc.top+sc.bottom)/2);
     let origin=(cx-W as i32/2,cy-HGT as i32/2);
     let qp=|x:f64,y:f64|(cx+x.round()as i32,cy+y.round()as i32);

@@ -10,7 +10,7 @@ for name in ('laser-chase','yarn-push'):
     boxes=[ImageChops.difference(f,bg).getbbox() for f in frames]
     assert all(boxes)
     x0=min(b[0] for b in boxes);y0=min(b[1] for b in boxes);x1=max(b[2] for b in boxes);y1=max(b[3] for b in boxes)
-    x0=max(0,x0-12);y0=max(0,y0-12);x1=min(560,x1+12);y1=min(420,y1+12)
+    x0=max(0,x0-12);y0=max(0,y0-12);x1=min(frames[0].width,x1+12);y1=min(frames[0].height,y1+12)
     scale=min(1,420/(x1-x0),300/(y1-y0))
     size=(round((x1-x0)*scale),round((y1-y0)*scale))
     result=[]
