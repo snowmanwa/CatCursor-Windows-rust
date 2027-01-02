@@ -235,19 +235,29 @@ unsafe fn system_backdrop(w:H,requested:bool)->bool{
 // fur, white glyphs and black paint keep their native coverage. Both passes
 // traverse the actual GDI paint path and are premultiplied before BitBlt.
 const GLASS_FALLBACK:u32=0x8185;const REVEAL_FOCUS:u32=0x8186;
-const A_BASE:u32=0;const A_SURFACE:u32=114;const A_CARD:u32=152;
+const A_BASE:u32=200;const A_SURFACE:u32=114;const A_CARD:u32=152;
 const A_BORDER:u32=132;const A_SELECTED:u32=180;const A_STATUS:u32=152;
 fn alpha_color(a:u32)->u32{a|(a<<8)|(a<<16)}
+// Dark glass windows keep a base plate under every surface so muted text and
+// small controls stay readable over light backdrops. Zero when glass is off.
+fn glass_floor_alpha(dark:bool,high_contrast:bool)->u32{if dark&&!high_contrast{A_BASE}else{0}}
 thread_local!{static GLASS_PASS:std::cell::Cell<u8>=const{std::cell::Cell::new(0)};}
 fn in_glass_pass()->bool{GLASS_PASS.with(|p|p.get()!=0)}
 fn mask_pass()->bool{GLASS_PASS.with(|p|p.get()==2)}
 struct PaintPass(u8);
 impl PaintPass{fn set(pass:u8)->Self{Self(GLASS_PASS.with(|p|p.replace(pass)))}}
 impl Drop for PaintPass{fn drop(&mut self){GLASS_PASS.with(|p|p.set(self.0));}}
-fn glass_pixel(px:u32,mask:u32)->u32{
+fn glass_pixel(px:u32,mask:u32)->u32{glass_pixel_floor(px,mask,0,0)}
+fn glass_pixel_floor(px:u32,mask:u32,base:u32,beta:u32)->u32{
  let c=px&0x00ff_ffff;let a=(mask&255).max((mask>>8)&255).max((mask>>16)&255);
- let prem=|n:u32|(((c>>n)&255)*a+127)/255;
- (a<<24)|(prem(16)<<16)|(prem(8)<<8)|prem(0)
+ if beta==0{let prem=|n:u32|(((c>>n)&255)*a+127)/255;return (a<<24)|(prem(16)<<16)|(prem(8)<<8)|prem(0)}
+ // Premultiplied composite of the masked paint over an opaque-RGB base plate
+ // at alpha beta; children overwrite parent pixels, so each surface floors itself.
+ let out_a=(a*255+beta*(255-a)+127)/255;
+ // Palette colors are COLORREF (R low byte); DIB pixels place blue low.
+ let bc=dib_bgr(base);
+ let prem=|n:u32|{((((c>>n)&255)*a*255+((bc>>n)&255)*beta*(255-a)+32512)/65025).min(out_a)};
+ (out_a<<24)|(prem(16)<<16)|(prem(8)<<8)|prem(0)
 }
 fn dib_bgr(c:u32)->u32{((c&255)<<16)|(c&0x00ff00)|((c>>16)&255)}
 struct Scratch{dc:H,bm:H,old:H,bits:*mut u32}
@@ -262,11 +272,12 @@ impl Scratch{unsafe fn new(dst:H,w:i32,h:i32)->Option<Self>{
 impl Drop for Scratch{fn drop(&mut self){unsafe{SelectObject(self.dc,self.old);DeleteObject(self.bm);DeleteDC(self.dc);}}}
 // Two real DIBs, tiled at a combined maximum of 8 MiB. No desktop capture,
 // retained full-window texture or per-pixel color-key heuristics.
-unsafe fn paint_argb<F:FnMut(H)>(dst:H,client:Rect,dirty:Rect,matte:u32,mut draw:F)->bool{
+unsafe fn paint_argb<F:FnMut(H)>(dst:H,client:Rect,dirty:Rect,matte:u32,floor:u32,mut draw:F)->bool{
  let q=Rect{l:dirty.l.max(client.l),t:dirty.t.max(client.t),r:dirty.r.min(client.r),b:dirty.b.min(client.b)};
  if q.w()<=0||q.h()<=0{return true}
  let cap=1024usize*1024;let w=q.w()as usize;if w>cap{return false}
  let rows=(cap/w).min(q.h()as usize) as i32;if rows<=0{return false}
+ let fc=floor&0x00ff_ffff;let fa=floor>>24;
  let mut top=q.t;
  while top<q.b{
   let tile=Rect{t:top,b:(top+rows).min(q.b),..q};
@@ -279,13 +290,13 @@ unsafe fn paint_argb<F:FnMut(H)>(dst:H,client:Rect,dirty:Rect,matte:u32,mut draw
    if SetViewportOrgEx(buf.dc,-tile.l,-tile.t,null_mut())==0{return false}
    let _scope=PaintPass::set(pass);draw(buf.dc);GdiFlush();
   }
-  for (px,m) in std::slice::from_raw_parts_mut(rgb.bits,n).iter_mut().zip(std::slice::from_raw_parts(mask.bits,n)){*px=glass_pixel(*px,*m);}
+  for (px,m) in std::slice::from_raw_parts_mut(rgb.bits,n).iter_mut().zip(std::slice::from_raw_parts(mask.bits,n)){*px=glass_pixel_floor(*px,*m,fc,fa);}
   if SetViewportOrgEx(rgb.dc,0,0,null_mut())==0||BitBlt(dst,tile.l,tile.t,tile.w(),tile.h(),rgb.dc,0,0,0x00cc0020)==0{return false}
   top=tile.b;
  }true
 }
 unsafe fn paint_glass(st:&State,dst:H,client:Rect,dirty:Rect,main:bool)->bool{
- paint_argb(dst,client,dirty,st.pal.base,|mem|if main{st.main_paint(mem,client,true)}else{st.panel_paint(mem,client,true)})
+ paint_argb(dst,client,dirty,st.pal.base,st.glass_floor(),|mem|if main{st.main_paint(mem,client,true)}else{st.panel_paint(mem,client,true)})
 }
 // Keep native controls, input, tab/focus, accessibility and native owner draw.
 // The closed combo and trackbar paint their native geometry with glass palette;
@@ -306,7 +317,7 @@ unsafe extern "system" fn glass_child(w:H,m:u32,a:usize,b:isize,id:usize,data:us
  if !st.glass{return DefSubclassProc(w,m,a,b)}
  let mut ps:PaintStruct=std::mem::zeroed();let dc=BeginPaint(w,&mut ps);
  if !dc.is_null(){let mut rc=Rect::default();GetClientRect(w,&mut rc);
-  let ok=paint_argb(dc,rc,rc,st.pal.surface,|mem|{
+  let ok=paint_argb(dc,rc,rc,st.pal.surface,st.glass_floor(),|mem|{
    if w==st.child(LANGUAGE_ID){st.combo_paint(mem,rc,w);}
    else if w==st.child(OPACITY_ID){st.trackbar_paint(mem,w);}
    else{DefSubclassProc(w,0x318,mem as usize,0x4|0x8);}
@@ -680,6 +691,7 @@ impl State{
  unsafe fn paint_cursor(&self,dc:H,role:usize,animated:bool,r:Rect){let _=self.cursor_previews.paint(dc,role,animated,mask_pass(),[r.l,r.t,r.r,r.b]);}
  unsafe fn paint_selected_cursor(&self,dc:H,animated:bool,r:Rect){let _=self.cursor_previews.paint_selected(dc,animated,mask_pass(),[r.l,r.t,r.r,r.b]);}
  fn status_text(&self)->String{if self.quiet{self.tr("全屏静默中","Fullscreen quiet").into()}else if self.paused{self.tr("已暂停","Paused").into()}else if let Some(f)=self.fps{format!("{} · {:.0} FPS",self.tr("运行中","Running"),f)}else{self.tr("运行中 · — FPS","Running · — FPS").into()}}
+ fn glass_floor(&self)->u32{if !self.glass{return 0}let beta=glass_floor_alpha(self.dark,self.high_contrast);if beta==0{0}else{self.pal.base|(beta<<24)}}
  unsafe fn main_paint(&self,dc:H,r:Rect,glass:bool){
   if !glass{gradient(dc,r,self.pal.base,self.pal.base2);}let p=self.pal.paint();let sh=&self.shell;let q=|r:DipRect|self.pr(rect(r));
   solid(dc,q(sh.footer),p.surface);let footer=q(sh.footer);solid(dc,Rect::new(footer.l,footer.t,footer.w(),1),p.border);
@@ -815,7 +827,7 @@ impl State{unsafe fn audit_glass(&self)->Vec<GlassAudit>{
  for (name,id) in [("selected-card",CARD_FIRST+self.draft.coat as i32),("ordinary-card",CARD_FIRST+(self.draft.coat as i32+1)%COAT_COUNT as i32),("pointer",POINTER_FIRST),("toggle",SOUNDS_ID),("trackbar",OPACITY_ID),("language",LANGUAGE_ID),("reset",RESET_ID),("apply",APPLY_ID),("selected-tab",TAB_FIRST+self.tab.index()as i32),("selected-cursor-role",pointer_page::ROLE_FIRST+self.pointer_preview.role as i32),("ordinary-cursor-role",pointer_page::ROLE_FIRST+((self.pointer_preview.role+1)%17)as i32)]{
   let w=self.child(id);if GetWindowLongPtrW(w,-16)as u32&WS_VISIBLE==0{continue}let mut r=Rect::default();GetClientRect(w,&mut r);
   if r.w()<=0||r.h()<=0{continue}if let Some(buf)=Scratch::new(null_mut(),r.w(),r.h()){
-   let ok=paint_argb(buf.dc,r,r,self.pal.surface,|dc|{
+   let ok=paint_argb(buf.dc,r,r,self.pal.surface,self.glass_floor(),|dc|{
     if id==LANGUAGE_ID{self.combo_paint(dc,r,w)}
     else if id==OPACITY_ID{self.trackbar_paint(dc,w);}
     else{SendMessageW(w,0x318,dc as usize,0x4|0x8);}
@@ -857,14 +869,14 @@ unsafe fn common(w:H,m:u32,a:usize,b:isize,main:bool)->Option<isize>{
    // Dropdown list itself is a real native popup outside the extended frame;
    // leave list rows opaque for readability. Closed field is glass_child.
    if !st.glass||in_glass_pass()||(d.id as i32==LANGUAGE_ID&&d.state&0x1000==0){st.button_paint(d);}
-   else{let mut item=*d;let ok=paint_argb(d.dc,d.rect,d.rect,st.pal.surface,|mem|{item.dc=mem;st.button_paint(&item);});if !ok{PostMessageW(st.main,GLASS_FALLBACK,0,0);}}
+   else{let mut item=*d;let ok=paint_argb(d.dc,d.rect,d.rect,st.pal.surface,st.glass_floor(),|mem|{item.dc=mem;st.button_paint(&item);});if !ok{PostMessageW(st.main,GLASS_FALLBACK,0,0);}}
   }else if !d.hwnd.is_null()&&IsChild(w,d.hwnd)!=0{InvalidateRect(d.hwnd,null(),0);}return Some(1)
  }
  if m==0x4e&&b!=0{let hdr=&*(b as *const NmHeader);if hdr.code==(-12i32)as u32{
   if let Ok(st)=cell.try_borrow(){if hdr.from==st.child(OPACITY_ID){
    let n=&*(b as *const NmCustomDraw);
    if st.glass&&n.stage==1&&!n.dc.is_null()&&!in_glass_pass(){let mut rc=Rect::default();GetClientRect(n.header.from,&mut rc);let mut painted=false;
-    let ok=paint_argb(n.dc,rc,rc,st.pal.surface,|mem|{painted=st.trackbar_paint(mem,n.header.from);});
+    let ok=paint_argb(n.dc,rc,rc,st.pal.surface,st.glass_floor(),|mem|{painted=st.trackbar_paint(mem,n.header.from);});
     if !ok{PostMessageW(st.main,GLASS_FALLBACK,0,0);}if painted&&ok{return Some(4)}
    }else if st.dark_trackbar(n){return Some(4)}
   }}else if !hdr.from.is_null()&&IsChild(w,hdr.from)!=0{InvalidateRect(hdr.from,null(),0);}
@@ -949,6 +961,33 @@ impl SettingsWindow{
  assert_eq!(glass_pixel(0xffffff,0),0);assert_eq!(glass_pixel(0,0xffffff),0xff000000);assert_eq!(glass_pixel(0xffffff,0xffffff),0xffffffff);
  for a in [A_BASE,A_SURFACE,A_CARD,A_BORDER,A_SELECTED,A_STATUS,255]{let q=glass_pixel(0x00abcdef,alpha_color(a));assert_eq!(q>>24,a);assert!((q&255)<=a&&((q>>8)&255)<=a&&((q>>16)&255)<=a);}
  assert!(A_SURFACE>0&&A_SURFACE<200&&A_CARD<220&&A_SELECTED<230&&A_STATUS<220);
+}#[test]fn glass_floor_keeps_premultiplied_pixels_bounded(){
+ assert_eq!(glass_floor_alpha(true,true),0);assert_eq!(glass_floor_alpha(false,false),0);assert_eq!(glass_floor_alpha(true,false),A_BASE);
+ assert_eq!(glass_pixel_floor(0x00abcdef,alpha_color(114),0x001c1f26,0),glass_pixel(0x00abcdef,alpha_color(114)));
+ for beta in [0,1,128,200,255]{for base in [rgb(28,31,38),0,0xffffff]{for a in [0,1,64,128,200,254,255]{for c in [0,0x00abcdef,0x00ffffff,0x00102030]{
+  let q=glass_pixel_floor(c,alpha_color(a),base,beta);let(oa,or,og,ob)=(q>>24,q&255,(q>>8)&255,(q>>16)&255);
+  assert_eq!(oa,(a*255+beta*(255-a)+127)/255,"alpha beta={beta} a={a}");
+  assert!(or<=oa&&og<=oa&&ob<=oa,"premult exceeds alpha beta={beta} a={a} c={c:#x} q={q:#x}");
+ }}}}
+ assert_eq!(glass_pixel_floor(0x00f18167,0x00ffffff,0x001c1f26,200),0xfff18167);
+}
+#[test]fn dark_glass_floor_meets_wcag_contrast_over_light_backdrops(){
+ fn lin(c:u32)->f64{let s=c as f64/255.;if s<=0.04045{s/12.92}else{((s+0.055)/1.055).powf(2.4)}}
+ fn lum(c:u32)->f64{0.2126*lin(c&255)+0.7152*lin((c>>8)&255)+0.0722*lin((c>>16)&255)}
+ fn wcag(a:u32,b:u32)->f64{let(x,y)=(lum(a),lum(b));if x>y{(x+0.05)/(y+0.05)}else{(y+0.05)/(x+0.05)}}
+ fn over_backdrop(px:u32,backdrop:u32)->u32{let a=px>>24;let ch=|s:u32|(((px>>s)&255)*255+((backdrop>>s)&255)*(255-a)+127)/255;ch(0)|(ch(8)<<8)|(ch(16)<<16)}
+ fn layer(base:u32,fill:u32,alpha:u32,backdrop:u32)->u32{over_backdrop(glass_pixel_floor(fill,alpha_color(alpha),base,A_BASE),backdrop)}
+ let p=Palette::get(true);
+ // Dark Desktop Acrylic compresses the brightest white backdrop to #929292;
+ // test it alongside mid/bottom dark backdrops.
+ for backdrop in [rgb(146,146,146),rgb(32,32,32),rgb(0,0,0)]{
+  for (name,fill,a) in [("base",p.base,A_BASE),("base2",p.base2,72),("surface",p.surface,A_SURFACE),("card",p.card,A_CARD),("selected",p.selected,A_SELECTED),("pill",p.pill,A_STATUS)]{
+   let bg=layer(p.base,fill,a,backdrop);
+   for (label,fg) in [("text",p.text),("muted",p.muted)]{let cr=wcag(fg,bg);assert!(cr>=4.5,"{name}/{label} over {backdrop:#08x}: {cr:.2}");}
+  }
+  assert!(wcag(p.pill_text,layer(p.base,p.pill,A_STATUS,backdrop))>=4.5);
+  for (name,fill,a) in [("base",p.base,A_BASE),("surface",p.surface,A_SURFACE)]{let cr=wcag(p.accent,layer(p.base,fill,a,backdrop));assert!(cr>=4.5,"accent on {name} over {backdrop:#08x}: {cr:.2}");}
+ }
 }#[test]fn layout_repaint_is_deferred_and_covers_children(){assert_eq!(LAYOUT_MOVE_FLAGS&0x11c,0x11c);assert_eq!(LAYOUT_INVALIDATE_FLAGS&0x481,0x481);assert_eq!(LAYOUT_INVALIDATE_FLAGS&(0x100|0x200),0);}#[test]fn packed_roundtrip_and_invalid_inputs(){for c in 0..COAT_COUNT as u8{for size in [55,78,116]{for o in [10,55,100]{let mut s=Settings::default();s.coat=c;s.size=size;s.opacity=o;s.pointer=PointerMode::SystemDot;s.rate=RateMode::Fps30;s.auto_quiet=false;s.english=true;s.tight_follow=true;s.tight_sit=false;s.tight_prone=false;s.tight_wake=false;s.tight_rest=true;s.tight_dizzy=true;s.tight_board=true;s.enhanced_interaction=true;assert_eq!(decode_apply(encode_apply(&s)),Some(s));}}}assert_eq!(decode_apply(encode_apply(&Settings::default())&0x7fffff),Some(Settings::default()));assert!(decode_apply(-1).is_none());assert!(decode_apply(1isize<<31).is_none());assert!(decode_apply(1isize<<32).is_none());assert!(decode_apply(1isize<<33).is_none());assert!(decode_apply(1<<23).is_none());assert!(decode_apply(0).is_none());}}
 
 #[cfg(test)]mod live_settings_tests{
