@@ -28,3 +28,6 @@ opt-level = 2
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+[build-dependencies]
+sha2 = "0.10"

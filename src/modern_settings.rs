@@ -12,6 +12,34 @@ type H=*mut c_void;
 const APP:u32=SETTINGS_MESSAGE;
 pub const PREVIEW_SOUND:usize=15;pub const APPLY_MODERN:usize=16;pub const LIVE_MODERN:usize=24;pub const RETRY_SAVE:usize=25;
 pub const THEME_REQUEST:usize=27;
+pub const CLEAR_CACHE_REQUEST:usize=29;
+#[derive(Clone,Debug,Default,PartialEq,Eq)]
+pub enum CacheCleanupUi{
+ #[default] Idle,Running,Done(crate::cache::CleanupReport),Failed(String),
+}
+impl CacheCleanupUi{pub fn running(&self)->bool{matches!(self,Self::Running)}}
+#[derive(Clone,Debug,Default,PartialEq,Eq)]
+pub struct CacheUi{
+ pub overview:Option<Result<crate::cache::CacheOverview,String>>,
+ pub overview_pending:bool,
+ pub cleanup:CacheCleanupUi,
+}
+pub fn decode_disk_cleanup_request(raw:isize)->Option<u32>{
+ let serial=u32::try_from(raw).ok()?;(serial>0&&serial<=LIVE_SERIAL_MAX).then_some(serial)
+}
+// Confirmation belongs to the owner App, outside any WM_COMMAND RefCell borrow.
+// Cancel is the default; the wording authorizes a durable cache-mode change,
+// not deletion of settings, cursor backups, installations or unrelated files.
+pub fn confirm_disk_cleanup(owner:HWND,english:bool)->bool{
+ let title=wide(if english{"Clear all local frame caches?"}else{"清理全部本地帧缓存？"});
+ let message=wide(if english{
+  "Delete ChasePaw frame caches for all pets and sizes in recognized full-bake and on-demand formats, including recognized older versions. Unknown folders, other settings, system pointers and installed files are kept.\n\nBefore deletion ChasePaw will save live rendering as the active mode, stop existing cache writes, and stay in live rendering afterwards. To cache again, explicitly select a cache mode and Apply. Rebuilding can take time. Proceed?"
+ }else{
+  "将清理 ChasePaw 所有动物、尺寸的已识别完整烘焙和即时帧缓存（含已识别历史版本）。保留未识别目录、其他设置、系统指针和安装文件。\n\n清理前会保存实时渲染模式、停止现有缓存写入，清完后保持实时渲染。如需重新缓存，请手动选择缓存模式并点击应用，重新生成可能需要时间。是否继续？"
+ });
+ unsafe{MessageBoxW(owner.0,message.as_ptr(),title.as_ptr(),1|0x30|0x100)==1}
+}
+
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]#[repr(u8)]pub enum ThemeOp{Disable=0,Enable=1,Recover=2}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum ThemeOutcome{Cancelled,Succeeded,Failed}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]pub enum ThemeStatus{Off,Active,Suspended,Conflict,RecoveryFailed,Unavailable,ActivationFailed}
@@ -104,8 +132,6 @@ pub fn decode_apply(raw:isize)->Option<Settings>{
 const MAIN:&str="CatCursorRust.ModernSettings.v4";const PANEL:&str="CatCursorRust.ModernSettings.Panel.v4";
 pub const TAB_FIRST:i32=2190;pub const TAB_LAST:i32=2193;
 const ANIM_TIMER:usize=3;
-const WHEEL_TIMER:usize=4;
-const WHEEL_BATCH_MS:u32=10; // One short UI-thread batch, no blocking or helper thread.
 const FOOTER_TOGGLES:[i32;3]=[ENHANCED_ID,QUIET_ID,SOUNDS_ID];
 pub const CARD_FIRST:i32=2100;pub const POINTER_FIRST:i32=2120;pub const SIZE_FIRST:i32=2130;pub const RATE_FIRST:i32=2140;
 pub const OPACITY_ID:i32=2150;pub const SHAPES_ID:i32=2160;pub const SOUNDS_ID:i32=2161;pub const BAKED_ID:i32=2162;pub const QUIET_ID:i32=2163;pub const STARTUP_ID:i32=2164;pub const UPDATES_ID:i32=2165;
@@ -117,6 +143,7 @@ pub const CURSOR_THEME_ID:i32=2167;pub const RESTORE_CURSOR_ID:i32=2168;pub cons
 const THEME_CONTROLS:[i32;3]=[CURSOR_THEME_ID,CURSOR_THEME_STATUS_ID,RESTORE_CURSOR_ID];
 pub const CACHE_LIVE_ID:i32=2230;pub const CACHE_INSTANT_ID:i32=2231;
 pub const EXTRA_FIRST:i32=2232;pub const EXTRA_LAST:i32=2238;
+pub const CLEAR_CACHE_ID:i32=2239;
 const CACHE_CHOICES:[i32;3]=[CACHE_LIVE_ID,BAKED_ID,CACHE_INSTANT_ID];
 const TOGGLES:[i32;6]=[SHAPES_ID,SOUNDS_ID,QUIET_ID,STARTUP_ID,UPDATES_ID,ENHANCED_ID];
 const WS_CHILD:u32=0x40000000;const WS_VISIBLE:u32=0x10000000;const WS_TABSTOP:u32=0x10000;const WS_CLIPCHILDREN:u32=0x02000000;const WS_VSCROLL:u32=0x00200000;const GWLP_USERDATA:i32=-21;
@@ -438,12 +465,12 @@ const CENTER:u32=1|4|0x20|0x8000;const LEFT:u32=4|0x20|0x8000;const WRAP:u32=0x1
 // A dirty paint clips the original strips rather than stretching a new gradient.
 unsafe fn gradient(dc:H,r:Rect,dirty:Rect,a:u32,b:u32){let strips=32;for i in 0..strips{let t=r.t+r.h()*i/strips;let bot=r.t+r.h()*(i+1)/strips;let q=intersect(Rect{l:r.l,t,r:r.r,b:bot},dirty);if q.w()<=0||q.h()<=0{continue}let c=|sh:u32|{let x=((a>>sh)&255)as i32;let y=((b>>sh)&255)as i32;(x+(y-x)*i/(strips-1))as u32};solid(dc,q,c(0)|(c(8)<<8)|(c(16)<<16));}}
 struct State{
- main:H,panel:H,owner:H,instance:H,controls:Vec<(i32,H)>,applied:Settings,draft:Settings,live:LiveDraft,theme_draft:ThemeDraft,cursor_theme_status:ThemeStatus,theme_failed:bool,reset_after_recovery:bool,pref_pending:Option<Settings>,startup_pending:Option<bool>,action_failed:bool,save_failed:bool,retry_pending:bool,startup:bool,startup_draft:bool,paused:bool,quiet:bool,hint:String,fps:Option<f64>,elapsed:f64,frame_timing:Option<(f64,f64)>,disk_stats:Option<(u8,bool,u32,u64,u32)>,
+ main:H,panel:H,owner:H,instance:H,controls:Vec<(i32,H)>,applied:Settings,draft:Settings,live:LiveDraft,theme_draft:ThemeDraft,cursor_theme_status:ThemeStatus,theme_failed:bool,reset_after_recovery:bool,pref_pending:Option<Settings>,startup_pending:Option<bool>,action_failed:bool,save_failed:bool,retry_pending:bool,startup:bool,startup_draft:bool,paused:bool,quiet:bool,hint:String,fps:Option<f64>,elapsed:f64,frame_timing:Option<(f64,f64)>,disk_stats:Option<(u8,bool,u32,u64,u32)>,cache_ui:CacheUi,cleanup_request:Option<u32>,
  dpi:u32,icon_dpi:u32,title_icons:[H;2],dark:bool,high_contrast:bool,theme_override:Option<bool>,glass:bool,glass_wanted:bool,glass_fault:bool,glass_controls:bool,glass_override:Option<bool>,pal:Palette,font:H,small:H,bold:H,large:H,panel_brush:H,images:Vec<H>,image_bits:Vec<*const u32>,image_dc:H,mask_pet:Option<Scratch>,
- tab:Tab,scrolls:[i32;4],shell:v13::Shell,page:PageLayout,page_tab:Tab,pointer_preview:PointerPreview,cursor_previews:CursorPreviews,process_memory:Option<(usize,usize)>,memory_sampled:Option<std::time::Instant>,anim_timer:bool,scroll:i32,scroll_max:i32,total:i32,panel_w:i32,view_h:i32,wheel_target:Option<i32>,wheel_remainder:i32,wheel_started:Option<std::time::Instant>
+ tab:Tab,scrolls:[i32;4],shell:v13::Shell,page:PageLayout,page_tab:Tab,pointer_preview:PointerPreview,cursor_previews:CursorPreviews,process_memory:Option<(usize,usize)>,memory_sampled:Option<std::time::Instant>,anim_timer:bool,scroll:i32,scroll_max:i32,total:i32,panel_w:i32,view_h:i32,wheel_remainder:i32
 }
 impl State{
- fn new(owner:H,instance:H,s:&Settings,paused:bool,startup:bool,hint:&str)->Self{let dark=!light_system();Self{main:null_mut(),panel:null_mut(),owner,instance,controls:vec![],applied:*s,draft:*s,live:LiveDraft::default(),theme_draft:ThemeDraft::default(),cursor_theme_status:ThemeStatus::initial(s),theme_failed:false,reset_after_recovery:false,pref_pending:None,startup_pending:None,action_failed:false,save_failed:false,retry_pending:false,startup,startup_draft:startup,paused,quiet:false,hint:hint.into(),fps:None,elapsed:0.,frame_timing:None,disk_stats:None,dpi:96,icon_dpi:0,title_icons:[null_mut();2],dark,high_contrast:false,theme_override:None,glass:false,glass_wanted:false,glass_fault:false,glass_controls:true,glass_override:None,pal:Palette::get(dark),font:null_mut(),small:null_mut(),bold:null_mut(),large:null_mut(),panel_brush:null_mut(),images:vec![],image_bits:vec![],image_dc:null_mut(),mask_pet:None,tab:Tab::Appearance,scrolls:[0;4],shell:v13::shell_layout(1020,740),page:v13::appearance_layout(772),page_tab:Tab::Appearance,pointer_preview:PointerPreview::default(),cursor_previews:CursorPreviews::default(),process_memory:None,memory_sampled:None,anim_timer:false,scroll:0,scroll_max:0,total:0,panel_w:0,view_h:600,wheel_target:None,wheel_remainder:0,wheel_started:None}}
+ fn new(owner:H,instance:H,s:&Settings,paused:bool,startup:bool,hint:&str)->Self{let dark=!light_system();Self{main:null_mut(),panel:null_mut(),owner,instance,controls:vec![],applied:*s,draft:*s,live:LiveDraft::default(),theme_draft:ThemeDraft::default(),cursor_theme_status:ThemeStatus::initial(s),theme_failed:false,reset_after_recovery:false,pref_pending:None,startup_pending:None,action_failed:false,save_failed:false,retry_pending:false,startup,startup_draft:startup,paused,quiet:false,hint:hint.into(),fps:None,elapsed:0.,frame_timing:None,disk_stats:None,cache_ui:CacheUi::default(),cleanup_request:None,dpi:96,icon_dpi:0,title_icons:[null_mut();2],dark,high_contrast:false,theme_override:None,glass:false,glass_wanted:false,glass_fault:false,glass_controls:true,glass_override:None,pal:Palette::get(dark),font:null_mut(),small:null_mut(),bold:null_mut(),large:null_mut(),panel_brush:null_mut(),images:vec![],image_bits:vec![],image_dc:null_mut(),mask_pet:None,tab:Tab::Appearance,scrolls:[0;4],shell:v13::shell_layout(1020,740),page:v13::appearance_layout(772),page_tab:Tab::Appearance,pointer_preview:PointerPreview::default(),cursor_previews:CursorPreviews::default(),process_memory:None,memory_sampled:None,anim_timer:false,scroll:0,scroll_max:0,total:0,panel_w:0,view_h:600,wheel_remainder:0}}
  // Load exact small/large raster sizes from the existing multi-resolution ICO.
  // These LoadImageW handles are owned, not LR_SHARED; replace only after the
  // HWND accepts the new icon, and release them when the settings window closes.
@@ -525,6 +552,7 @@ impl State{
   for id in pointer_page::SIZE_FIRST..=pointer_page::SIZE_LAST{self.make(self.panel,id,"BUTTON","",WS_TABSTOP|0xb)?;}
   for id in EXTRA_FIRST..=EXTRA_LAST{self.make(self.panel,id,"BUTTON","",WS_TABSTOP|0xb)?;}
   for id in TIGHT_FIRST..=TIGHT_LAST{self.make(self.panel,id,"BUTTON","",WS_TABSTOP|0xb)?;}
+  self.make(self.panel,CLEAR_CACHE_ID,"BUTTON","",WS_TABSTOP|0xb)?;
   for i in 0..3{self.make(self.panel,RATE_FIRST+i,"BUTTON","",WS_TABSTOP|0xb)?;}
   for id in [CACHE_LIVE_ID,BAKED_ID,CACHE_INSTANT_ID,STARTUP_ID,UPDATES_ID]{self.make(self.panel,id,"BUTTON","",WS_TABSTOP|0xb)?;}
   for id in FOOTER_TOGGLES{self.make(self.main,id,"BUTTON","",WS_TABSTOP|0xb)?;}
@@ -559,6 +587,7 @@ impl State{
    self.tr("三花德文加快下板","Devon Leaves the Board Faster")
   ][(id-TIGHT_FIRST) as usize].into(),
   CURSOR_THEME_ID=>self.tr("使用 ChasePaw 指针主题","Use ChasePaw pointer theme").into(),RESTORE_CURSOR_ID=>self.tr("一键恢复系统指针","Restore system pointer").into(),CURSOR_THEME_STATUS_ID=>self.cursor_theme_status_text().into(),
+  CLEAR_CACHE_ID=>if self.cache_ui.cleanup.running(){self.tr("正在清理…","Clearing…").into()}else{self.tr("清理全部帧缓存","Clear all caches").into()},
    ENHANCED_ID=>self.tr("互动增强（实验）","Enhanced interactions (experimental)").into(),UPDATES_ID=>self.tr("更新提醒","Update notifications").into(),RESET_ID=>self.tr("恢复默认","Reset defaults").into(),APPLY_ID=>if self.save_failed&&preferences_equal(&self.draft,&self.applied){self.tr("重试保存","Retry save").into()}else{self.tr("应用","Apply").into()},PREVIEW_ID=>self.tr("试听音效","Test sound").into(),PAUSE_ID=>if self.paused{self.tr("恢复","Resume").into()}else{self.tr("暂停","Pause").into()},_=>String::new()}}
  fn on(&self,id:i32)->bool{match id{
   TAB_FIRST..=TAB_LAST=>id==TAB_FIRST+self.tab.index()as i32,
@@ -572,6 +601,35 @@ impl State{
   else{label}
  }
  unsafe fn sync_name(&self,id:i32){let h=self.child(id);if !h.is_null(){SetWindowTextW(h,wide(&self.access_name(id)).as_ptr());}}
+ fn cache_mode_locked(&self)->bool{self.cleanup_request.is_some()||self.cache_ui.cleanup.running()}
+ unsafe fn sync_cache_controls(&self){
+  let locked=self.cache_mode_locked();
+  for id in CACHE_CHOICES{EnableWindow(self.child(id),(!locked)as i32);}
+  EnableWindow(self.child(CLEAR_CACHE_ID),(!locked&&self.pref_pending.is_none())as i32);
+  self.sync_name(CLEAR_CACHE_ID);
+  InvalidateRect(self.child(CLEAR_CACHE_ID),null(),0);
+  if self.tab==Tab::Performance{
+   for id in CACHE_CHOICES{InvalidateRect(self.child(id),null(),0);}
+   self.invalidate_dynamic(DynamicField::CacheCleanupStatus);
+  }
+ }
+ unsafe fn request_disk_cleanup(&mut self){
+  if self.cache_mode_locked()||self.pref_pending.is_some(){return}
+  if let Some(serial)=next_live_serial(){
+   if self.post(CLEAR_CACHE_REQUEST,serial as isize){self.cleanup_request=Some(serial);self.sync_cache_controls();return;}
+  }
+  self.cache_ui.cleanup=CacheCleanupUi::Failed(self.tr("无法发起清理请求，请重试。","Cannot request cache cleanup. Retry.").to_owned());
+  self.sync_cache_controls();
+ }
+ unsafe fn set_cache_ui(&mut self,value:&CacheUi){
+  let overview_changed=self.cache_ui.overview!=value.overview||self.cache_ui.overview_pending!=value.overview_pending;
+  let cleanup_changed=self.cache_ui.cleanup!=value.cleanup;
+  if !overview_changed&&!cleanup_changed{return}
+  self.cache_ui=value.clone();
+  if cleanup_changed{self.sync_cache_controls();}
+  if overview_changed&&self.tab==Tab::Performance{self.invalidate_dynamic(DynamicField::DiskCacheOverview);}
+ }
+
  fn cursor_theme_status_text(&self)->&'static str{if self.theme_draft.pending.is_some(){self.tr("等待确认或恢复完成…","Waiting for confirmation or recovery…")}else if self.theme_failed&&!self.cursor_theme_status.warning(){self.tr("指针主题操作未完成，请重试。","Pointer theme change failed. Please retry.")}else{self.cursor_theme_status.label(self.draft.english)}}
  unsafe fn sync_cursor_theme(&self){
   let pending=self.theme_draft.pending.is_some();let available=!pending&&!self.live.waiting(4);
@@ -593,12 +651,12 @@ impl State{
    let complete_reset=std::mem::take(&mut self.reset_after_recovery)&&outcome==ThemeOutcome::Succeeded;if complete_reset{self.reset_defaults();self.sync();}
   }
  }
- unsafe fn reset_defaults(&mut self){let defaults=Settings::default();self.action_failed=false;let mut any_failed=false;for w in 1..=4{self.live_change(w,appearance_value(&defaults,w).unwrap());any_failed|=self.action_failed;}self.action_failed=any_failed;copy_preferences(&mut self.draft,&defaults);self.startup_draft=false;}
+ unsafe fn reset_defaults(&mut self){let defaults=Settings::default();self.action_failed=false;let mut any_failed=false;for w in 1..=4{self.live_change(w,appearance_value(&defaults,w).unwrap());any_failed|=self.action_failed;}self.action_failed=any_failed;let mode=self.draft.cache_mode();copy_preferences(&mut self.draft,&defaults);if self.cache_mode_locked(){self.draft.set_cache_mode(mode);}self.startup_draft=false;}
  unsafe fn set_cursor_theme_status(&mut self,status:ThemeStatus){if self.cursor_theme_status!=status{self.cursor_theme_status=status;self.sync_cursor_theme();}}
  unsafe fn sync(&mut self){
   for(id,_)in &self.controls{if *id!=LANGUAGE_ID{self.sync_name(*id);}}
   SendMessageW(self.child(LANGUAGE_ID),0x14e,self.draft.english as usize,0);SendMessageW(self.child(OPACITY_ID),0x405,1,self.draft.opacity as isize);
-  EnableWindow(self.child(SHAPES_ID),(self.draft.pointer==PointerMode::Laser)as i32);self.sync_cursor_theme();
+  EnableWindow(self.child(SHAPES_ID),(self.draft.pointer==PointerMode::Laser)as i32);self.sync_cursor_theme();self.sync_cache_controls();
   for id in TIGHT_FIRST..=TIGHT_LAST{EnableWindow(self.child(id),(self.draft.tight_available()&&(id==TIGHT_FIRST||self.draft.tight_follow)) as i32);}EnableWindow(self.child(PREVIEW_ID),(!self.quiet&&!self.paused&&self.applied.sounds&&self.draft.sounds)as i32);EnableWindow(self.child(APPLY_ID),self.apply_ready()as i32);
   SetWindowTextW(self.main,wide(&format!("{} · v{}",self.tr("ChasePaw 设置","ChasePaw Settings"),env!("CARGO_PKG_VERSION"))).as_ptr());self.repaint();
  }
@@ -668,9 +726,6 @@ impl State{
   if current!=show{SetWindowPos(h,null_mut(),0,0,0,0,LAYOUT_MOVE_FLAGS|0x1|0x2|if show{0x40}else{0x80});}
  }
  unsafe fn layout(&mut self){
-  // A resize/DPI change consumes a queued DIP destination in the new geometry,
-  // never replays an old timer against the newly sized viewport.
-  if let Some(target)=self.take_wheel_target(){self.scroll=target;}
   let mut r=Rect::default();if GetClientRect(self.main,&mut r)==0{return}
   let(w,h)=(self.dip(r.w()),self.dip(r.h()));if w<1||h<1{return}
   self.shell=v13::shell_layout(w,h);
@@ -698,9 +753,6 @@ impl State{
  }
  unsafe fn change_tab(&mut self,new:Tab){
   if new==self.tab{return}
-  // Save pending wheel movement only into the old tab. There is no reason to
-  // paint an intermediate position of that tab immediately before hiding it.
-  if let Some(target)=self.take_wheel_target(){self.scroll=target.clamp(0,self.scroll_max);}
   self.wheel_remainder=0;
   // Move focus out of the old page before hiding it, including scroll-reveal
   // messages queued by earlier focus events. Drafts and pending ACKs are not reset.
@@ -740,26 +792,13 @@ impl State{
   let q=self.pr(rect(self.shell.cursor));InvalidateRect(self.main,&q,0);
   if self.tab==Tab::Pointer{if let Some((_,q))=self.page.dynamic.iter().find(|(f,_)|*f==DynamicField::PointerPreview){let q=self.panel_rect(rect(*q));InvalidateRect(self.panel,&q,0);}}
  }
- unsafe fn take_wheel_target(&mut self)->Option<i32>{
-  if self.wheel_started.take().is_some(){KillTimer(self.main,WHEEL_TIMER);}
-  self.wheel_target.take()
- }
- unsafe fn flush_wheel(&mut self){
-  if let Some(y)=self.take_wheel_target(){self.scroll_to(y);}
- }
+ // Apply each effective wheel delta immediately. Windows merges invalid regions
+ // naturally before WM_PAINT; never hold input behind a low-priority timer.
+ // Fractional DIP movement still accumulates across high-resolution events.
  unsafe fn wheel(&mut self,delta:i32){
-  let (target,left)=wheel_scroll_step(self.wheel_target.unwrap_or(self.scroll),self.scroll_max,self.wheel_remainder,delta);
+  let (target,left)=wheel_scroll_step(self.scroll,self.scroll_max,self.wheel_remainder,delta);
   self.wheel_remainder=left;
-  if target==self.scroll{let _=self.take_wheel_target();return}
-  self.wheel_target=Some(target);
-  // When a heavy input burst delays low-priority WM_TIMER, the incoming event
-  // itself flushes at the same deadline; responsiveness does not depend on idle.
-  if let Some(start)=self.wheel_started{
-   if start.elapsed()>=std::time::Duration::from_millis(u64::from(WHEEL_BATCH_MS)){self.flush_wheel();}
-  }else{
-   self.wheel_started=Some(std::time::Instant::now());
-   if SetTimer(self.main,WHEEL_TIMER,WHEEL_BATCH_MS,null_mut())==0{self.flush_wheel();}
-  }
+  self.scroll_to(target);
  }
  unsafe fn scroll_to(&mut self,y:i32){
   let v=y.clamp(0,self.scroll_max);if v==self.scroll{return}
@@ -802,7 +841,7 @@ impl State{
   // Query actual focus here, never trust a stale HWND posted by an earlier
   // keyboard event. This executes after the native dialog focus transition.
   let h=GetFocus();if h.is_null()||IsChild(self.panel,h)==0||GetWindowLongPtrW(h,-16)as u32&WS_VISIBLE==0{return}
-  self.flush_wheel();self.wheel_remainder=0;
+  self.wheel_remainder=0;
   let mut r=Rect::default();let mut viewport=Rect::default();
   if GetWindowRect(h,&mut r)==0||GetClientRect(self.panel,&mut viewport)==0{return}
   let mut top=Point{x:r.l,y:r.t};let mut bottom=Point{x:r.r,y:r.b};
@@ -811,16 +850,16 @@ impl State{
   if d!=0{self.scroll_to(self.scroll.saturating_add(d))}
  }
  unsafe fn scroll_msg(&mut self,code:usize){
-  // Explicit scrollbar navigation takes precedence over a pending wheel batch.
-  // Consume line/page movement relative to the desired position, while native
-  // thumb tracking uses GetScrollInfo and must not be overwritten beforehand.
-  let old=self.take_wheel_target().unwrap_or(self.scroll);self.wheel_remainder=0;let mut s=ScrollInfo{size:std::mem::size_of::<ScrollInfo>()as u32,mask:0x10,min:0,max:0,page:0,pos:0,track:0};GetScrollInfo(self.panel,1,&mut s);let n=match code&0xffff{0=>old-28,1=>old+28,2=>old-(self.view_h-32).max(1),3=>old+(self.view_h-32).max(1),4|5=>s.track,6=>0,7=>self.scroll_max,_=>old};self.scroll_to(n);}
+  // Scrollbar operations start a new gesture in the current viewport.
+  let old=self.scroll;self.wheel_remainder=0;let mut s=ScrollInfo{size:std::mem::size_of::<ScrollInfo>()as u32,mask:0x10,min:0,max:0,page:0,pos:0,track:0};GetScrollInfo(self.panel,1,&mut s);let n=match code&0xffff{0=>old-28,1=>old+28,2=>old-(self.view_h-32).max(1),3=>old+(self.view_h-32).max(1),4|5=>s.track,6=>0,7=>self.scroll_max,_=>old};self.scroll_to(n);}
  unsafe fn button(&mut self,id:i32,notify:u16){let source=self.child(id);if !source.is_null()&&GetWindowLongPtrW(source,-16)as u32&WS_VISIBLE==0{return}if id==LANGUAGE_ID&&notify==1{self.draft.english=SendMessageW(self.child(id),0x147,0,0)==1;self.sync();return}if notify!=0{return}
   if let Some(tab)=id.checked_sub(TAB_FIRST).and_then(|n|usize::try_from(n).ok()).and_then(Tab::from_index){self.change_tab(tab);return}
   // A message for a hidden page is not a user interaction; do not send a live
   // mutation or theme request for an inactive control.
   let h=self.child(id);if !h.is_null()&&GetParent(h)==self.panel&&!self.page.controls.iter().any(|(i,r)|*i==id&&!r.is_empty()){return}
   let previous=self.pointer_preview;
+  if id==CLEAR_CACHE_ID{self.request_disk_cleanup();return}
+  if CACHE_CHOICES.contains(&id)&&self.cache_mode_locked(){return}
   if self.pointer_preview.select(id){
    if previous!=self.pointer_preview{
     self.sync_preview_view();
@@ -927,6 +966,31 @@ impl State{
    DynamicField::RenderMode=>write(dc,match self.applied.cache_mode(){1=>self.tr("已应用：完整烘焙","Applied: full bake"),2=>self.tr("已应用：即时按需缓存","Applied: on-demand cache"),_=>self.tr("已应用：实时渲染","Applied: live render")},a,self.small,p.text,WRAP),
    DynamicField::FrameP95|DynamicField::FrameMax=>{let ms=self.frame_timing.map(|v|if field==DynamicField::FrameP95{v.0}else{v.1});write(dc,&ms.map(|v|format!("{v:.2} ms")).unwrap_or_else(||"—".into()),a,self.large,p.text,CENTER);},
    DynamicField::DiskCacheStatus=>{let t=match self.disk_stats{Some((0,_,_,_,_))=>self.tr("实时模式 · 不使用磁盘帧缓存","Live mode · no disk frame cache").into(),Some((1,true,frames,bytes,pending))=>format!("{}: {frames} / {:.2} MiB · {} {pending}",self.tr("完整缓存","Complete cache"),bytes as f64/1048576.,self.tr("等待","Pending")),Some((2,true,frames,bytes,pending))=>format!("{}: {frames} / {:.2} MiB · {} {pending}",self.tr("即时索引记录","On-demand index records"),bytes as f64/1048576.,self.tr("等待","Pending")),Some((_,false,_,_,pending))=>format!("{} · {} {pending}",self.tr("索引尚未就绪","Index not ready"),self.tr("等待","Pending")),_=>"—".into()};write(dc,&t,a,self.small,p.text,WRAP);},
+   DynamicField::DiskCacheOverview=>{
+    let t=if self.cache_ui.cleanup.running(){self.tr("清理中，完成后重新扫描。","Clearing; scan again after completion.").into()}
+    else if let Some(Ok(q))=self.cache_ui.overview.as_ref(){
+     let files=q.full_files.saturating_add(q.demand_files);
+     let bytes=q.full_bytes.saturating_add(q.demand_bytes);
+     let mut text=format!("{} {:.2} MiB · {files} {}",if q.failed_entries>0{self.tr("已识别至少","Recognized, at least")}else{self.tr("已识别合计","Recognized total")},bytes as f64/1048576.,self.tr("个文件","files"));
+     if q.failed_entries>0{text.push_str(&format!("\n{} {}",self.tr("未完整扫描的条目：","Entries not fully scanned:"),q.failed_entries));}
+     if self.cache_ui.overview_pending{text.push_str(self.tr("\n正在刷新上次扫描结果…","\nRefreshing previous scan…"));}
+     text
+    }else if self.cache_ui.overview_pending{self.tr("正在扫描全部缓存文件…","Scanning all cache files…").into()}
+    else if let Some(Err(e))=self.cache_ui.overview.as_ref(){format!("{}: {e}",self.tr("无法读取缓存大小","Cannot read cache size"))}
+    else{self.tr("—（尚未测量）","— (not measured)").into()};
+    write(dc,&t,a,self.small,p.text,WRAP);
+   },
+   DynamicField::CacheCleanupStatus=>{
+    let t=if self.cleanup_request.is_some(){self.tr("等待确认…","Waiting for confirmation…").into()}
+    else{match &self.cache_ui.cleanup{
+     CacheCleanupUi::Idle=>self.tr("清理独立于应用按钮；确认后保存实时模式，清完不自动重建。","Separate from Apply: confirmation saves live rendering and prevents automatic rebuilding.").into(),
+     CacheCleanupUi::Running=>self.tr("正在停止缓存写入并清理，请稍候。清理期间不能启用磁盘缓存。","Stopping cache writes and clearing files. Disk cache stays disabled during cleanup.").into(),
+     CacheCleanupUi::Done(q) if q.failed_files==0=>format!("{} {} {} · {:.2} MiB。{}",self.tr("已清理","Removed"),q.removed_files,self.tr("个文件","files"),q.removed_bytes as f64/1048576.,self.tr("清理前已保存实时模式。","Live rendering was saved before cleanup.")),
+     CacheCleanupUi::Done(q)=>format!("{} {} {} / {:.2} MiB；{} {}。{}",self.tr("部分清理：已删除","Partial cleanup: removed"),q.removed_files,self.tr("个文件","files"),q.removed_bytes as f64/1048576.,self.tr("未清理的条目：","Entries not cleared:"),q.failed_files,self.tr("请检查权限并重试。","Check permissions and retry.")),
+     CacheCleanupUi::Failed(e)=>format!("{}: {e}",self.tr("清理未完成","Cleanup incomplete")),
+    }};
+    write(dc,&t,a,self.small,p.text,WRAP);
+   },
   }}
  }
  // NM_CUSTOMDRAW only paints the native opacity trackbar. Drag, keyboard,
@@ -1072,15 +1136,14 @@ unsafe fn common(w:H,m:u32,a:usize,b:isize,main:bool)->Option<isize>{
  }}
  if matches!(m,0x132|0x133|0x134|0x135|0x136|0x137|0x138){if let Ok(st)=cell.try_borrow(){SetBkMode(a as H,1);SetTextColor(a as H,st.pal.text);SetBkColor(a as H,st.pal.surface);if !st.panel_brush.is_null(){return Some(st.panel_brush as isize)}}}
  if m==0x10&&main{DestroyWindow(w);return Some(0)}
- if m==2&&main{KillTimer(w,WHEEL_TIMER);KillTimer(w,ANIM_TIMER);KillTimer(w,2);if let Ok(st)=cell.try_borrow(){st.cursor_previews.clear();let _=st.post(12,w as isize);}return Some(0)}
+ if m==2&&main{KillTimer(w,ANIM_TIMER);KillTimer(w,2);if let Ok(st)=cell.try_borrow(){st.cursor_previews.clear();let _=st.post(12,w as isize);}return Some(0)}
  if m==WM_COMMAND{let id=(a&0xffff)as i32;if main&&id==2{DestroyWindow(w);return Some(0)}if let Ok(mut st)=cell.try_borrow_mut(){st.button(id,((a>>16)&0xffff)as u16);}return Some(0)}
  if m==WM_HSCROLL{if let Ok(mut st)=cell.try_borrow_mut(){if st.tab==Tab::Appearance&&b as H==st.child(OPACITY_ID){let v=SendMessageW(st.child(OPACITY_ID),0x400,0,0).clamp(10,100);st.live_change(3,v);}}return Some(0)}
  if m==WM_VSCROLL&&!main{if let Ok(mut st)=cell.try_borrow_mut(){st.scroll_msg(a);}return Some(0)}
  if m==WM_MOUSEWHEEL{if let Ok(mut st)=cell.try_borrow_mut(){st.wheel(((a>>16)&0xffff)as u16 as i16 as i32);}return Some(0)}
- if main&&m==0x113&&a==WHEEL_TIMER{if let Ok(mut st)=cell.try_borrow_mut(){st.flush_wheel();}return Some(0)}
- if m==WM_SIZE&&main{if let Ok(mut st)=cell.try_borrow_mut(){if !st.panel.is_null(){if a!=1{st.layout();}else{st.flush_wheel();}st.sync_preview_view();}}return Some(0)}
+ if m==WM_SIZE&&main{if let Ok(mut st)=cell.try_borrow_mut(){if !st.panel.is_null(){if a!=1{st.layout();}st.sync_preview_view();}}return Some(0)}
  if m==0x02e0&&main&&b!=0{if let Ok(mut st)=cell.try_borrow_mut(){let proposed=&*(b as *const Rect);st.dpi=((a&0xffff)as u32).clamp(72,768);st.sync_title_icons();SetWindowPos(w,null_mut(),proposed.l,proposed.t,proposed.w(),proposed.h(),LAYOUT_MOVE_FLAGS);st.fonts();st.layout();st.sync_preview_view();}return Some(0)}
- if main&&m==0x18{if let Ok(mut st)=cell.try_borrow_mut(){if a==0{st.flush_wheel();st.cursor_previews.clear();if st.anim_timer{KillTimer(w,ANIM_TIMER);st.anim_timer=false;}}else{st.sync_preview_view();}}return None}
+ if main&&m==0x18{if let Ok(mut st)=cell.try_borrow_mut(){if a==0{st.wheel_remainder=0;st.cursor_previews.clear();if st.anim_timer{KillTimer(w,ANIM_TIMER);st.anim_timer=false;}}else{st.sync_preview_view();}}return None}
  if main&&m==0x113&&a==ANIM_TIMER{if let Ok(mut st)=cell.try_borrow_mut(){if st.tab==Tab::Pointer&&IsWindowVisible(st.main)!=0&&IsIconic(st.main)==0{if st.cursor_previews.tick(){st.redraw_cursor_preview();}}else{st.sync_preview_view();}}return Some(0)}
  if main&&(m==0x1a||m==0x31a||m==0x15||m==0x31e||m==0x113&&a==2){if let Ok(mut st)=cell.try_borrow_mut(){st.theme(matches!(m,0x1a|0x31a|0x15|0x31e));}return Some(0)}
  None
@@ -1088,6 +1151,10 @@ unsafe fn common(w:H,m:u32,a:usize,b:isize,main:bool)->Option<isize>{
 unsafe extern "system" fn wnd_proc(w:H,m:u32,a:usize,b:isize)->isize{match std::panic::catch_unwind(||common(w,m,a,b,true)){Ok(Some(r))=>r,_=>DefWindowProcW(w,m,a,b)}}
 unsafe extern "system" fn panel_proc(w:H,m:u32,a:usize,b:isize)->isize{match std::panic::catch_unwind(||common(w,m,a,b,false)){Ok(Some(r))=>r,_=>DefWindowProcW(w,m,a,b)}}
 unsafe fn reg(instance:H,name:&str,proc:unsafe extern "system" fn(H,u32,usize,isize)->isize)->io::Result<()>{let n=wide(name);let wc=WndClass{style:0,proc:Some(proc),cls_extra:0,wnd_extra:0,instance,icon:if name==MAIN{LoadIconW(instance,APP_ICON as *const u16)}else{null_mut()},cursor:LoadCursorW(null_mut(),32512usize as*const u16),background:null_mut(),menu:null(),class:n.as_ptr()};if RegisterClassW(&wc)==0{let e=io::Error::last_os_error();if e.raw_os_error()!=Some(1410){return Err(e)}}Ok(())}
+// Test-only attribution of the real Win32 invalidation requests emitted by
+// status(). This distinguishes app damage from async USER/DWM/window damage.
+#[cfg(test)]
+thread_local!{static QA_STATUS_DAMAGE:RefCell<Vec<(usize,Rect,i32)>>=const{RefCell::new(Vec::new())};}
 struct ModernWindow{hwnd:HWND,state:Box<RefCell<State>>}
 impl ModernWindow{
  fn open(instance:HINSTANCE,owner:HWND,s:&Settings,paused:bool,startup:bool,hint:&str)->io::Result<Self>{unsafe{
@@ -1125,7 +1192,13 @@ impl ModernWindow{
     if !h.is_null()&&(IsWindowEnabled(h)!=0)!=enabled{EnableWindow(h,enabled as i32);InvalidateRect(h,null(),0);}
    }
    for (changed,q) in [(old_badge!=s.status_text(),s.shell.badge),(old_secs!=s.elapsed.max(0.)as u64,s.shell.info)]{
-    if changed&&!q.is_empty(){let q=s.pr(rect(q));InvalidateRect(s.main,&q,0);}
+    if changed&&!q.is_empty(){
+     let q=s.pr(rect(q));let result=InvalidateRect(s.main,&q,0);
+     #[cfg(test)]
+     QA_STATUS_DAMAGE.with(|events|events.borrow_mut().push((s.main as usize,q,result)));
+     #[cfg(not(test))]
+     let _=result;
+    }
    }
   }
  }
@@ -1155,6 +1228,29 @@ impl SettingsWindow{
  pub fn set_status(&mut self,fps:Option<f64>,elapsed:f64,quiet:bool){if let Inner::Modern(w)=&mut self.inner{w.status(fps,elapsed,quiet)}}
  pub fn set_frame_timing(&mut self,timing:Option<(f64,f64)>){if let Inner::Modern(w)=&mut self.inner{if w.is_open(){let mut s=w.state.borrow_mut();let value=timing.filter(|(a,b)|a.is_finite()&&b.is_finite()&&*a>=0.&&*a<=*b);if value!=s.frame_timing{s.frame_timing=value;if s.tab==Tab::Performance{unsafe{s.invalidate_dynamic(DynamicField::FrameP95);s.invalidate_dynamic(DynamicField::FrameMax);}}}}}}
  pub fn set_disk_cache_status(&mut self,mode:u8,index_ready:bool,frames:u32,bytes:u64,pending:u32){if let Inner::Modern(w)=&mut self.inner{if w.is_open(){let mut s=w.state.borrow_mut();let value=(mode<=2).then_some((mode,index_ready,frames,bytes,pending));if value!=s.disk_stats{s.disk_stats=value;if s.tab==Tab::Performance{unsafe{s.invalidate_dynamic(DynamicField::DiskCacheStatus);}}}}}}
+ pub fn cache_overview_visible(&self)->bool{
+  match &self.inner{Inner::Modern(w)=>w.is_open()&&{
+   let s=w.state.borrow();s.tab==Tab::Performance&&unsafe{IsWindowVisible(s.main)!=0&&IsIconic(s.main)==0}
+  },_=>false}
+ }
+ pub fn accepts_disk_cleanup_request(&self,serial:u32)->bool{
+  matches!(&self.inner,Inner::Modern(w) if w.is_open()&&w.state.borrow().cleanup_request==Some(serial))
+ }
+ pub fn set_cache_ui(&mut self,value:&CacheUi){
+  if let Inner::Modern(w)=&mut self.inner{if w.is_open(){unsafe{w.state.borrow_mut().set_cache_ui(value);}}}
+ }
+ pub fn ack_disk_cleanup_request(&mut self,serial:u32,actual_mode:Option<u8>,value:&CacheUi){
+  if let Inner::Modern(w)=&mut self.inner{if w.is_open(){
+   let mut s=w.state.borrow_mut();if s.cleanup_request!=Some(serial){return}
+   s.cleanup_request=None;
+   // A confirmed operation owns only the cache-mode fields. Never overwrite
+   // other uncommitted preferences or the live coat/size/pointer selections.
+   if let Some(mode)=actual_mode.filter(|&n|n<=2){s.applied.set_cache_mode(mode);s.draft.set_cache_mode(mode);}
+   s.cache_ui=value.clone();
+   unsafe{s.sync();}
+  }}
+ }
+
  /// Isolated screenshot QA only; changes no global OS theme preference.
  #[doc(hidden)]pub fn set_theme_for_test(&mut self,dark:bool){if let Inner::Modern(w)=&mut self.inner{w.theme_override(dark)}}
  #[doc(hidden)]pub fn glass_alpha_probe_for_test(&self)->Vec<GlassAudit>{match &self.inner{Inner::Modern(w)=>unsafe{w.state.borrow().audit_glass()},_=>Vec::new()}}
@@ -1276,6 +1372,10 @@ impl SettingsWindow{
 
 #[cfg(test)]mod cursor_theme_ui_tests{
  use super::*;
+ #[test]fn cleanup_request_bounded(){
+  assert_eq!(decode_disk_cleanup_request(1),Some(1));assert_eq!(decode_disk_cleanup_request(LIVE_SERIAL_MAX as isize),Some(LIVE_SERIAL_MAX));
+  for bad in [-1,0,i64::from(LIVE_SERIAL_MAX)as isize+1,isize::MAX]{assert_eq!(decode_disk_cleanup_request(bad),None);}
+ }
  #[test]fn theme_request_bounded_and_separate(){
   for op in [ThemeOp::Disable,ThemeOp::Enable,ThemeOp::Recover]{for serial in [1,LIVE_SERIAL_MAX]{assert_eq!(decode_theme_request(encode_theme_request(op,serial).unwrap()),Some((op,serial)));}}
   for serial in [0,LIVE_SERIAL_MAX+1]{assert!(encode_theme_request(ThemeOp::Enable,serial).is_none());}
@@ -1389,33 +1489,57 @@ impl SettingsWindow{
   enc.write_header().map_err(|e|e.to_string())?.write_image_data(&rgb).map_err(|e|e.to_string())?;
   Ok(())
  }
- // Real settings HWND invalidation path; no fake counters or layout model.
+ // Validate the real emitted status() damage with HWND identity, exact
+ // physical rectangle and InvalidateRect result, not an unrelated async OS
+ // invalidation queued while creating or activating a new window.
+ fn take_status_damage()->Vec<(usize,Rect,i32)>{QA_STATUS_DAMAGE.with(|events|std::mem::take(&mut *events.borrow_mut()))}
  unsafe fn status_dirty_contract(win:&mut SettingsWindow){
   let main=win.hwnd().0;
-  win.set_status(Some(60.),41.,false);assert_ne!(ValidateRect(main,null()),0);
-  win.set_status(Some(60.1),41.8,false);
+  assert_eq!(page_state(win).tab,Tab::Appearance);
+  win.set_status(Some(60.),41.,false);
+  // Drain startup drawing and validate before measuring each operation.
+  RedrawWindow(main,null(),null_mut(),0x1|0x80|0x100); // INVALIDATE | ALLCHILDREN | UPDATENOW (QA only)
+  GdiFlush();assert_ne!(ValidateRect(main,null()),0);
+  let _=take_status_damage();
   let mut update=Rect::default();
-  assert_eq!(GetUpdateRect(main,&mut update,0),0,"unchanged displayed status invalidates main");
-  for (fps,elapsed,badge) in [(61.,41.8,true),(61.,42.,false)]{
-   let q={let st=page_state(win);let mut client=Rect::default();assert_ne!(GetClientRect(main,&mut client),0);intersect(client,st.pr(rect(if badge{st.shell.badge}else{st.shell.info})))};
-   win.set_status(Some(fps),elapsed,false);
-   // Compact / short / high-DPI windows deliberately omit the uptime or
-   // preview row. Their invisible state changes must cause no repaint.
-   if q.w()<=0||q.h()<=0{
-    assert_eq!(GetUpdateRect(main,&mut update,0),0,"omitted status field damaged main");
-   }else{
-    assert_ne!(GetUpdateRect(main,&mut update,0),0,"changed visible status has no damage");
-    assert!(overlaps(q,update)&&update.l>=q.l&&update.r<=q.r&&update.t>=q.t&&update.b<=q.b,
-     "status damaged unrelated bounds");
-   }
+  for (fps,elapsed) in [(60.,41.),(60.1,41.8)]{
    assert_ne!(ValidateRect(main,null()),0);
+   win.set_status(Some(fps),elapsed,false);
+   assert!(take_status_damage().is_empty(),"unchanged displayed status emitted an InvalidateRect call");
+   // OS-generated damage may arrive asynchronously (e.g. foreground/DWM
+   // layout on hosted ARM); never attribute an unowned update to status().
+   if GetUpdateRect(main,&mut update,0)!=0{println!("STATUS_OS_ASYNC_DAMAGE unchanged={update:?}; zero status-generated invalidations");}
   }
+  for (fps,elapsed,badge) in [(61.,41.8,true),(61.,42.,false)]{
+   assert_ne!(ValidateRect(main,null()),0);
+   let (requested,q)={let st=page_state(win);let mut client=Rect::default();assert_ne!(GetClientRect(main,&mut client),0);
+    let dip=if badge{st.shell.badge}else{st.shell.info};
+    let r=st.pr(rect(dip));
+    ((!dip.is_empty()).then_some(r),intersect(client,r))
+   };
+   win.set_status(Some(fps),elapsed,false);
+   let actual=take_status_damage();
+   if let Some(r)=requested{
+    assert_eq!(actual.len(),1,"changed status must emit exactly one damage request");
+    assert_eq!((actual[0].0,actual[0].1),(main as usize,r),"status damaged unrelated bounds");
+    assert_ne!(actual[0].2,0,"actual InvalidateRect failed");
+   }else{assert!(actual.is_empty(),"omitted status emitted damage");}
+   if q.w()<=0||q.h()<=0{
+    if GetUpdateRect(main,&mut update,0)!=0{println!("STATUS_OS_ASYNC_DAMAGE omitted={update:?}");}
+   }else{
+    assert_ne!(GetUpdateRect(main,&mut update,0),0,"changed visible status has no Win32 damage");
+    if !(overlaps(q,update)&&update.l>=q.l&&update.r<=q.r&&update.t>=q.t&&update.b<=q.b){
+     println!("STATUS_OS_ASYNC_DAMAGE visible={update:?}; exact status-generated={q:?}");
+    }
+   }
+  }
+  assert_ne!(ValidateRect(main,null()),0);
   let preview=win.control_for_test(PREVIEW_ID).0;let enabled=IsWindowEnabled(preview)!=0;
   win.set_status(Some(61.),42.,true);assert_eq!(IsWindowEnabled(preview),0);
   win.set_status(Some(61.),42.,false);assert_eq!(IsWindowEnabled(preview)!=0,enabled);
   // Restore the ordinary invalidation for remaining regression/capture tests.
   InvalidateRect(main,null(),0);
-  println!("STATUS_DIRTY_HWND: unchanged display none; FPS/badge and uptime bounded separately; quiet preview retained");
+  println!("STATUS_DIRTY_HWND: actual calls unchanged none; FPS/badge and uptime bounded separately; OS damage diagnosed; quiet preview retained");
  }
  // Compare the real paint entry for full and dirty Mica BGRA DIBs, including
  // transparent gutters, rounded card clipping and text background. No desktop
@@ -1475,6 +1599,24 @@ impl SettingsWindow{
    for id in EXTRA_FIRST..=EXTRA_LAST{assert!(!page_state(&win).on(id));click(&win,id);assert!(page_state(&win).on(id));assert!(message(owner.0).is_none(),"extra must stay staged");}
    click(&win,ENHANCED_ID);assert!(message(owner.0).is_none());assert_ne!(page_state(&win).draft.enhanced_interaction,settings.enhanced_interaction);
    click(&win,TAB_FIRST+3);verify_page(&win,Tab::Performance);assert!(page_state(&win).process_memory.is_some());assert!(message(owner.0).is_none());
+   // Real native button posts an isolated bounded owner request. A duplicate
+   // click and hidden-page action cannot enqueue a second operation. This test
+   // does not invoke the owner confirmation or delete files.
+   click(&win,CLEAR_CACHE_ID);
+   let (clear_action,raw)=message(owner.0).expect("clear-cache owner request");assert_eq!(clear_action,CLEAR_CACHE_REQUEST);
+   let clear_serial=decode_disk_cleanup_request(raw).unwrap();
+   assert!(win.accepts_disk_cleanup_request(clear_serial));
+   click(&win,CLEAR_CACHE_ID);assert!(message(owner.0).is_none());
+   let before=page_state(&win).draft;
+   win.ack_disk_cleanup_request(clear_serial,None,&CacheUi::default());
+   assert!(!win.accepts_disk_cleanup_request(clear_serial));
+   assert_eq!(page_state(&win).draft,before,"cancel does not modify draft");
+   let running=CacheUi{cleanup:CacheCleanupUi::Running,..Default::default()};
+   win.set_cache_ui(&running);
+   click(&win,BAKED_ID);assert_eq!(page_state(&win).draft,before);
+   click(&win,CLEAR_CACHE_ID);assert!(message(owner.0).is_none());
+   win.set_cache_ui(&CacheUi::default());
+   println!("NATIVE_CACHE_CLEANUP_REQUEST_CANCEL_LOCK_OK");
    click(&win,EXTRA_FIRST);assert!(message(owner.0).is_none(),"hidden extra must not mutate");
    for (mode,id) in [(1,BAKED_ID),(0,CACHE_LIVE_ID),(2,CACHE_INSTANT_ID)]{click(&win,id);assert_eq!(page_state(&win).draft.cache_mode(),mode);assert_eq!(CACHE_CHOICES.iter().filter(|id|page_state(&win).on(**id)).count(),1);}
    win.set_frame_timing(Some((12.5,18.75)));assert_eq!(page_state(&win).frame_timing,Some((12.5,18.75)));win.set_frame_timing(Some((20.,10.)));assert!(page_state(&win).frame_timing.is_none());
@@ -1486,42 +1628,40 @@ impl SettingsWindow{
    click(&win,TAB_FIRST+1);verify_page(&win,Tab::Pointer);
    let old;{let Inner::Modern(w)=&win.inner else{unreachable!()};let mut s=w.state.borrow_mut();let max=s.scroll_max;assert!(max>0);s.scroll_to(max/2);old=s.scroll;assert!(old>0);}
    click(&win,TAB_FIRST+3);click(&win,TAB_FIRST+1);verify_page(&win,Tab::Pointer);assert_eq!(page_state(&win).scroll,old);
-   // Same native WndProc the real dialog uses: a burst remains pending until
-   // its single timer, sub-notch fractions survive, and all active children
-   // retain real positions for focus/keyboard. No input is sent outside QA.
-   {let Inner::Modern(w)=&win.inner else{unreachable!()};let mut st=w.state.borrow_mut();st.scroll_to(0);assert!(st.scroll_max>=50);}
+   // Same native WndProc as production: every effective wheel increment
+   // updates HWND geometry before the next input; fractions are preserved.
+   // No timer or delayed scroll may bleed across a tab/scrollbar/DPI change.
+   {let Inner::Modern(w)=&win.inner else{unreachable!()};let mut st=w.state.borrow_mut();st.scroll_to(0);st.wheel_remainder=0;assert!(st.scroll_max>=50);}
    let panel=page_state(&win).panel;
-   let wheel_word=(((-1i16)as u16 as usize)<<16);
+   let wheel_word=((-1i16)as u16 as usize)<<16;
    for _ in 0..2{SendMessageW(panel,WM_MOUSEWHEEL,wheel_word,0);}
    assert_eq!(page_state(&win).scroll,0);
-   assert_eq!(page_state(&win).wheel_target,None);
    assert_eq!(page_state(&win).wheel_remainder,96);
    SendMessageW(panel,WM_MOUSEWHEEL,wheel_word,0);
-   assert_eq!(page_state(&win).wheel_target,Some(1));
-   assert_eq!(page_state(&win).scroll,0);
-   SendMessageW(win.hwnd().0,0x113,WHEEL_TIMER,0);
+   // No pumping or WM_TIMER is required for the third fractional event.
    assert_eq!(page_state(&win).scroll,1);
    assert_eq!(page_state(&win).wheel_remainder,24);
-   // Directly queue two notches while the native timer is pending. Advance
-   // the same code path via the window timer, not an external calculator.
-   // The burst deadline may already have expired on a slow hosted runner:
-   // total movement, not scheduler latency, is the invariant.
-   let word=(((-60i16)as u16 as usize)<<16);
-   for _ in 0..2{SendMessageW(panel,WM_MOUSEWHEEL,word,0);}
-   SendMessageW(win.hwnd().0,0x113,WHEEL_TIMER,0);
+   let word=((-60i16)as u16 as usize)<<16;
+   SendMessageW(panel,WM_MOUSEWHEEL,word,0);
+   assert_eq!(page_state(&win).scroll,25);
+   SendMessageW(panel,WM_MOUSEWHEEL,word,0);
    assert_eq!(page_state(&win).scroll,49);
-   assert_eq!(page_state(&win).wheel_target,None);
    {let st=page_state(&win);for &(id,q)in &st.page.controls{if q.is_empty(){continue}
     assert_eq!(child_client_rect(st.panel,st.child(id)),Some(st.panel_rect(rect(q))),"scroll geometry for {id}");
    }}
    SendMessageW(panel,WM_MOUSEWHEEL,word,0);
+   let saved=73.min(page_state(&win).scroll_max);
+   assert_eq!(page_state(&win).scroll,saved);
    click(&win,TAB_FIRST+3);click(&win,TAB_FIRST+1);
-   assert_eq!(page_state(&win).scroll,73.min(page_state(&win).scroll_max));
-   SendMessageW(win.hwnd().0,0x113,WHEEL_TIMER,0);
-   assert_eq!(page_state(&win).scroll,73.min(page_state(&win).scroll_max));
+   assert_eq!(page_state(&win).scroll,saved);
    SendMessageW(panel,WM_VSCROLL,7,0);assert_eq!(page_state(&win).scroll,page_state(&win).scroll_max);
    SendMessageW(panel,WM_VSCROLL,6,0);assert_eq!(page_state(&win).scroll,0);
-   println!("NATIVE_WHEEL_REMAINDER_TAB_BOUNDARY_GEOMETRY_OK");
+   // A full conventional notch must also be reflected synchronously, not
+   // wait for a later message during an otherwise idle input stream.
+   SendMessageW(panel,WM_MOUSEWHEEL,((-120i16)as u16 as usize)<<16,0);
+   assert_eq!(page_state(&win).scroll,48);
+   SendMessageW(panel,WM_VSCROLL,6,0);
+   println!("NATIVE_WHEEL_IMMEDIATE_REMAINDER_TAB_BOUNDARY_GEOMETRY_OK");
    // Synthetic WM_DPICHANGED on real HWNDs; this is not multi-monitor
    // physical verification. Assert page visibility and scrollbar limits.
    for dpi in [96u32,120,144,168,192]{

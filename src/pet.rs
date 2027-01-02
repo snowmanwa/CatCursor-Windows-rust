@@ -199,6 +199,13 @@ impl Pet{
  pub fn diagnostic_cache(&self)->(usize,usize){self.cache.diagnostic_cache()}
  pub(crate) fn diagnostic_present(&self)->PresentStats{self.cat.present.combined(self.yarn.present)}
  pub fn disk_cache_stats(&self)->crate::cache::DiskCacheStats{self.cache.disk_cache_stats()}
+ pub fn request_disk_cache_overview(&mut self)->Result<(),String>{self.cache.request_disk_cache_overview()}
+ pub fn poll_disk_cache_overview(&mut self)->Option<Result<crate::cache::CacheOverview,String>>{self.cache.poll_disk_cache_overview()}
+ pub fn begin_disk_cache_cleanup(&mut self)->Result<(),String>{self.cache.begin_disk_cache_cleanup()}
+ pub fn poll_disk_cache_cleanup(&mut self)->Option<Result<crate::cache::CleanupReport,String>>{self.cache.poll_disk_cache_cleanup()}
+ pub fn disk_cache_cleanup_active(&self)->bool{self.cache.disk_cache_cleanup_active()}
+ pub fn bake_error(&self)->Option<String>{self.cache.bake_error()}
+
  pub fn fun_frame(&self)->Option<crate::fun_features::FunFrame>{self.fun_frame}
  pub(crate) fn world_anchor(&self)->Option<(f64,f64)>{self.motion.world_anchor()}
  pub(crate) fn request_fun_action_at(&mut self,a:crate::fun_pose::Action,t:f64,p:(i32,i32))->bool{self.motion.request_fun_action_at(a,t,p)}

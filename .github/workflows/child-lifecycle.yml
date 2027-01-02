@@ -1,0 +1,76 @@
+name: QA · actual cold-bake child lifetime and memory (x64, no release)
+on:
+  push:
+    branches: ['qa/mica-full-candidate']
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  cold-child-native:
+    runs-on: windows-2025
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile diagnostic-only normal app and real isolated worker
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=(New-Item -Type Directory -Force evidence-child).FullName
+          git rev-parse HEAD | Set-Content "$out/commit.txt"
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,ProductType,OSArchitecture | ConvertTo-Json | Set-Content "$out/os.json"
+          "runner=$env:RUNNER_NAME; session=$env:SESSIONNAME; OS=$env:ImageOS; version=$env:ImageVersion" | Set-Content "$out/runner.txt"
+          ./.github/qa/patch-child-lifecycle.ps1
+          git diff -- src/app.rs src/cache.rs src/pet.rs src/settings_preview_worker.rs | Set-Content "$out/instrumentation.diff"
+          ./tools/init-msvc.ps1 -TargetArch x64
+          cargo build --locked --release --target x86_64-pc-windows-msvc 2>&1 | Tee-Object "$out/build.log"
+          if($LASTEXITCODE){throw 'Diagnostic native compile failed'}
+          Get-FileHash target/x86_64-pc-windows-msvc/release/CatCursorRust.exe | Format-List | Out-File "$out/diagnostic-exe-sha256.txt"
+      - name: Real cold children plus warm exact file and 120s tail samples
+        shell: pwsh
+        timeout-minutes: 35
+        run: |
+          $ErrorActionPreference='Stop'
+          $exe=(Resolve-Path target/x86_64-pc-windows-msvc/release/CatCursorRust.exe).Path
+          ./.github/qa/run-child-lifecycle.ps1 -Exe $exe -Out evidence-child/normal -Scenario normal
+      - name: Actual rapid animal card switches
+        if: always()
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference='Stop'
+          $exe=(Resolve-Path target/x86_64-pc-windows-msvc/release/CatCursorRust.exe).Path
+          if(!(Test-Path evidence-child/normal/fixture-localappdata.txt)){throw 'normal authentic black seed unavailable'}
+          $seed=(Get-Content evidence-child/normal/fixture-localappdata.txt -Raw).Trim()
+          ./.github/qa/run-child-lifecycle.ps1 -Exe $exe -Out evidence-child/rapid -Scenario rapid -SeedLocalAppData $seed
+      - name: External child-only crash
+        if: always()
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference='Stop'
+          $exe=(Resolve-Path target/x86_64-pc-windows-msvc/release/CatCursorRust.exe).Path
+          ./.github/qa/run-child-lifecycle.ps1 -Exe $exe -Out evidence-child/crash -Scenario crash
+      - name: Injected Win32 access-denied at launch boundary
+        if: always()
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference='Stop'
+          $exe=(Resolve-Path target/x86_64-pc-windows-msvc/release/CatCursorRust.exe).Path
+          ./.github/qa/run-child-lifecycle.ps1 -Exe $exe -Out evidence-child/denied -Scenario denied
+      - name: Parent-only force kill must reap exact active child
+        if: always()
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $ErrorActionPreference='Stop'
+          $exe=(Resolve-Path target/x86_64-pc-windows-msvc/release/CatCursorRust.exe).Path
+          ./.github/qa/run-child-lifecycle.ps1 -Exe $exe -Out evidence-child/parentkill -Scenario parentkill
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: chasepaw-cold-child-native-x64-evidence
+          path: evidence-child/
+          if-no-files-found: error
+
