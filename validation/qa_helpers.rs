@@ -38,3 +38,18 @@ pub(crate) fn record(q:&Step,name:&str){
  let transient=MotionFrames::smoothed_frame(&mut c,id,&pose,scale).unwrap();changed|=Sha256::digest(&transient.pixels)!=digest;}
  let unchanged=MotionFrames::frame(&mut c,id,scale).unwrap();assert!(changed);assert_eq!(Sha256::digest(&unchanged.pixels),digest,"transient contaminated canonical sprite-id cache");assert_eq!((unchanged.x,unchanged.y,unchanged.width,unchanged.height),(before.x,before.y,before.width,before.height));println!("CANONICAL_CACHE demand={demand} verified original BGRA and crop after six transient poses");}
 }
+
+#[test]fn actual_stationary_lure_retains_normal_gaze_and_physical_pointer(){
+ crate::initialize_asset_runtime().unwrap();let p=(900i32,550i32);let sc=Screen{key:1,left:0,top:0,right:2300,bottom:1100,dpi:1.};
+ for k in [0u8,1]{
+  let mut fixed=Motion::default();let mut lure=Motion::default();let mut a=crate::cache::FrameCache::new();let mut b=crate::cache::FrameCache::new();
+  fixed.configure(k,TightFollow::default());lure.configure(k,TightFollow::default());
+  for i in 0..=65{let t=f64::from(i)/60.;for (m,c) in [(&mut fixed,&mut a),(&mut lure,&mut b)]{m.tick_with_screens(p,t,1./60.,sc,sc,k,78,100,false,&mut ReuseSettled{supply:c,settled:None}).unwrap();m.confirm_presented();}}
+  assert!(!lure.fun_enabled&&lure.fun.is_none());let yaw=lure.angle;
+  let mut best=None;let mut largest=-1.;for (dx,dy) in [(54.,0.),(-54.,0.),(0.,54.),(0.,-54.)]{let q=(p.0 as f64+dx,p.1 as f64+dy);let a=(q.0-lure.x).atan2((q.1-lure.y)/0.55);let d=wrap(a-yaw).abs();if d>largest{largest=d;best=Some(q);}}
+  let q=best.unwrap();lure.set_lure_target(Some(q));assert_eq!(lure.aim_point((p.0 as f64,p.1 as f64),sc,1.1),q);
+  let mut max_delta=0f64;for i in 66..=78{let t=f64::from(i)/60.;for(m,c) in [(&mut fixed,&mut a),(&mut lure,&mut b)]{m.tick_with_screens(p,t,1./60.,sc,sc,k,78,100,false,&mut ReuseSettled{supply:c,settled:None}).unwrap();m.confirm_presented();assert_eq!(m.last,p);assert!(m.fun.is_none());}max_delta=max_delta.max(wrap(lure.angle-fixed.angle).abs());}
+  println!("STATIONARY_WAND coat={k} physical={p:?} target={q:?} maximum_gaze_delta_rad={max_delta:.3} ordinary_actions_OFF=true");
+  assert!(max_delta>0.18,"stationary wand tip did not turn pet toward visual target, coat={k} yaw={yaw} max={max_delta}");
+ }
+}
