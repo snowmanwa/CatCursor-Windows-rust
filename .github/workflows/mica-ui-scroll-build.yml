@@ -2,6 +2,7 @@ name: ChasePaw Mica UI scroll trial (native QA, no release)
 on:
   push:
     branches: ['qa/mica-ui-scroll']
+    paths: ['src/**', 'Cargo.toml', 'Cargo.lock', 'tools/**']
 permissions:
   contents: read
   actions: read
