@@ -9,10 +9,10 @@ impl Action {
  pub fn key(self)->&'static str { match self{Self::Pounce=>"pounce",Self::Groom=>"groom",Self::TailChase=>"tail-chase",Self::WallScratch=>"wall-stretch"} }
  pub fn duration(self)->f64 {match self{Self::Pounce=>1.30,Self::Groom=>5.9,Self::TailChase=>3.0,Self::WallScratch=>2.8}}
 }
-/// At first only the actual classic black-cat rig is certified. No pretending a
+/// Only the verified black and orange standard-cat rigs are enabled. Do not assume a
 /// dog, rabbit or a species-specific resting body can use the same joints.
 pub fn supports_action(coat:u8,action:Action)->bool {
- match action { Action::Groom|Action::Pounce|Action::TailChase|Action::WallScratch=>coat==0 }
+ match action { Action::Groom|Action::Pounce|Action::TailChase|Action::WallScratch=>(coat==0 || coat==1) }
 }
 pub fn supported(coat:u8)->bool{Action::ALL.into_iter().any(|a|supports_action(coat,a))}
 fn smooth(t:f64)->f64 {let t=t.clamp(0.,1.);t*t*(3.-2.*t)}

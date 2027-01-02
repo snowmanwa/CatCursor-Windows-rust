@@ -253,10 +253,10 @@ fn build_pose(base:&[f64;70],spec:&AnimalSpec,path:&FunTrajectory,u:f64)->Result
  Ok((q,g))
 }
 pub(super) fn pose_with_trajectory(base:&[f64;70],coat:u8,path:&FunTrajectory,u:f64)->Result<[f64;70],String>{
- if coat!=0||path.kind!=PathKind::TailChase||!u.is_finite()||!base.iter().all(|v|v.is_finite())||
+ if !(coat==0 || coat==1)||path.kind!=PathKind::TailChase||!u.is_finite()||!base.iter().all(|v|v.is_finite())||
  !path.gait_cycles.is_finite()||path.gait_cycles<=0.||!path.path_at(TURN_END).arc_length_ground.is_finite()||path.path_at(TURN_END).arc_length_ground<=0.||
  !matches!(path.turn_sign,-1|1)||path.catch_foot!=Some(if path.turn_sign>0{0}else{1}){return Err("tail chase research unsupported rig/trajectory".into());}
- let u=u.clamp(0.,1.);let spec=crate::animals_gen::skin_at(0).ok_or("tail chase skin unavailable")?.spec;
+ let u=u.clamp(0.,1.);let spec=crate::animals_gen::skin_at(coat as usize).ok_or("tail chase skin unavailable")?.spec;
  let (q,g)=build_pose(base,&spec,path,u)?;
  let sk=re::solveSkeleton(&as_pose(&q),&spec,None);let mut supported=0;
  for (i,target) in g.into_iter().enumerate(){

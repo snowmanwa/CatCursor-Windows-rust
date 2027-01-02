@@ -309,7 +309,7 @@ impl Motion{
      // before approaching a fixed wall plane. No canonical cache insertion.
      let goal=(||->Option<((f64,f64),f64)>{
       let plane=(base[0]+crate::fun_pose::WALL_PLANE_UNITS*f64::from(side))*2.*scale;
-      let contacts=crate::fun_pose::wall_contact_x(&base,0.5,side,scale)?;
+      let contacts=crate::fun_pose::wall_contact_x(&base,self.coat,0.5,side,scale)?;
       if contacts.iter().any(|&v|!v.is_finite()||(v-plane).abs()>0.75){return None;}
       // All grip/extension/recovery extrema use actual native frame crops.
       // One fixed wall plane accommodates the true paws and sticker stroke.

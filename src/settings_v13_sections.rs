@@ -188,7 +188,7 @@ pub fn interaction_layout(panel_w: i32) -> PageLayout {
     b.toggle(EXTRA_FIRST+3, false);
     b.note(("黑猫实验：只从真实步态落脚点生成爪印，数量和存活时间有限。","Black cat experiment: prints appear at actual gait contacts; their count and lifetime are bounded."));
     b.toggle(EXTRA_FIRST+4, false);
-    b.note(("黑猫原创蓄力扑、舔爪洗脸、追尾、贴墙伸懒腰动作实验；尚未适配其他宠物。","Experimental original pounce, groom, tail chase and wall stretch for the black cat; other pets are not yet supported."));
+    b.note(("黑猫、橘猫的原创蓄力扑、舔爪洗脸、追尾、贴墙伸懒腰动作实验；其他宠物保持原动作。","Experimental original pounce, groom, tail chase and wall stretch for black and orange cats; other pets keep their existing motion."));
     b.toggle(EXTRA_FIRST+5, false);
     b.note(("增强文字及候选框避让；不读取文本、键盘内容或剪贴板。","Additional text and candidate-window avoidance. Reads no text, key content or clipboard."));
     b.toggle(EXTRA_LAST, false);

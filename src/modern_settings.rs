@@ -437,7 +437,7 @@ impl State{
   SIZE_FIRST..=2132=>["55","78","116"][(id-SIZE_FIRST)as usize].into(),
   RATE_FIRST..=2142=>[self.tr("自动高刷","Auto refresh"),"60 FPS","30 FPS"][(id-RATE_FIRST)as usize].into(),
   SHAPES_ID=>self.tr("自适应指针形状","Adaptive pointer shapes").into(),SOUNDS_ID=>self.tr("宠物音效","Animal sounds").into(),CACHE_LIVE_ID=>self.tr("实时渲染（不落盘）","Live render (no disk cache)").into(),BAKED_ID=>self.tr("完整帧烘焙（低 CPU）","Full frame bake (low CPU)").into(),CACHE_INSTANT_ID=>self.tr("即时按需缓存","On-demand disk cache").into(),EXTRA_FIRST..=EXTRA_LAST=>[
-   self.tr("暂停快捷键 Ctrl+Alt+P","Pause hotkey Ctrl+Alt+P"),self.tr("录屏时隐藏宠物","Exclude pet from supported capture"),self.tr("弹性逗猫棒","Elastic cat wand"),self.tr("真实落脚爪印","Gait contact pawprints"),self.tr("原创生活动作（黑猫实验）","Original life actions (black cat experiment)"),self.tr("增强文字与候选框避让","Advanced text/context avoidance"),self.tr("情境拖拽识别","Context-sensitive dragging")][(id-EXTRA_FIRST)as usize].into(),QUIET_ID=>self.tr("全屏 / 游戏自动静默","Auto-Quiet in Fullscreen/Games").into(),STARTUP_ID=>self.tr("开机静默自启","Launch silently at login").into(),
+   self.tr("暂停快捷键 Ctrl+Alt+P","Pause hotkey Ctrl+Alt+P"),self.tr("录屏时隐藏宠物","Exclude pet from supported capture"),self.tr("弹性逗猫棒","Elastic cat wand"),self.tr("真实落脚爪印","Gait contact pawprints"),self.tr("原创生活动作（黑猫/橘猫实验）","Original life actions (black/orange cats experiment)"),self.tr("增强文字与候选框避让","Advanced text/context avoidance"),self.tr("情境拖拽识别","Context-sensitive dragging")][(id-EXTRA_FIRST)as usize].into(),QUIET_ID=>self.tr("全屏 / 游戏自动静默","Auto-Quiet in Fullscreen/Games").into(),STARTUP_ID=>self.tr("开机静默自启","Launch silently at login").into(),
   TIGHT_FIRST..=TIGHT_LAST=>[
    self.tr("紧密跟随","Tight Follow"),
    self.tr("坐姿后直接跟随","Follow Directly After Sitting"),

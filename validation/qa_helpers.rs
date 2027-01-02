@@ -15,7 +15,7 @@ pub(crate) fn record(q:&Step,name:&str){
  assert_eq!(crate::fun_pose::Action::TailChase.duration(),3.);
  for k in 0..15u8{let mut m=Motion::default();let mut cache=crate::cache::FrameCache::new();m.configure(k,TightFollow::default());let s=Screen{key:1,left:0,top:0,right:2000,bottom:1100,dpi:1.};let p=(1000,550);
  for i in 0..60{let q=m.tick_with_screens(p,i as f64/60.,1./60.,s,s,k,78,100,false,&mut ReuseSettled{supply:&mut cache,settled:None}).unwrap();m.confirm_presented();assert!(q.cat.frame.pixels.iter().any(|v|*v!=0));if k==1 && i==59 {assert_eq!(crate::rig_render::LiveRig::draw_params(q.cat.id,q.cat.scale).unwrap().1,1);let warm=q.cat.frame.pixels.chunks_exact(4).filter(|v|v[3]>190&&v[2]>120&&i16::from(v[2])-i16::from(v[0])>65).count();assert!(warm>12,"orange fallback missing coat paint");println!("ORANGE_FALLBACK ordinary native opaque warm-color pixels={warm}");}}
- let allow=crate::fun_pose::supported(k);assert_eq!(allow,k==0,"verified coat eligibility");
+ let allow=crate::fun_pose::supported(k);assert_eq!(allow,k<=1,"verified coat eligibility");
  for action in crate::fun_pose::Action::ALL{assert!(!m.request_fun_action_at(action,1.,p));}
  if !allow{m.set_fun_actions(true);for action in crate::fun_pose::Action::ALL{assert!(!m.request_fun_action_at(action,1.,p));}assert!(m.fun.is_none());}
  }
