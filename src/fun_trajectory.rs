@@ -204,9 +204,12 @@ impl FunTrajectory{
   let a=self.path_at(u).draw_anchor_px;let b=rounded(self.origin_px);
   ((a.0-b.0)/self.k,(a.1-b.1)/(self.k*self.elevation_sin))
  }
+ /// Shared exact ground-release/contact instants used by the original
+ /// articulated pounce solver and the same trajectory foot clock.
+ pub(crate) fn pounce_lift_land(leg:usize)->(f64,f64){[(0.29,0.58),(0.32,0.61),(0.37,0.68),(0.39,0.72)][leg]}
  fn pounce_foot(&self,leg:usize,u:f64)->FootPhase{
   if u<POSE_TURN_READY{return preturn_foot(leg,u,self.start_heading-self.initial_yaw)}
-  let (lift,land)=[(0.29,0.58),(0.32,0.61),(0.37,0.68),(0.39,0.72)][leg];
+  let (lift,land)=Self::pounce_lift_land(leg);
   if u<lift{stance(POSE_TURN_READY)}else if u<land{airborne(POSE_TURN_READY,1.,(u-lift)/(land-lift))}else{stance(1.)}
  }
  fn time_for_arc_fraction(&self,f:f64)->f64{
