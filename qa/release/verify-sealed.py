@@ -24,7 +24,7 @@ for at in range(offset,offset+200*20,20):
  j=loc(name);dll.append(raw[j:raw.index(b'\0',j)].decode('ascii'))
 assert dll and not any(re.search(r'(vcruntime|msvcp|msvcr)\d+',x,re.I) for x in dll),dll
 results=json.loads((p/'native-assertions.json').read_text(encoding='utf-8-sig'))
-assert all(x['exit']==0 for x in results)
+assert all((x.get('exit')==0 or x.get('result')=='PASS') and all('0 failed' in s for s in x['summary']) for x in results)
 count=sum(int(re.search(r'(\d+) passed',s).group(1)) for x in results for s in x['summary']);assert count==26
 d.mkdir(parents=True,exist_ok=True)
 native.update(source_commit=source,architecture=arch,pe_machine=f'0x{machine:04x}',native_tests_passed=count,dynamic_msvc_runtime=False,exe={'name':'CatCursorRust.exe','bytes':len(raw),'sha256':sha},imports=dll,ordinary_entry=json.loads((p/'normal-exe.json').read_text(encoding='utf-8-sig')))
