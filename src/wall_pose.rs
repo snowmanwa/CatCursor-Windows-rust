@@ -1,4 +1,4 @@
-//! Original black-cat wall stretch; research only.
+//! Original wall stretch for the verified black and orange standard-cat rigs.
 //! Fixed wall/ground contacts are solved against the same native paw
 //! ellipsoids and articulation used by production. No root squash, sprite
 //! stretch, texture, or synthetic shadow is introduced.
@@ -117,7 +117,7 @@ fn plan(base:&[f64;70],spec:&AnimalSpec,side:i8)->Plan{
  Plan{neutral,grip,apex,landing,p0,pg,pl,front_floor:floor}
 }
 pub fn pose_on_wall(base:&[f64;70],coat:u8,t:f64,side:i8)->Option<[f64;70]>{
- if coat!=0||!matches!(side,-1|1)||!t.is_finite()||!base.iter().all(|v|v.is_finite()){return None;}
+ if !(coat==0 || coat==1)||!matches!(side,-1|1)||!t.is_finite()||!base.iter().all(|v|v.is_finite()){return None;}
  if t<=0.||t>=1.{return Some(*base);}
  let spec=crate::animals_gen::skin_at(coat as usize)?.spec;
  let plan=plan(base,&spec,side);
@@ -191,9 +191,9 @@ pub fn pose_on_wall(base:&[f64;70],coat:u8,t:f64,side:i8)->Option<[f64;70]>{
  }
  Some(pose::pose_to_array(&p))
 }
-pub fn wall_contact_x(base:&[f64;70],t:f64,side:i8,scale:f64)->Option<[f64;2]>{
+pub fn wall_contact_x(base:&[f64;70],coat:u8,t:f64,side:i8,scale:f64)->Option<[f64;2]>{
  if !scale.is_finite()||scale<=0.||scale>4.64{return None;}
- let q=pose_on_wall(base,0,t,side)?;let spec=crate::animals_gen::skin_at(0)?.spec;
+ let q=pose_on_wall(base,coat,t,side)?;let spec=crate::animals_gen::skin_at(coat as usize)?.spec;
  let sk=re::solveSkeleton(&pose_from(&q),&spec,None);let n=v3(-f64::from(side),0.,0.);
  Some([surface(&sk,0,&spec,n).x*2.*scale,surface(&sk,1,&spec,n).x*2.*scale])
 }

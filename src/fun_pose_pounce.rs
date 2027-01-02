@@ -126,9 +126,9 @@ fn apply_paw_target(p:&mut Pose,spec:&AnimalSpec,i:usize,target:Vec3,curl:f64)->
  let mut l=get(p,i);l.x=local.x;l.y=local.y-4.6;l.z=local.z;l.curl=curl;put(p,i,l);Ok(())
 }
 fn build_pose(base:&[f64;70],coat:u8,path:&FunTrajectory,u:f64)->Result<([f64;70],Option<[Goal;4]>),String>{
- if coat!=0||path.kind!=PathKind::Pounce||!u.is_finite()||!base.iter().all(|v|v.is_finite()){return Err("pounce research unsupported rig/trajectory".into())}
+ if !(coat==0 || coat==1)||path.kind!=PathKind::Pounce||!u.is_finite()||!base.iter().all(|v|v.is_finite()){return Err("pounce research unsupported rig/trajectory".into())}
  let u=u.clamp(0.,1.);if u==0.||u==1.{return Ok((neutral(base,path,u),None))}
- let spec=crate::animals_gen::skin_at(0).ok_or("pounce skin unavailable")?.spec;
+ let spec=crate::animals_gen::skin_at(coat as usize).ok_or("pounce skin unavailable")?.spec;
  let q=body(base,path,u);let mut p=as_pose(&q);
  let goals=targets(base,path,&spec,u)?;
  for (i,g) in goals.into_iter().enumerate(){
@@ -138,7 +138,7 @@ fn build_pose(base:&[f64;70],coat:u8,path:&FunTrajectory,u:f64)->Result<([f64;70
 }
 pub(super) fn pose_with_trajectory(base:&[f64;70],coat:u8,path:&FunTrajectory,u:f64)->Result<[f64;70],String>{
  let (q,goals)=build_pose(base,coat,path,u)?;let u=u.clamp(0.,1.);let Some(goals)=goals else{return Ok(q)};
- let spec=crate::animals_gen::skin_at(0).ok_or("pounce skin unavailable")?.spec;
+ let spec=crate::animals_gen::skin_at(coat as usize).ok_or("pounce skin unavailable")?.spec;
  let sk=re::solveSkeleton(&as_pose(&q),&spec,None);let sample=path.sample(u);
  for (i,g) in goals.into_iter().enumerate(){
   let foot=bottom(&sk,&spec,i);let actual=if g.paw_center{node(&sk,i).paw}else{foot};
