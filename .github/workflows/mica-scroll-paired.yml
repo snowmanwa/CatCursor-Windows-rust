@@ -2,7 +2,7 @@ name: Mica · paired real settings HWND scrolling (QA only)
 on:
   push:
     branches: ['qa/mica-ui-scroll']
-    paths: ['.github/qa/scroll/**', '.github/workflows/mica-scroll-paired.yml']
+    paths: ['src/modern_settings.rs', '.github/qa/scroll/**', '.github/workflows/mica-scroll-paired.yml']
   workflow_dispatch:
     inputs:
       baseline:
