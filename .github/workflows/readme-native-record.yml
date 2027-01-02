@@ -1,0 +1,52 @@
+name: Native README motion recordings (no release)
+on:
+  push:
+    branches:
+      - qa/readme-native-motion-capture
+permissions:
+  contents: read
+jobs:
+  record:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Native x64 capture on actual frozen source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $base='ae0a2161200fd5a9d036104f3078f62764f7bbf2'
+          if((git rev-parse HEAD^).Trim() -cne $base){throw 'unexpected source'}
+          $changed=@(git diff --name-only HEAD^ HEAD)
+          if(@($changed|Where-Object{$_ -notmatch '^(validation/readme_|\.github/workflows/readme-native-record\.yml$)'}).Count){throw 'product source changed'}
+          if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -cne 'X64'){throw 'wrong architecture'}
+          $raw=Get-Content validation/readme_record.rs -Raw
+          $sections=[regex]::Split($raw,'(?m)^@@(PET|CURSOR|APP)\s*$')
+          $map=@{PET='src/pet.rs';CURSOR='src/cursor.rs';APP='src/app.rs'}
+          for($i=1;$i -lt $sections.Length;$i+=2){[IO.File]::AppendAllText((Resolve-Path $map[$sections[$i]]).Path,"`r`n"+$sections[$i+1],[Text.UTF8Encoding]::new($false))}
+          New-Item -ItemType Directory native-recording | Out-Null
+          $env:CHASEPAW_README_OUT=(Resolve-Path native-recording).Path
+          ./tools/init-msvc.ps1 -TargetArch x64
+          rustup toolchain install 1.101.0-x86_64-pc-windows-msvc --profile minimal
+          if($LASTEXITCODE -ne 0){throw 'rustup'}
+          cargo +1.101.0 test --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust readme_native_record -- --nocapture --test-threads=1 2>&1 | Tee-Object native-recording/native.log
+          if($LASTEXITCODE -ne 0){throw 'capture failed'}
+          if(-not (Select-String -Path native-recording/native.log -Pattern 'test result: ok\. 1 passed; 0 failed')){throw 'no test executed'}
+          python -m pip install Pillow
+          if($LASTEXITCODE -ne 0){throw 'Pillow'}
+          python validation/readme_assemble.py
+          if($LASTEXITCODE -ne 0){throw 'GIF assembly'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-readme-motion-recording
+          path: |
+            native-recording/*.gif
+            native-recording/*-preview.png
+            native-recording/*.csv
+            native-recording/*.txt
+            native-recording/*.json
+            native-recording/*.log
+          if-no-files-found: error
