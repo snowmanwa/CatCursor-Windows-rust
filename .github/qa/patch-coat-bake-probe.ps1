@@ -1,6 +1,10 @@
 # Run only in a fresh temporary checkout. Fail closed if product source anchors changed.
 $ErrorActionPreference='Stop'
 function Replace-Once([string]$s,[string]$old,[string]$new){
+ # Git for Windows may checkout this script with CRLF inside literal multiline strings.
+ # The source already uses LF; normalize each anchor and replacement, then require exactly one literal match.
+ $old=$old.Replace("`r`n","`n")
+ $new=$new.Replace("`r`n","`n")
  if(([regex]::Matches($s,[regex]::Escape($old))).Count -ne 1){throw "QA instrumentation anchor mismatch: $old"}
  return $s.Replace($old,$new)
 }
