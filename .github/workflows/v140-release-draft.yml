@@ -1,0 +1,84 @@
+name: ChasePaw v1.4.0 verified draft staging only
+on:
+  push:
+    branches: ['qa/v140-release-draft']
+permissions:
+  contents: write
+  actions: read
+env:
+  SOURCE: a57c3cef048b99308773459bb1eb5d01cd38c5ee
+  FINAL: 1c636ca2fb5ca009870eae3cef84878622afd07c
+  STAGE_RUN: "53232466098"
+  TAG: v1.4.0
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 1c636ca2fb5ca009870eae3cef84878622afd07c
+          path: final
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53232466098
+          name: v140-exact-release-assets-staged
+          path: release-assets
+      - name: Verify accepted workflow, immutable build inputs and exact asset identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY_ID" = 1516715242
+          test "$GITHUB_REPOSITORY" = snowmanwa/ChasePaw
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STAGE_RUN" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STAGE_RUN" --jq .head_sha)" = 5ce427d08e92854d5cef0775b6cd7d25f98d2462
+          test "$(git -C final rev-parse HEAD)" = "$FINAL"
+          test "$(git -C final rev-parse HEAD^{tree})" = 872ab22eb9691f42ad10e2df788f82f64efab22d
+          test "$(git -C final rev-parse "$SOURCE^{tree}")" = cc5806c59d7fb24b786293cfe2d458b60db40c44
+          cmp qa/release/package-candidate.py final/tools/release/package-candidate.py
+          cmp qa/release/assemble.py final/tools/release/assemble.py
+          python qa/release/assemble.py --verify --root final --out release-assets --source "$SOURCE"
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+          python qa/release/finalize.py
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v140-final-release-assets
+          path: release-assets/
+          if-no-files-found: error
+      - name: Stage exact v1.4.0 tag and fully uploaded DRAFT (never publish)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = 64373b1ba99581bf34964a45234b0db642bc57a2
+          git -C final merge-base --is-ancestor 64373b1ba99581bf34964a45234b0db642bc57a2 "$FINAL"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq "[.[]|select(.ref == \"refs/tags/$TAG\")] | length")" = 0
+          test -z "$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[]|select(.tag_name==\"$TAG\")|.id")"
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$FINAL" --jq '{ref,sha:.object.sha}'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" = "$FINAL"
+          gh release create "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "ChasePaw v1.4.0" --notes-file final/docs/RELEASE-v1.4.0.md --latest=false
+          for i in 1 2 3 4 5; do
+            id="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq ".[]|select(.tag_name==\"$TAG\")|.id")"
+            if test -n "$id"; then
+              gh api "repos/$GITHUB_REPOSITORY/releases/$id" > draft.json
+              if python qa/release/verify-draft.py; then exit 0; fi
+            fi
+            sleep 3
+          done
+          echo 'Draft metadata or assets did not validate; leave unpublished for inspection.'
+          exit 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v140-draft-evidence
+          path: |
+            draft.json
+            source-equivalence.json
