@@ -19,8 +19,8 @@ jobs:
       ARCH: ${{ matrix.arch }}
       TARGET: ${{ matrix.target }}
       EXPECTED_OS: ${{ matrix.actual }}
-      PRODUCT_SOURCE: '0ab0f2216f4b232badae21e9a2ea456c3e6ffd83'
-      PRODUCT_TREE: '9be624d5a91f257d1d085ec45100e78c37bc07aa'
+      PRODUCT_SOURCE: '3c582bac4d6dedad165fa90ad85cd1749f6845a9'
+      PRODUCT_TREE: 'f936b3e7991565b7e94a4e124f4fa4fe75edc6e8'
       GH_TOKEN: ${{ github.token }}
     defaults:
       run:
@@ -28,7 +28,7 @@ jobs:
         working-directory: product
     steps:
       - uses: actions/checkout@v4
-        with: {ref: '0ab0f2216f4b232badae21e9a2ea456c3e6ffd83', path: product, persist-credentials: false}
+        with: {ref: '3c582bac4d6dedad165fa90ad85cd1749f6845a9', path: product, persist-credentials: false}
       - uses: actions/checkout@v4
         with: {ref: '${{ github.sha }}', path: qa, persist-credentials: false, sparse-checkout: 'validation', sparse-checkout-cone-mode: false}
       - name: Build exactly the frozen clean tree for this native runner
@@ -210,12 +210,12 @@ jobs:
         working-directory: product
     steps:
       - uses: actions/checkout@v4
-        with: {ref: '0ab0f2216f4b232badae21e9a2ea456c3e6ffd83', path: product, persist-credentials: false}
+        with: {ref: '3c582bac4d6dedad165fa90ad85cd1749f6845a9', path: product, persist-credentials: false}
       - uses: actions/checkout@v4
         with: {ref: '${{ github.sha }}', path: qa, persist-credentials: false, sparse-checkout: 'validation', sparse-checkout-cone-mode: false}
       - name: Orange is experimental only, never change either distributable
         run: |
-          if((git rev-parse HEAD).Trim() -cne '0ab0f2216f4b232badae21e9a2ea456c3e6ffd83'){throw 'source identity'}
+          if((git rev-parse HEAD).Trim() -cne '3c582bac4d6dedad165fa90ad85cd1749f6845a9'){throw 'source identity'}
           $root=(Resolve-Path ../qa/validation).Path
           & "$root/orange.ps1"
           & "$root/overlay.ps1" $root

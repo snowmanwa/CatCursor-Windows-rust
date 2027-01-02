@@ -127,7 +127,10 @@ fn tail_real_world_native_preview(){
  }
  println!("TAIL_VISIBLE_GEOMETRY pursuit_chest_min={min_chest:.3} pelvis_min={min_pelvis:.3} true_tail_projection_out_count={tail_out_count}");
  assert!(min_chest>=20.&&min_pelvis>=20.&&tail_out_count>=25,"chase silhouette geometry too collapsed");
- assert!(hashes.len()>90&&catches>=18&&max_reach<=1.015&&max_error<0.12&&max_drift<0.12&&max_gap<0.12&&held_drift<0.12);
+ let expected_catches=(0..=n).filter(|i|{let u=f64::from(*i)/f64::from(n);let local=(u-0.72)/(0.95-0.72);(0.40..0.80).contains(&local)}).count();
+ println!("TAIL_CONTACT_SAMPLE_TARGET expected={expected_catches} actual={catches} duration={duration} fps=60 hashes={:?} max_reach={max_reach} max_error={max_error} drift={max_drift} gap={max_gap} held_drift={held_drift}",hashes.len());
+ assert_eq!(expected_catches,16,"00:03.000 native at 60 Hz; 0.812..0.904 normalized physical catch interval");assert_eq!(catches,expected_catches,"no lost native catch frames");
+ assert!(hashes.len()>90&&max_reach<=1.015&&max_error<0.12&&max_drift<0.12&&max_gap<0.12&&held_drift<0.12);
  assert_ne!(planned.path_at(1.).draw_anchor_px,planned.path_at(0.).draw_anchor_px);
  let q=tick(&mut m,&mut f,p,start+duration+1./60.);assert!(m.fun.is_none(),"tail final pose was not acknowledged");verify_clearance(&q,p);
  if let Some(d)=dir{std::fs::write(d.join("manifest.json"),serde_json::to_string_pretty(&rows).unwrap()).unwrap();}
