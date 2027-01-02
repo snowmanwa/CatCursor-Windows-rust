@@ -128,8 +128,7 @@ impl Pet{
   // The next active render requests the real exact DPI/size target. Inactive
   // edits do not create a stale worker for the previous display or animal.
   if target_changed{
-   self.settled=None;self.cache.cancel();self.cache.set_sleep_cache(false);
-   if !s.baked{self.cache.clear();}
+   self.settled=None;self.cache.reset_target_resources();self.cache.set_sleep_cache(false);
    self.cat.reset();self.yarn.reset();
   }
   if motion_changed{self.motion.configure(s.coat,TightFollow{enabled:s.tight_follow_enabled(),sit:s.tight_sit,prone:s.tight_prone,wake:s.tight_wake,rest:s.tight_rest,dizzy:s.tight_dizzy,board:s.tight_board});}
@@ -138,7 +137,7 @@ impl Pet{
   if !s.cat_wand||target_changed{self.motion.set_lure_target(None);}
   self.cache.set_baked(s.baked);
   self.cache.set_on_demand(s.cache_on_demand&&!s.baked);
-  if old.size!=s.size&&s.baked{self.cache.defer_cold_bake();}
+  if target_changed&&s.baked{self.cache.defer_cold_bake();}
   self.settings=*s;
   if old.sounds&&!s.sounds{self.stop()}
   Ok(())

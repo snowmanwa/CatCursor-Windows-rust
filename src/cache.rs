@@ -53,6 +53,12 @@ struct Memory{entries:HashMap<(u32,u64),Entry>,bytes:usize,clock:u64,baked:bool,
 impl Memory{
  fn new()->Self{Self{entries:HashMap::new(),bytes:0,clock:0,baked:false,sleep:false}}
  fn clear(&mut self){self.entries=HashMap::new();self.bytes=0;self.clock=0;}
+ // RAM follows the active exact-key target. Prop frames have a shared ID
+ // namespace; keep them only at the active scale. Disk packs are untouched.
+ fn retain_target(&mut self,t:Target){
+  self.entries.retain(|&(id,scale),_|scale==t.scale&&(matches!(id>>16,16|17)||((id>>12)&15)==u32::from(t.coat)));
+  if self.entries.is_empty(){self.clear();}else{self.bytes=self.entries.values().map(|e|e.bytes).sum();}
+ }
  fn cost(f:&Frame,baked:bool)->usize{if baked{f.allocated_bytes().saturating_add(std::mem::size_of::<Entry>()).saturating_add(std::mem::size_of::<(u32,u64)>())}else{f.pixels.len()}}
  fn limit(&self)->usize{if self.sleep{SLEEP_MEM}else if self.baked{MAX_BAKED_MEM}else{MAX_MEM}}
  fn entry_limit(&self)->usize{if self.sleep{SLEEP_ENTRIES}else{MAX_ENTRIES}}
@@ -265,6 +271,9 @@ fn render_worker(s:&Shared,j:Job,stage:&OrderedStage,next:&AtomicUsize,ids:&[u32
   let i=next.fetch_add(1,Ordering::Relaxed);
   let Some(&id)=ids.get(i)else{break};
   let frame=session.render(id,j.target.value())?;
+  // A cancelled target must not spend more time/memory encoding a finished
+  // raster. Publication is still guarded by append_ordered and the rename.
+  if !active(s,j){return Err("cancelled".into())}
   let data=encode(&frame)?;
   let header=[id,frame.x as u32,frame.y as u32,frame.width,frame.height,data.len() as u32];
   drop(frame);
@@ -377,7 +386,7 @@ impl FrameCache{
   else if self.on_demand{let d=self.demand.stats();DiskCacheStats{mode:2,index_ready:d.index_ready,frames:d.frames,bytes:d.bytes,pending:d.pending}}
   else{DiskCacheStats::default()}
  }
- /// Size selection starts a trailing grace period for cold work only.
+ /// Explicit coat/size selection starts a trailing grace period for cold work only.
  /// A valid committed exact-key pack bypasses this delay.
  pub fn defer_cold_bake(&mut self){self.defer_cold_bake_at(Instant::now());}
  fn defer_cold_bake_at(&mut self,now:Instant){self.defer_until=Some(now+COLD_SIZE_GRACE);}
@@ -409,7 +418,7 @@ impl FrameCache{
    // A single queued coordinator job revalidates the already-installed key
    // after the cancelled generation joins. No baking occurs for a valid pack.
   }
-  // A cold size miss remains in immediate realtime mode until the trailing
+  // A cold selection miss remains in immediate realtime mode until the trailing
   // deadline, with no coordinator/worker job queued. A hot pack skips it.
   if !warm&&!existing&&!repair&&self.defer_until.is_some_and(|until|Instant::now()<until){
    self.delayed=Some((t,dir));
@@ -433,11 +442,24 @@ impl FrameCache{
  }
  fn set_demand_target_at(&mut self,t:Target,dir:Option<PathBuf>){
   if !self.on_demand||self.baked||self.target==Some(t){return}
-  self.cancel();self.target=Some(t);self.demand.activate(t,dir);
+  self.select_target(t);self.demand.activate(t,dir);
  }
  fn set_target_at(&mut self,t:Target,dir:Option<PathBuf>){
   if !self.baked||self.target==Some(t){return}
-  let grace=self.defer_until;self.cancel();self.defer_until=grace;self.target=Some(t);self.start_at(t,dir);
+  let grace=self.defer_until;self.select_target(t);self.defer_until=grace;self.start_at(t,dir);
+ }
+ fn select_target(&mut self,t:Target){
+  self.cancel();
+  // Automatic DPI changes retain foreground renderer reuse; only the old
+  // exact-key frame allocations are released.
+  self.mem.retain_target(t);
+  self.target=Some(t);
+ }
+ /// Explicit coat/size change: retire old target RAM and native resources
+ /// immediately, even while paused. The next active draw chooses exact DPI.
+ /// No file deletion, disk key changes or synchronous worker join.
+ pub(crate) fn reset_target_resources(&mut self){
+  self.cancel();self.mem.clear();self.drop_session();
  }
  fn drop_session(&mut self){if let Some(s)=self.session.take(){self.canvas_history=s.canvas_history();drop(s);}}
  fn start_deferred_at(&mut self,now:Instant){
@@ -598,6 +620,31 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
   c.set_baked(true);assert!(lock(&c.shared).pending.is_none());assert!(c.target.is_none());
   c.set_target_at(b,None);assert_eq!(lock(&c.shared).pending.unwrap().target,b);
  }
+ #[test]fn selection_disposes_inactive_target_ram_and_preserves_exact_matches(){
+  let mut c=FrameCache::new();c.worker_started=true;c.set_baked(true);
+  let a=Target::new(0,0.275).unwrap();let b=Target::new(1,0.275).unwrap();
+  let prop=(16<<16,a.scale);
+  let keep=(1<<12,b.scale);let old=(0,a.scale);let other_scale=(1<<12,Target::new(1,0.39).unwrap().scale);
+  let create=||Rc::new(Frame::from_pixels(1,1,0,0,vec![0;4]).unwrap());
+  c.set_target_at(a,None);
+  for key in [old,prop,keep,other_scale]{c.mem.put(key,create());}
+  let old_frame=Rc::downgrade(&c.mem.entries.get(&old).unwrap().frame);
+  c.set_target_at(b,None);
+  assert!(old_frame.upgrade().is_none());
+  assert!(c.mem.get(old).is_none());assert!(c.mem.get(other_scale).is_none());
+  assert!(c.mem.get(keep).is_some());assert!(c.mem.get(prop).is_some());
+  assert_eq!(c.mem.entries.len(),2);assert_eq!(c.mem.bytes,c.mem.entries.values().map(|e|e.bytes).sum::<usize>());
+  // Simulate an automatic monitor-scale change (same coat, new DPI);
+  // preserve an existing realtime renderer, not old exact-scale frames.
+  #[cfg(windows)]{c.session=Some(render::RenderSession::new().unwrap());}
+  let dpi_target=Target::new(b.coat,0.48125).unwrap();
+  c.mem.put((keep.0,dpi_target.scale),create());
+  c.set_target_at(dpi_target,None);
+  assert!(c.mem.get(keep).is_none());assert!(c.mem.get(prop).is_none());
+  assert!(c.mem.get((keep.0,dpi_target.scale)).is_some());
+  #[cfg(windows)]{assert!(c.session.is_some());}
+  c.reset_target_resources();assert_eq!(c.diagnostic_cache(),(0,0));assert!(c.target.is_none());assert!(lock(&c.shared).pending.is_none());assert_eq!(c.poll().state,0);assert!(!c.diagnostic_resources().0);
+ }
  #[test]fn live_size_debounce_is_trailing_and_cold_only(){
   let mut c=FrameCache::new();c.worker_started=true;c.set_baked(true);
   let a=Target::new(2,0.275).unwrap();let b=Target::new(2,0.39).unwrap();
@@ -610,8 +657,12 @@ impl Drop for FrameCache{fn drop(&mut self){self.cancel();{let mut g=lock(&self.
   let second_click=now+Duration::from_millis(150);
   c.defer_cold_bake_at(second_click);c.set_target_at(b,None);
   assert_eq!(c.delayed.as_ref().map(|x|x.0),Some(b));
+  let third_click=second_click+Duration::from_millis(150);
+  let coat_target=Target::new(1,b.value()).unwrap();
+  c.defer_cold_bake_at(third_click);c.set_target_at(coat_target,None);
   c.start_deferred_at(now+COLD_SIZE_GRACE);assert!(lock(&c.shared).pending.is_none());
-  c.start_deferred_at(second_click+COLD_SIZE_GRACE);assert_eq!(lock(&c.shared).pending.unwrap().target,b);
+  c.start_deferred_at(second_click+COLD_SIZE_GRACE);assert!(lock(&c.shared).pending.is_none());
+  c.start_deferred_at(third_click+COLD_SIZE_GRACE);assert_eq!(lock(&c.shared).pending.unwrap().target,coat_target);
   assert!(c.delayed.is_none());assert!(c.bake_delay_remaining().is_none());
   c.set_baked(false);assert!(lock(&c.shared).pending.is_none());
   c.set_baked(true);c.defer_cold_bake_at(now);c.set_target_at(a,None);c.cancel();

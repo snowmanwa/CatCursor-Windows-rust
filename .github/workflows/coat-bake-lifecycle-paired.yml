@@ -1,0 +1,122 @@
+name: QA · Mica old versus cache selection fix (x64, no release)
+on:
+  push:
+    branches: ['qa/coat-memory-lifecycle']
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  same-host-native-coat-switch:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          path: trial
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: 39d352cb99906ec364bbc9e1c0105402948441e0
+          path: base
+      - name: Compile isolated diagnostic program (not a distribution binary)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=(New-Item -Type Directory -Force evidence-coat).FullName
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,ProductType | ConvertTo-Json | Set-Content "$out/os.json"
+          "runner=$env:RUNNER_NAME; session=$env:SESSIONNAME; OS=$env:ImageOS; image=$env:ImageVersion" | Set-Content "$out/runner.txt"
+          $patcher=(Resolve-Path 'trial/.github/qa/patch-coat-bake-probe.ps1').Path
+          foreach($label in 'trial','base'){
+            $dest=(New-Item -Type Directory -Force "$out/$label").FullName
+            Push-Location $label
+            try{
+              git rev-parse HEAD | Set-Content "$dest/commit.txt"
+              & $patcher
+              git diff -- src/app.rs src/pet.rs src/cache.rs | Set-Content "$dest/instrumentation.diff"
+              ./tools/init-msvc.ps1 -TargetArch x64
+              cargo build --locked --release --target x86_64-pc-windows-msvc 2>&1 | Tee-Object "$dest/build.log"
+              if($LASTEXITCODE){throw "Instrumented compile failed: $label"}
+              Get-FileHash target/x86_64-pc-windows-msvc/release/CatCursorRust.exe | Format-List | Out-File "$dest/instrumented-EXE-SHA256.txt"
+            }finally{Pop-Location}
+          }
+      - name: Black initial bake, orange cold, black warm, orange warm (real HWND buttons)
+        shell: pwsh
+        timeout-minutes: 65
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=(Resolve-Path evidence-coat).Path
+          $order=if(([int]$env:GITHUB_RUN_NUMBER % 2) -eq 0){@('base','trial')}else{@('trial','base')}
+          $order | Set-Content "$root/order.txt"
+          $errors=@()
+          foreach($label in $order){
+            try{
+              $out=(Resolve-Path "$root/$label").Path
+          $exe=(Resolve-Path "$label/target/x86_64-pc-windows-msvc/release/CatCursorRust.exe").Path
+          $dir=(New-Item -Type Directory -ErrorAction Stop "$env:RUNNER_TEMP/coat-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT-$label").FullName
+          $appdata=(New-Item -Type Directory "$dir/local").FullName
+          $cfg=New-Item -Type Directory "$appdata/CatCursorPure"
+          @('black','78','1','opacity=78','pointer=1','baked=1','rate=60','autoquiet=0','sounds=0','updates=0','updates_schema=1','language=zh-Hans','chasepaw_cursor_theme=0') | Set-Content -Encoding utf8NoBOM (Join-Path $cfg 'preferences.txt')
+          $csv="$out/coat-native.csv"
+          $si=[Diagnostics.ProcessStartInfo]::new()
+          $si.FileName=$exe; $si.WorkingDirectory=$dir; $si.UseShellExecute=$false
+          $si.Environment['LOCALAPPDATA']=$appdata; $si.Environment['CHASEPAW_MICA_QA_CSV']=$csv
+          $p=[Diagnostics.Process]::Start($si)
+          $timer=[Diagnostics.Stopwatch]::StartNew()
+          $externalCsv="$out/coat-external-samples.csv"
+          try{
+            while(!$p.HasExited -and $timer.Elapsed.TotalSeconds -lt 1860){
+              if(Test-Path "$out/failure.txt"){throw (Get-Content "$out/failure.txt" -Raw)}
+              $p.Refresh()
+              if(!$p.HasExited){
+                try{ [pscustomobject]@{pid=$p.Id;t=$timer.Elapsed.TotalSeconds;private_bytes=$p.PrivateMemorySize64;working_set_bytes=$p.WorkingSet64;cpu_seconds=$p.TotalProcessorTime.TotalSeconds;thread_count=$p.Threads.Count} | Export-Csv -NoTypeInformation -Append $externalCsv }catch{ if(!$p.HasExited){throw} }
+              }
+              Start-Sleep -Milliseconds 500
+            }
+            if(!$p.HasExited){throw "Native coat sequence timed out (PID $($p.Id)); partial evidence only"}
+            if($p.ExitCode -ne 0){throw "Native coat sequence failed ($($p.ExitCode)); see final emitted phases"}
+          } finally {
+            if(!$p.HasExited){$p.Kill($true);$p.WaitForExit()}
+            # Preserve every final file identity, including cases where a mid-run assertion stopped the sequence.
+            Get-ChildItem "$appdata/CatCursorPure" -Recurse -File | Where-Object {$_.Extension -in '.ccrp','.ccri'} | ForEach-Object {
+              [pscustomobject]@{file=$_.Name;bytes=$_.Length;modified_utc=$_.LastWriteTimeUtc.ToString('o');sha256=(Get-FileHash -Algorithm SHA256 $_.FullName).Hash}
+            } | Export-Csv -NoTypeInformation "$out/final-files.csv"
+          }
+          $rows=@(Import-Csv $csv)
+          if(@($rows.pid | Select-Object -Unique).Count -ne 1 -or [int]$rows[0].pid -ne $p.Id){throw 'wrong PID evidence'}
+          foreach($cycle in 1..3){
+            $a=@($rows | Where-Object {[int]$_.cycle -eq $cycle -and $_.phase -ne 'sample'})
+            if(($a.phase -join ',') -ne 'before_open,opened_before_switch,before_card_click,switch_ready,before_close,closed_now,closed_60s,closed_120s'){throw "incomplete native lifecycle $cycle"}
+            $ready=$a[3];$pre=$a[2];$end=$a[7]
+            if($ready.settings_open -ne 'true' -or $ready.hwnd_alive -ne 'true' -or $ready.disk_ready -ne 'true' -or $end.settings_open -ne 'false' -or $end.hwnd_alive -ne 'false' -or $ready.bake_state -ne '2' -or $end.bake_state -ne '2' -or [int]$ready.app_coat -ne $(if($cycle -eq 2){0}else{1})){throw "wrong app, HWND or disk state in cycle $cycle"}
+            $cold=[int64]$ready.actual_cold_jobs-[int64]$pre.actual_cold_jobs
+            $hit=[int64]$ready.fast_index_hits-[int64]$pre.fast_index_hits
+            if(($cycle -eq 1 -and ($cold -ne 1 -or $hit -ne 0)) -or ($cycle -gt 1 -and ($cold -ne 0 -or $hit -ne 1))){throw "unexpected cache job result cycle $cycle"}
+          }
+          $rows | Where-Object {$_.phase -ne 'sample'} | Select-Object cycle,destination,phase,app_coat,bake_state,actual_cold_jobs,fast_index_hits,disk_frame_decodes,private_bytes,gdi_handles | Format-Table -AutoSize | Out-String -Width 240 | Set-Content "$out/summary.txt"
+            }catch{ $errors += "$label : $_"; $_ | Out-String | Set-Content "$root/$label/final-error.txt" }
+          }
+          if($errors.Count){throw ($errors -join "; ")}
+          $paired=@()
+          foreach($c in 1..3){
+            foreach($stage in @('switch_ready','before_close','closed_now','closed_60s','closed_120s')){
+              $b=Import-Csv "$root/base/coat-native.csv" | Where-Object {[int]$_.cycle -eq $c -and $_.phase -eq $stage}
+              $v=Import-Csv "$root/trial/coat-native.csv" | Where-Object {[int]$_.cycle -eq $c -and $_.phase -eq $stage}
+              if($b.bake_scale_bits -ne $v.bake_scale_bits){throw 'Baseline and trial exact scales differ'}
+              $paired += [pscustomobject]@{cycle=$c;phase=$stage;base_mib=[math]::Round(([int64]$b.private_bytes/1MB),3);trial_mib=[math]::Round(([int64]$v.private_bytes/1MB),3);delta_mib=[math]::Round((([int64]$v.private_bytes-[int64]$b.private_bytes)/1MB),3);base_lru_bytes=$b.lru_bytes;trial_lru_bytes=$v.lru_bytes;base_gdi=$b.gdi_handles;trial_gdi=$v.gdi_handles}
+            }
+          }
+          $paired | Export-Csv -NoTypeInformation "$root/paired-private.csv"
+          # Sidecars include per-file timestamps and may differ between independent
+          # cold bakes. Compare canonical pack contents; not sidecar hashes.
+          $basePacks=@(Import-Csv "$root/base/final-files.csv" | Where-Object {$_.file.EndsWith('.ccrp')} | Sort-Object file)
+          $trialPacks=@(Import-Csv "$root/trial/final-files.csv" | Where-Object {$_.file.EndsWith('.ccrp')} | Sort-Object file)
+          $diff=Compare-Object $basePacks $trialPacks -Property file,bytes,sha256
+          if($diff){$diff | Export-Csv -NoTypeInformation "$root/pack-byte-diff.csv";throw 'Canonical pack bytes differ between old and fixed versions'}
+          "PACK_CONTENT_IDENTITY: $($basePacks.Count) .ccrp files match filename, byte count and SHA-256" | Set-Content "$root/pack-content-identity.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: mica-cache-selection-same-host-x64-evidence
+          path: evidence-coat/
+          if-no-files-found: error
+
