@@ -1,0 +1,169 @@
+name: v1.4 release assets staging (no publish)
+on:
+  push:
+    branches: ['qa/v140-release-assets']
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: a57c3cef048b99308773459bb1eb5d01cd38c5ee
+  VERSION: 1.4.0
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: a57c3cef048b99308773459bb1eb5d01cd38c5ee
+          path: product
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53230621136
+          name: reviewed-actions-x64
+          path: sealed/x64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53230621136
+          name: reviewed-actions-arm64
+          path: sealed/arm64
+      - name: Make exact native payload portable ZIP and native Setup packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if($env:GITHUB_REPOSITORY_ID -ne '1516715242' -or $env:GITHUB_REPOSITORY -ne 'snowmanwa/ChasePaw'){throw 'Wrong official repo'}
+          $actual=(git -C product rev-parse HEAD).Trim()
+          if($actual -ne $env:SOURCE){throw 'Wrong source'}
+          python qa/release/version.py --root product
+          if($LASTEXITCODE){throw 'Version validation failed'}
+          foreach($arch in @('x64','arm64')){
+            $out="stage/$arch"
+            $sealed="sealed/$arch"
+            python qa/release/verify-sealed.py $arch $env:SOURCE $sealed $out
+            if($LASTEXITCODE){throw 'Sealed EXE mismatch'}
+            $exe="$sealed/ChasePaw-v1.4.0-actions-TEST-Windows-$arch.exe"
+            $m=[Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path $exe).Path)
+            if($m.ProductName -ne 'CatCursor Rust' -or $m.FileDescription -ne 'ChasePaw for Windows' -or $m.ProductVersion -ne '1.4.0' -or $m.FileVersion -ne '1.4.0'){throw 'Version mismatch'}
+            if((Get-AuthenticodeSignature $exe).Status -ne 'NotSigned'){throw 'Unexpected signed status'}
+            python qa/release/package-candidate.py --exe $exe --root product --out $out --arch $arch --previous-tag v1.3.0
+            if($LASTEXITCODE){throw 'Portable exact package gate failed'}
+            $m=Get-Content "$out/build-manifest.json" -Raw|ConvertFrom-Json
+            ./product/installer/Build-Setup.ps1 -Arch $arch -Exe "$out/$($m.exe.name)" -OutDir $out -ThirdPartyLicenses "$out/$($m.third_party_licenses.name)" 2>&1|Tee-Object "$out/setup-compiler.log"
+            if($LASTEXITCODE -or !(Test-Path "$out/ChasePaw-v1.4.0-Windows-$arch-Setup.exe")){throw 'Setup build failed'}
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v140-stage-bundles
+          path: stage/
+          if-no-files-found: error
+  installer:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, other: arm64, runner: windows-2025, oldhash: 'df7b91e3304652b00b3a7716d7b4c6409379cbc2c98ab4a7ff564435841c0801', oldexe: '9704f8870d34f4cd6d8ea6c20d811417ed08230248c859a66bb07e2c327341fe'}
+          - {arch: arm64, other: x64, runner: windows-11-arm, oldhash: 'e4fa7faae9c56c9f49d36d9cd1153c0314a1870d4ac201b30823138a5ca56db1', oldexe: '9929e4639d9cc86323c3746574d5b777454c37f1dc63f7b7c0ef9cfb62c416c7'}
+    runs-on: ${{matrix.runner}}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: v140-stage-bundles
+          path: stage
+      - name: Test actual v1.3 upgrade, uninstall, wrong architecture and safe rollback gates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $arch='${{matrix.arch}}';$other='${{matrix.other}}'
+          $old="old-setup.exe"
+          curl.exe -fLsS --retry 2 "https://github.com/snowmanwa/ChasePaw/releases/download/v1.3.0/ChasePaw-v1.3.0-Windows-$arch-Setup.exe" -o $old
+          if($LASTEXITCODE -or (Get-FileHash $old -Algorithm SHA256).Hash.ToLowerInvariant() -ne '${{matrix.oldhash}}'){throw 'Published 1.3 Setup digest mismatch'}
+          $d="stage/$arch";$m=Get-Content -Raw "$d/build-manifest.json"|ConvertFrom-Json
+          ./qa/release/Test-Setup.ps1 -Arch $arch -Setup "$d/ChasePaw-v1.4.0-Windows-$arch-Setup.exe" -OldSetup $old -OldExeSHA '${{matrix.oldexe}}' -Exe "$d/$($m.exe.name)" -ThirdPartyLicenses "$d/$($m.third_party_licenses.name)" -WrongArchSetup "stage/$other/ChasePaw-v1.4.0-Windows-$other-Setup.exe" -SourceCommit $env:SOURCE -OutDir proof
+          if(!(Test-Path proof/setup-proof.json)){throw 'Installer proof missing'}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v140-setup-proof-${{matrix.arch}}
+          path: proof/
+  assemble:
+    needs: [package, installer]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: v140-stage-bundles, path: stage}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: v140-setup-proof-x64, path: proofs/x64}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: v140-setup-proof-arm64, path: proofs/arm64}
+      - name: Independent final artifact matrix and digest verification
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,pathlib
+          for arch in ['x64','arm64']:
+              pp=pathlib.Path('proofs')/arch/'setup-proof.json'
+              proof=json.loads(pp.read_text(encoding='utf-8-sig'))
+              assert all(proof[k] for k in ['actual_v13_setup_upgrade','actual_v13_uninstaller_after_exe_only_update','older_setup_downgrade_rejected','tampered_payload_uninstall_rejected','native_startup'])
+              p=pathlib.Path('stage')/arch/'build-proof.json';j=json.loads(p.read_text());j.update(startup_bench='passed',startup_bench_scope='actual installed EXE --benchmark-idle, not physical desktop');p.write_text(json.dumps(j))
+          PY
+          python qa/release/assemble.py --stage stage --proofs proofs --out release-assets --source "$SOURCE" --run "$GITHUB_RUN_ID"
+          python qa/release/assemble.py --verify --out release-assets --source "$SOURCE" --fixture updater-fixture --fixture-repository snowmanwa/ChasePaw
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v140-exact-release-assets-staged
+          path: release-assets/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: v140-frozen-updater-input
+          path: updater-fixture/
+  frozen13:
+    needs: assemble
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 64373b1ba99581bf34964a45234b0db642bc57a2
+          path: frozen13
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: v140-frozen-updater-input, path: updater-fixture}
+      - name: Exact frozen v1.3 parser on actual new assets, two architectures and negative controls
+        run: |
+          set -euo pipefail
+          test "$(git -C frozen13 rev-parse HEAD)" = "64373b1ba99581bf34964a45234b0db642bc57a2"
+          cat qa/release/frozen13.rs >> frozen13/src/update_download.rs
+          export CHASEPAW_V14_FIXTURE="$PWD/updater-fixture"
+          (cd frozen13 && cargo test --locked --release --bin CatCursorRust frozen13_v140_actual_release -- --test-threads=1 --nocapture) 2>&1 | tee frozen13-proof.log
+          grep -F 'test result: ok. 1 passed; 0 failed' frozen13-proof.log
+          grep -F 'FROZEN_V13_V140_X64_ARM64_ACCEPTED' frozen13-proof.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v140-frozen-v13-updater-proof
+          path: frozen13-proof.log
