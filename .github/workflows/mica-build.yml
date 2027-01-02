@@ -1,0 +1,72 @@
+name: ChasePaw Mica trial (native QA, no release)
+on:
+  push:
+    branches: ['qa/mica-preview-memory']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  x64:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Native Rust build and relevant Windows regression
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          ./tools/init-msvc.ps1 -TargetArch x64
+          New-Item -ItemType Directory -Force qa-results | Out-Null
+          cargo build --locked --release --target x86_64-pc-windows-msvc 2>&1 | Tee-Object qa-results/build.log
+          if($LASTEXITCODE -ne 0){throw 'Native build failed'}
+          $exe=(Resolve-Path target/x86_64-pc-windows-msvc/release/CatCursorRust.exe).Path
+          $env:CHASEPAW_TEST_THUMBNAIL_WORKER_EXE=$exe
+          $env:CHASEPAW_V13_QA_OUT=(New-Item -ItemType Directory -Force qa-results/captures).FullName
+          foreach($filter in @('modern_settings::','settings_preview','cache::')){
+            cargo test --locked --release --target x86_64-pc-windows-msvc --bin CatCursorRust $filter -- --test-threads=1 --nocapture 2>&1 | Tee-Object -Append qa-results/tests.log
+            if($LASTEXITCODE -ne 0){throw "Test failed: $filter"}
+          }
+          Copy-Item $exe qa-results/ChasePaw-Mica-TEST-Windows-x64.exe
+          Get-FileHash -Algorithm SHA256 qa-results/ChasePaw-Mica-TEST-Windows-x64.exe | Format-List | Out-File qa-results/SHA256.txt
+          git rev-parse HEAD | Out-File qa-results/source.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: chasepaw-mica-x64-test-exe
+          path: |
+            qa-results/ChasePaw-Mica-TEST-Windows-x64.exe
+            qa-results/SHA256.txt
+            qa-results/source.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: chasepaw-mica-x64-build-evidence
+          path: |
+            qa-results/*.log
+            qa-results/captures/
+          if-no-files-found: warn
+  arm64:
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Native ARM64 Rust build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          ./tools/init-msvc.ps1 -TargetArch arm64
+          New-Item -ItemType Directory -Force qa-results | Out-Null
+          cargo build --locked --release --target aarch64-pc-windows-msvc 2>&1 | Tee-Object qa-results/build.log
+          if($LASTEXITCODE -ne 0){throw 'Native ARM64 build failed'}
+          Copy-Item target/aarch64-pc-windows-msvc/release/CatCursorRust.exe qa-results/ChasePaw-Mica-TEST-Windows-arm64.exe
+          Get-FileHash -Algorithm SHA256 qa-results/ChasePaw-Mica-TEST-Windows-arm64.exe | Format-List | Out-File qa-results/SHA256.txt
+          git rev-parse HEAD | Out-File qa-results/source.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: chasepaw-mica-arm64-test-exe
+          path: qa-results/
+          if-no-files-found: error

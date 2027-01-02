@@ -1,0 +1,83 @@
+name: Mica trial · native settings lifecycle (isolated diagnostics, no release)
+on:
+  push:
+    branches: ['qa/mica-preview-memory']
+permissions: {contents: read}
+jobs:
+  matched-settings-lifecycle:
+    # Desktop client image where available. This is hosted, not an unlocked user's physical PC.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2025, arch: x64, triple: x86_64-pc-windows-msvc }
+          - { runner: windows-11-arm, arch: arm64, triple: aarch64-pc-windows-msvc }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {path: trial, persist-credentials: false}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {ref: 92234201f53f3b420c0810d2682b28a8576fe8de, path: base, persist-credentials: false}
+      - name: Instrument scratch sources and compile both in the same job
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=(New-Item -Type Directory -Force evidence).FullName
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,ProductType,OSArchitecture | ConvertTo-Json | Set-Content "$out/os.json"
+          "runner=$env:RUNNER_NAME; session=$env:SESSIONNAME; OS=$env:ImageOS; version=$env:ImageVersion; interactive=$([Environment]::UserInteractive)" | Set-Content "$out/runner.txt"
+          $probe=[IO.File]::ReadAllText((Resolve-Path 'trial/.github/qa/mica-lifecycle.rs.inc'))
+          $anchor='fn run(&mut self,mut update_health:Option<&str>)->Result<(),String>{'
+          foreach($build in 'base','trial'){
+            Push-Location $build
+            try {
+              git rev-parse HEAD | Set-Content "$out/$build-commit.txt"
+              $p=(Resolve-Path src/app.rs).Path
+              $t=[IO.File]::ReadAllText($p).Replace("`r`n","`n")
+              $before=$anchor+"`n  loop{"
+              if(([regex]::Matches($t,[regex]::Escape($before))).Count -ne 1){ throw 'entry anchor changed; refusing to run invasive instrumentation' }
+              $after=$anchor+"`n  let mut qa=mica_lifecycle_probe::Probe::new()?;`n  loop{`n   qa.tick(self)?; if self.quit{break;}"
+              [IO.File]::WriteAllText($p,$t.Replace($before,$after)+"`n"+$probe)
+              ./tools/init-msvc.ps1 -TargetArch ${{ matrix.arch }}
+              cargo build --locked --release --target ${{ matrix.triple }}
+              if($LASTEXITCODE){throw "build failed: $build"}
+              Get-FileHash "target/${{ matrix.triple }}/release/CatCursorRust.exe" | Format-List | Out-File "$out/$build-instrumented-hash.txt"
+            } finally { Pop-Location }
+          }
+      - name: Real normal-mode process, real baked-ready status, three real HWND open/close cycles
+        shell: pwsh
+        timeout-minutes: 49
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=(Resolve-Path evidence).Path
+          # Rotate AB/BA by workflow invocation; close measurements paired within a PID.
+          $order=if(([int]$env:GITHUB_RUN_NUMBER % 2) -eq 0){@('trial','base')}else{@('base','trial')}
+          $order | Set-Content "$out/order.txt"
+          foreach($label in $order){
+            $exe=(Resolve-Path "$label/target/${{ matrix.triple }}/release/CatCursorRust.exe").Path
+            $dir=(New-Item -Type Directory -Force "$env:RUNNER_TEMP/mica-$label").FullName
+            $appdata=(New-Item -Type Directory -Force "$dir/local").FullName
+            $cfg=New-Item -Type Directory -Force "$appdata/CatCursorPure"
+            @('black','78','1','opacity=78','pointer=1','baked=1','rate=60','autoquiet=0','sounds=0','updates=0','updates_schema=1','language=zh-Hans','chasepaw_cursor_theme=0') | Set-Content -Encoding utf8NoBOM (Join-Path $cfg 'preferences.txt')
+            $csv="$out/$label-native.csv"
+            $si=[Diagnostics.ProcessStartInfo]::new()
+            $si.FileName=$exe; $si.WorkingDirectory=$dir; $si.UseShellExecute=$false
+            $si.Environment['LOCALAPPDATA']=$appdata; $si.Environment['CHASEPAW_MICA_QA_CSV']=$csv
+            $p=[Diagnostics.Process]::Start($si)
+            try{
+              if(!$p.WaitForExit(900000)){throw "timeout (PID $($p.Id), $label); see partial evidence, do not count as pass"}
+              if($p.ExitCode -ne 0){throw "$label failed ($($p.ExitCode))"}
+            } finally { if(!$p.HasExited){$p.Kill($true);$p.WaitForExit()} }
+            $rows=@(Import-Csv $csv)
+            if ($rows.Count -ne 15 -or @($rows.pid|Select-Object -Unique).Count -ne 1 -or [int]$rows[0].pid -ne $p.Id){throw "incomplete or wrong-PID capture: $label"}
+            foreach($cycle in 1..3){
+              $a=@($rows|Where-Object { [int]$_.cycle -eq $cycle })
+              if (($a.phase -join ',') -ne 'before_open,open_8s,closed_now,closed_30s,closed_60s' -or $a[1].hwnd_alive -ne 'true' -or $a[4].hwnd_alive -ne 'false' -or @($a|Where-Object {$_.bake_state -ne '2'}).Count){throw "bad lifecycle: $label cycle $cycle"}
+            }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: mica-native-hwnd-evidence-${{ matrix.arch }}
+          path: evidence/
+          if-no-files-found: error

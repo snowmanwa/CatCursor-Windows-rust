@@ -208,8 +208,8 @@ unsafe fn control_theme(w:H,dark:bool,class:&str){
 fn rgb(r:u8,g:u8,b:u8)->u32{u32::from(r)|(u32::from(g)<<8)|(u32::from(b)<<16)}
 fn system_high_contrast()->bool{unsafe{let mut hc=HighContrast{size:std::mem::size_of::<HighContrast>()as u32,flags:0,scheme:null_mut()};SystemParametersInfoW(0x42,hc.size,(&mut hc as *mut HighContrast).cast(),0)!=0&&hc.flags&1!=0}}
 fn light_system()->bool{unsafe{let mut v=1u32;let mut n=4u32;let key=0x80000001u32 as i32 as isize as H;let r=RegGetValueW(key,wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize").as_ptr(),wide("AppsUseLightTheme").as_ptr(),0x10,null_mut(),(&mut v as *mut u32).cast(),&mut n);r!=0||v!=0}}
-// Windows 11 Desktop Acrylic is a compositor-owned backdrop, not a screenshot
-// or a process-maintained blur texture. Respect user transparency/high contrast.
+// Mica (Alt) is an opaque compositor-owned material, not a desktop screenshot
+// or an app-managed blur. Respect user transparency/high contrast.
 fn allow_system_glass()->bool{unsafe{
  let mut ver:OsVersionInfoEx=std::mem::zeroed();ver.size=std::mem::size_of::<OsVersionInfoEx>()as u32;
  // Windows 11 22H2 workstation only: Server and remote sessions may accept the
@@ -219,21 +219,29 @@ fn allow_system_glass()->bool{unsafe{
  if system_high_contrast(){return false}
  let mut v=1u32;let mut n=4u32;let key=0x80000001u32 as i32 as isize as H;
  let rc=RegGetValueW(key,wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize").as_ptr(),wide("EnableTransparency").as_ptr(),0x10,null_mut(),(&mut v as *mut u32).cast(),&mut n);
- rc!=0||v!=0
+ // A clean profile can have no explicit preference. The OS default is on;
+ // an explicit zero or an unexpected read error must use opaque surfaces.
+ match rc{0=>v!=0,2|3=>true,_=>false}
 }}
 unsafe fn system_backdrop(w:H,requested:bool)->bool{
- // DWMWA_SYSTEMBACKDROP_TYPE=38; Desktop Acrylic = DWMSBT_TRANSIENTWINDOW=3.
- // Feature detection via HRESULT; Windows 10 and disabled DWM remain opaque.
- let acrylic=3i32;let none=1i32;
- if requested&&DwmSetWindowAttribute(w,38,(&acrylic as *const i32).cast(),4)>=0{
-  let all=Margins{left:-1,right:-1,top:-1,bottom:-1};if DwmExtendFrameIntoClientArea(w,&all)>=0{return true}
+ // Public DWMWA_SYSTEMBACKDROP_TYPE (build 22621+): Mica Alt = 4,
+ // ordinary Mica = 2. Never use private composition attributes or Acrylic.
+ // Unsupported systems stay on the fully opaque native painting path.
+ const SYSTEM_BACKDROP:u32=38;let none=1i32;
+ if requested{
+  for kind in [4i32,2]{
+   if DwmSetWindowAttribute(w,SYSTEM_BACKDROP,(&kind as *const i32).cast(),4)>=0{
+    let all=Margins{left:-1,right:-1,top:-1,bottom:-1};
+    if DwmExtendFrameIntoClientArea(w,&all)>=0{return true}
+   }
+  }
  }
- let _=DwmSetWindowAttribute(w,38,(&none as *const i32).cast(),4);
+ let _=DwmSetWindowAttribute(w,SYSTEM_BACKDROP,(&none as *const i32).cast(),4);
  let zero=Margins{left:0,right:0,top:0,bottom:0};let _=DwmExtendFrameIntoClientArea(w,&zero);false
 }
-// Semantic alpha is rendered independently of RGB. No color key; white
-// fur, white glyphs and black paint keep their native coverage. Both passes
-// traverse the actual GDI paint path and are premultiplied before BitBlt.
+// Mica does not need translucent child controls. Render content exactly once
+// against its fixed solid palette, then mark it opaque; only semantic
+// foundation gutters reveal the DWM material. No RGB/color-key heuristic.
 const GLASS_FALLBACK:u32=0x8185;const REVEAL_FOCUS:u32=0x8186;
 const A_BASE:u32=0;const A_SURFACE:u32=114;const A_CARD:u32=152;
 const A_BORDER:u32=132;const A_SELECTED:u32=180;const A_STATUS:u32=152;
@@ -244,7 +252,7 @@ fn mask_pass()->bool{GLASS_PASS.with(|p|p.get()==2)}
 struct PaintPass(u8);
 impl PaintPass{fn set(pass:u8)->Self{Self(GLASS_PASS.with(|p|p.replace(pass)))}}
 impl Drop for PaintPass{fn drop(&mut self){GLASS_PASS.with(|p|p.set(self.0));}}
-fn glass_pixel(px:u32,mask:u32)->u32{
+#[cfg(test)]fn glass_pixel(px:u32,mask:u32)->u32{
  let c=px&0x00ff_ffff;let a=(mask&255).max((mask>>8)&255).max((mask>>16)&255);
  let prem=|n:u32|(((c>>n)&255)*a+127)/255;
  (a<<24)|(prem(16)<<16)|(prem(8)<<8)|prem(0)
@@ -260,9 +268,34 @@ impl Scratch{unsafe fn new(dst:H,w:i32,h:i32)->Option<Self>{
  Some(Self{dc,bm,old,bits:bits.cast()})
 }}
 impl Drop for Scratch{fn drop(&mut self){unsafe{SelectObject(self.dc,self.old);DeleteObject(self.bm);DeleteDC(self.dc);}}}
-// Two real DIBs, tiled at a combined maximum of 8 MiB. No desktop capture,
-// retained full-window texture or per-pixel color-key heuristics.
-unsafe fn paint_argb<F:FnMut(H)>(dst:H,client:Rect,dirty:Rect,matte:u32,mut draw:F)->bool{
+// Set alpha by geometry after the only GDI pass. GDI is permitted to write
+// RGB without alpha; force solid content to 255 and clear the Mica gutters
+// to premultiplied transparent black. Span union avoids a rectangle scan per
+// pixel, handles clipping, scrolling, overlapping/touching content blocks.
+fn finish_mica_pixels(pixels:&mut [u32],tile:Rect,regions:Option<&[Rect]>){
+ let Some(regions)=regions else{for px in pixels{*px|=0xff00_0000;}return};
+ let w=tile.w()as usize;
+ if w==0{return}
+ let mut spans=Vec::with_capacity(regions.len());
+ for (dy,row) in pixels.chunks_exact_mut(w).enumerate(){
+  spans.clear();
+  let y=tile.t+dy as i32;
+  for r in regions{if y>=r.t&&y<r.b{
+   let l=r.l.max(tile.l);let right=r.r.min(tile.r);if l<right{spans.push(((l-tile.l)as usize,(right-tile.l)as usize));}
+  }}
+  spans.sort_unstable();
+  let mut cursor=0usize;
+  for &(l,r) in &spans{
+   if l>cursor{row[cursor..l].fill(0);}
+   for pixel in &mut row[cursor.max(l)..r.max(cursor)]{*pixel|=0xff00_0000;}
+   cursor=cursor.max(r);
+  }
+  row[cursor..].fill(0);
+ }
+}
+// A single real DIB per dirty tile, capped at 4 MiB. No desktop capture,
+// retained full-window texture or second paint pass/mask allocation.
+unsafe fn paint_argb_regions<F:FnMut(H)>(dst:H,client:Rect,dirty:Rect,matte:u32,regions:Option<&[Rect]>,mut draw:F)->bool{
  let q=Rect{l:dirty.l.max(client.l),t:dirty.t.max(client.t),r:dirty.r.min(client.r),b:dirty.b.min(client.b)};
  if q.w()<=0||q.h()<=0{return true}
  let cap=1024usize*1024;let w=q.w()as usize;if w>cap{return false}
@@ -272,24 +305,55 @@ unsafe fn paint_argb<F:FnMut(H)>(dst:H,client:Rect,dirty:Rect,matte:u32,mut draw
   let tile=Rect{t:top,b:(top+rows).min(q.b),..q};
   let Some(n)=w.checked_mul(tile.h()as usize)else{return false};
   let Some(rgb)=Scratch::new(dst,tile.w(),tile.h())else{return false};
-  let Some(mask)=Scratch::new(dst,tile.w(),tile.h())else{return false};
   std::slice::from_raw_parts_mut(rgb.bits,n).fill(dib_bgr(matte));
-  std::slice::from_raw_parts_mut(mask.bits,n).fill(0);
-  for (pass,buf) in [(1,&rgb),(2,&mask)]{
-   if SetViewportOrgEx(buf.dc,-tile.l,-tile.t,null_mut())==0{return false}
-   let _scope=PaintPass::set(pass);draw(buf.dc);GdiFlush();
-  }
-  for (px,m) in std::slice::from_raw_parts_mut(rgb.bits,n).iter_mut().zip(std::slice::from_raw_parts(mask.bits,n)){*px=glass_pixel(*px,*m);}
+  if SetViewportOrgEx(rgb.dc,-tile.l,-tile.t,null_mut())==0{return false}
+  {let _scope=PaintPass::set(1);draw(rgb.dc);if GdiFlush()==0{return false}}
+  finish_mica_pixels(std::slice::from_raw_parts_mut(rgb.bits,n),tile,regions);
   if SetViewportOrgEx(rgb.dc,0,0,null_mut())==0||BitBlt(dst,tile.l,tile.t,tile.w(),tile.h(),rgb.dc,0,0,0x00cc0020)==0{return false}
   top=tile.b;
  }true
 }
+unsafe fn paint_argb<F:FnMut(H)>(dst:H,client:Rect,dirty:Rect,matte:u32,draw:F)->bool{
+ paint_argb_regions(dst,client,dirty,matte,None,draw)
+}
+fn mica_content_regions(st:&State,main:bool)->Vec<Rect>{
+ if main{
+  // Header and footer own stable text backgrounds, and the whole preview
+  // column/row is one solid content layer rather than separate text boxes.
+  let sh=&st.shell;
+  let mut regions=Vec::with_capacity(4);
+  let q=|r:DipRect|st.pr(rect(r));
+  for r in [sh.header,sh.footer,sh.dirty]{if !r.is_empty(){regions.push(q(r));}}
+  let mut body:Option<Rect>=None;
+  for r in [sh.preview_card,sh.badge,sh.name,sh.info,sh.hint]{
+   if r.is_empty(){continue}
+   let r=q(r);
+   body=Some(match body{None=>r,Some(b)=>Rect{l:b.l.min(r.l),t:b.t.min(r.t),r:b.r.max(r.r),b:b.b.max(r.b)}});
+  }
+  if let Some(b)=body{regions.push(b);}
+  regions
+ }else{
+  // Every current page's text/dynamic fields are in solid cards. Protect any
+  // future detached labels explicitly; native child HWNDs paint opaque too.
+  let mut regions:Vec<Rect>=st.page.panels.iter().map(|&r|st.panel_rect(rect(r))).collect();
+  let fits=|a:Rect,b:Rect|a.l>=b.l&&a.t>=b.t&&a.r<=b.r&&a.b<=b.b;
+  for dip in st.page.texts.iter().map(|t|t.rect).chain(st.page.dynamic.iter().map(|&(_,r)|r)){
+   if dip.is_empty(){continue}
+   let r=st.panel_rect(rect(dip));
+   if !regions.iter().any(|&b|fits(r,b)){regions.push(r);}
+  }
+  regions
+ }
+}
 unsafe fn paint_glass(st:&State,dst:H,client:Rect,dirty:Rect,main:bool)->bool{
- paint_argb(dst,client,dirty,st.pal.base,|mem|if main{st.main_paint(mem,client,true)}else{st.panel_paint(mem,client,true)})
+ let regions=mica_content_regions(st,main);
+ // The prefilled DIB already supplies an opaque palette matte. Do not paint
+ // the fallback gradient into regions that will immediately be cleared.
+ paint_argb_regions(dst,client,dirty,st.pal.base,Some(&regions),|mem|if main{st.main_paint(mem,client,true)}else{st.panel_paint(mem,client,true)})
 }
 // Keep native controls, input, tab/focus, accessibility and native owner draw.
-// The closed combo and trackbar paint their native geometry with glass palette;
-// nested WM_DRAWITEM inside WM_PRINTCLIENT sees the same alpha mask pass.
+// The closed combo and trackbar paint their native geometry on a solid surface;
+// nested WM_DRAWITEM inside WM_PRINTCLIENT does not allocate another DIB.
 unsafe extern "system" fn glass_child(w:H,m:u32,a:usize,b:isize,id:usize,data:usize)->isize{
  if m==WM_NCDESTROY{RemoveWindowSubclass(w,Some(glass_child),id);return DefSubclassProc(w,m,a,b)}
  if m==0x7||m==0x8{
@@ -315,7 +379,7 @@ unsafe extern "system" fn glass_child(w:H,m:u32,a:usize,b:isize,id:usize,data:us
  }0
 }
 #[derive(Clone,Copy)]struct Palette{base:u32,base2:u32,surface:u32,card:u32,border:u32,text:u32,muted:u32,accent:u32,selected:u32,pill:u32,pill_text:u32,disabled:u32}
-impl Palette{fn get(dark:bool)->Self{if dark{Self{base:rgb(28,31,38),base2:rgb(35,42,52),surface:rgb(39,45,56),card:rgb(47,54,67),border:rgb(67,76,91),text:rgb(240,243,248),muted:rgb(170,180,197),accent:rgb(241,129,103),selected:rgb(74,53,52),pill:rgb(46,69,63),pill_text:rgb(133,220,175),disabled:rgb(100,111,130)}}else{Self{base:rgb(240,243,247),base2:rgb(231,237,244),surface:rgb(251,252,254),card:rgb(247,249,252),border:rgb(216,222,231),text:rgb(35,42,52),muted:rgb(91,105,122),accent:rgb(235,121,93),selected:rgb(255,240,234),pill:rgb(221,244,231),pill_text:rgb(31,121,78),disabled:rgb(157,168,181)}}}}
+impl Palette{fn get(dark:bool)->Self{if dark{Self{base:rgb(28,31,38),base2:rgb(35,42,52),surface:rgb(39,45,56),card:rgb(47,54,67),border:rgb(67,76,91),text:rgb(240,243,248),muted:rgb(170,180,197),accent:rgb(241,129,103),selected:rgb(74,53,52),pill:rgb(46,69,63),pill_text:rgb(133,220,175),disabled:rgb(100,111,130)}}else{Self{base:rgb(238,241,249),base2:rgb(225,231,245),surface:rgb(251,252,254),card:rgb(247,249,252),border:rgb(216,222,231),text:rgb(35,42,52),muted:rgb(91,105,122),accent:rgb(235,121,93),selected:rgb(255,240,234),pill:rgb(221,244,231),pill_text:rgb(31,121,78),disabled:rgb(157,168,181)}}}}
 impl Palette{fn high_contrast()->Self{unsafe{let window=GetSysColor(5);let text=GetSysColor(8);let border=GetSysColor(18);Self{base:window,base2:window,surface:window,card:window,border,text,muted:text,accent:GetSysColor(13),selected:window,pill:window,pill_text:text,disabled:GetSysColor(17)}}}}
 impl Palette{fn paint(self)->Self{if !mask_pass(){return self}let a=alpha_color;
  Self{base:a(A_BASE),base2:a(72),surface:a(A_SURFACE),card:a(A_CARD),border:a(A_BORDER),text:a(255),muted:a(255),accent:a(255),selected:a(A_SELECTED),pill:a(A_STATUS),pill_text:a(255),disabled:a(255)}
@@ -945,7 +1009,19 @@ impl SettingsWindow{
  #[doc(hidden)]pub fn control_for_test(&self,id:i32)->HWND{match &self.inner{Inner::Modern(w)=>HWND(w.state.borrow().child(id)),_=>HWND(null_mut())}}
 
 }
-#[cfg(test)]mod tests{use super::*;#[test]fn premultiplied_glass_pixels_are_bounded(){
+#[cfg(test)]mod tests{use super::*;
+ #[test]fn mica_pixel_spans_are_opaque_content_and_clear_gutters(){
+  let tile=Rect::new(10,20,6,3);let color=0x00112233;
+  let mut pixels=vec![color;18];
+  let regions=[Rect::new(8,20,4,2),Rect::new(11,20,3,1),Rect::new(15,21,3,1)];
+  finish_mica_pixels(&mut pixels,tile,Some(&regions));
+  let opaque=0xff112233;
+  assert_eq!(pixels,[opaque,opaque,opaque,opaque,0,0,opaque,opaque,0,0,0,opaque,0,0,0,0,0,0]);
+  let mut solid=[0x00112233,0x11001122,0xffffffff,0];
+  finish_mica_pixels(&mut solid,Rect::new(0,0,2,2),None);
+  assert_eq!(solid,[0xff112233,0xff001122,0xffffffff,0xff000000]);
+ }
+ #[test]fn premultiplied_glass_pixels_are_bounded(){
  assert_eq!(glass_pixel(0xffffff,0),0);assert_eq!(glass_pixel(0,0xffffff),0xff000000);assert_eq!(glass_pixel(0xffffff,0xffffff),0xffffffff);
  for a in [A_BASE,A_SURFACE,A_CARD,A_BORDER,A_SELECTED,A_STATUS,255]{let q=glass_pixel(0x00abcdef,alpha_color(a));assert_eq!(q>>24,a);assert!((q&255)<=a&&((q>>8)&255)<=a&&((q>>16)&255)<=a);}
  assert!(A_SURFACE>0&&A_SURFACE<200&&A_CARD<220&&A_SELECTED<230&&A_STATUS<220);
@@ -1201,8 +1277,24 @@ impl SettingsWindow{
       match dump(&win,&path){Ok(())=>println!("CAPTURE native HWND PrintWindow {}",path.display()),Err(e)=>println!("UNTESTED native HWND PrintWindow: {e}")}
      }
     }
+    win.set_glass_for_test(None);
+    println!("MICA native default: eligible={} active={}; PrintWindow fallback captures above do not record DWM composition",allow_system_glass(),win.backdrop_active_for_test());
+    // This forced run validates application paint/alpha only, not what the
+    // user sees in the physical compositor. Unsupported systems may reject it.
     win.set_glass_for_test(Some(true));
-    for tab in Tab::ALL{click(&win,tab.control_id());let rows=win.glass_alpha_probe_for_test();if rows.is_empty(){println!("UNTESTED hosted glass {:?}",tab);}else{assert!(rows.iter().all(|r|r.4==0));println!("GLASS {:?} {} regions premultiplied",tab,rows.len());}}
+    for tab in Tab::ALL{click(&win,tab.control_id());let rows=win.glass_alpha_probe_for_test();
+     if !win.backdrop_active_for_test(){println!("UNTESTED forced Mica app paint {:?}",tab);continue}
+     assert!(!rows.is_empty(),"missing Mica paint evidence: {tab:?}");
+     let outer=rows.iter().find(|r|r.0=="outer").expect("main composition sample");
+     assert!(outer.1>0&&outer.3>0,"main window must contain material gutters and solid content: {outer:?}");
+     for row in &rows{
+      assert_eq!(row.2+row.4,0,"partial alpha or invalid premultiplication: {row:?}");
+      if matches!(row.0.as_str(),"preview"|"status"|"footer"|"ordinary-card"|"selected-card"|"toggle"|"trackbar"|"language"){
+       assert!(row.1==0&&row.3>0,"opaque semantic surface missing: {row:?}");
+      }
+     }
+     println!("MICA APP PAINT {tab:?}: {} regions (not compositor evidence)",rows.len());
+    }
    }
    win.close();
    assert_eq!(page_state(&win).cursor_previews.stats().image_count,0,"close releases preview storage immediately");
