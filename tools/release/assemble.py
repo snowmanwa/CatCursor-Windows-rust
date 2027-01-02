@@ -49,7 +49,8 @@ def exact_meta(path, meta):
             f'bad metadata for {path.name}')
 
 def zip_gate(path, exe, licenses, version, arch):
-    require(path.stat().st_size <= 3_800_000, f'{arch}: ZIP hard limit exceeded')
+    # v1.4 ZIP budget; keep in sync with package-candidate.py's hard gate.
+    require(path.stat().st_size <= 4_500_000, f'{arch}: ZIP hard limit exceeded')
     with zipfile.ZipFile(path) as z:
         require(z.testzip() is None and len(z.namelist()) == len(ZIP_MEMBERS)
                 and set(z.namelist()) == ZIP_MEMBERS, f'{arch}: unexpected ZIP members')
