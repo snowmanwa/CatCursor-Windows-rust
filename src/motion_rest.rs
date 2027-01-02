@@ -103,6 +103,9 @@ impl GaitMix{
 }
 impl Motion{
  pub(super) fn state_rejoining(&self)->bool{self.state.rejoining}
+  pub(super) fn mix_mixing(&self)->bool{self.mix.mixing}
+  pub(super) fn fun_base_ready(&self,_action:crate::fun_pose::Action)->bool{self.mix.last_kind==Some(NkIdle)}
+  pub(super) fn last_fun_base(&self)->Option<u32>{self.mix.last_id}
   pub(crate) fn rest_observed(&self)->bool{self.state.seated||self.state.lying_down||self.state.rest_start>=0.||self.state.sleeping}
  /// Settled animated rest is distinct from the legacy suspended scheduler.
  /// Matches upstream pet.sleeping; breathing/turn frames continue to render.
@@ -112,7 +115,50 @@ impl Motion{
   let a=(self.x,self.y);if interactive||gesture(clip)||push_or_prop(clip)||(self.enhanced&&self.orbit_recovery.active()){return a;}
   let radius=12.*self.pointer_dpi(screen)+0.5;let min_top=self.display_fence(screen);
   if stable(clip){self.envelope.update(self.coat,scale);if self.enhanced&&!self.crossing{if let Some(q)=self.envelope.place_bounded(p,a,radius,min_top,screen,self.placement_side){self.placement_side=Some(q.side);return q.anchor;}}else if let Some(q)=self.envelope.place(p,a,radius,min_top){return q;}}
-  let legacy=render::place(frame,p,a,radius,min_top);if !self.enhanced||self.crossing{return legacy;}
+  self.display_exact_frame(frame,screen,p,false)
+ }
+ // Fixed lateral wall contact, verified against actual native crop and
+ // the real hotspot. Only the optional action may use this path.
+ pub(super) fn safe_wall_goal(&self,frame:&Frame,x:f64,origin:(f64,f64),p:(f64,f64),screen:Screen)->Option<(f64,f64)>{
+  let f=gait_envelope::Footprint::from_frame(frame.x,frame.y,frame.width,frame.height)?;
+  let (edge,top)=frame.placement_geometry();let radius=12.*self.pointer_dpi(screen)+0.5;let top_limit=(screen.top as f64+44.*self.dpi-f64::from(top)).max(screen.top as f64-f.top).ceil();let bottom_limit=(screen.bottom as f64-f.bottom).floor();
+  let xr=x.round();
+  if xr+f.left<screen.left as f64||xr+f.right>screen.right as f64||top_limit>bottom_limit{return None;}
+  let ys=[origin.1.clamp(top_limit,bottom_limit),(p.1-radius-f.bottom-2.).floor().clamp(top_limit,bottom_limit),(p.1+radius-f.top+2.).ceil().clamp(top_limit,bottom_limit)];
+  let mut best=None;let mut cost=f64::INFINITY;
+  for y in ys{let yr=y.round();let nearest=edge.iter().map(|&(u,v)|(xr+f64::from(u)-p.0).hypot(yr+f64::from(v)-p.1)).fold(f64::INFINITY,f64::min);
+   let dx=(xr+f.left-p.0).max(p.0-xr-f.right).max(0.);let dy=(yr+f.top-p.1).max(p.1-yr-f.bottom).max(0.);
+   let dist=(x-origin.0).hypot(y-origin.1);
+   if nearest.is_finite()&&nearest>=radius+0.75&&dx.hypot(dy)>=radius+0.75&&dist<=160.*self.dpi&&dist<cost{best=Some((x,y));cost=dist;}
+  }
+  best
+ }
+ fn safe_fun_display(&mut self,frame:&Frame,screen:Screen,p:(f64,f64),t:f64)->Option<(f64,f64)>{
+  let fun=self.fun?;let radius=12.*self.pointer_dpi(screen)+0.5;let min_top=self.display_fence(screen);let a=(self.x,self.y);
+  let f=gait_envelope::Footprint::from_frame(frame.x,frame.y,frame.width,frame.height)?;
+  let(edge,top)=frame.placement_geometry();let legacy=render::place(frame,p,a,radius,min_top);
+  let q=gait_envelope::resolve_bounded(edge,f,f64::from(top),p,legacy,radius,min_top,screen,self.placement_side);
+  let progress=(t-fun.start)/fun.action.duration();
+  if let Some(path)=fun.trajectory{
+   let expected=path.path_at(progress).draw_anchor_px;
+   // Foot plants are locked to exact ROUNDED native origin. Never correct
+   // a custom world path behind the solver's back; reject the frame.
+   if !q.fully_visible||(q.anchor.0.round(),q.anchor.1.round())!=expected{return None;}
+   self.placement_side=Some(q.side);return Some(a);
+  }
+  let wall_contact=fun.wall_side!=0&&progress>=crate::fun_pose::wall_pose::APPROACH_END;
+  if wall_contact{
+   // No compensating subpixel or integer slide behind a planted paw.
+   // If safety would require moving the floor or wall, cancel instead.
+   if !q.fully_visible||(q.anchor.0.round(),q.anchor.1.round())!=(a.0.round(),a.1.round()){return None;}
+   self.placement_side=Some(q.side);return Some(a);
+  }
+  if !q.fully_visible||(q.anchor.0-a.0).hypot(q.anchor.1-a.1)>8.*self.dpi{return None;}
+  self.placement_side=Some(q.side);Some(q.anchor)
+ }
+ fn display_exact_frame(&mut self,frame:&Frame,screen:Screen,p:(f64,f64),force_bounded:bool)->(f64,f64){
+  let a=(self.x,self.y);let radius=12.*self.pointer_dpi(screen)+0.5;let min_top=self.display_fence(screen);
+  let legacy=render::place(frame,p,a,radius,min_top);if !force_bounded&&(!self.enhanced||self.crossing){return legacy;}
    let (edge,top)=frame.placement_geometry();let Some(footprint)=gait_envelope::Footprint::from_frame(frame.x,frame.y,frame.width,frame.height)else{return legacy};
    let placement=gait_envelope::resolve_bounded(edge,footprint,f64::from(top),p,legacy,radius,min_top,screen,self.placement_side);self.placement_side=Some(placement.side);placement.anchor
  }
@@ -126,7 +172,11 @@ impl Motion{
   r.rest_clip=None;r.rise_lead_in=None;r.breed_follow_clip=None;r.last_action_time=-10.;r.prepared_at=None;r.accepted_pointer=None;r.landing_pending=false;r.landing_presented=false;r.pending_stop=false;
   self.action=None;self.last_move=t;self.vx=0.;self.vy=0.;self.released=-10.;self.wake=-10.;self.wake_full=false;self.rest_anchor=None;self.pointer_samples=0;self.screen=None;
  }
- pub(crate) fn confirm_presented(&mut self){if let Some(anchor)=self.pending_display.take(){self.last_display=Some(anchor);}if self.state.landing_pending{self.state.landing_presented=true;}}
+ pub(crate) fn confirm_presented(&mut self){
+  if let Some(anchor)=self.pending_display.take(){self.last_display=Some(anchor);}
+  if self.state.landing_pending{self.state.landing_presented=true;}
+  if let Some(fun)=&mut self.fun{if let Some(sample)=fun.pending_path.take(){fun.confirmed_path=Some(sample);if sample.progress>=1.{fun.terminal_confirmed=true;}}}
+ }
   pub(super) fn holds_position(&self,t:f64)->bool{self.state.rejoining&&(t<self.state.follow_after||self.state.landing_pending&&!self.state.landing_presented)}
  fn tracks_during(&self,clip:Clip)->bool{clip==NkRoll||(clip==NkSpinFall&&self.tight.enabled&&self.tight.dizzy)}
  fn skip_rest_recovery(&self)->bool{
@@ -408,7 +458,7 @@ impl Motion {
    let home=self.rest_home(accepted,s,screen);(clip,progress,hz)=self.rest_pose(t,s,home,screen);self.follow_velocity=((self.x-pre_x)/dt,(self.y-pre_y)/dt);
   }else{
    self.state.rest_start=-1.;follow_branch=true;let(ax,ay)=(aimx-self.x,aimy-self.y);
-   if (dx!=0.||dy!=0.||self.drag||self.state.rejoining||aimx!=px||aimy!=py)&&ax.hypot(ay)>6.*s&&(!self.state.step_into_follow||t-self.state.follow_after>=1./60.){
+   if (dx!=0.||dy!=0.||self.drag||self.state.rejoining)&&ax.hypot(ay)>6.*s&&(!self.state.step_into_follow||t-self.state.follow_after>=1./60.){
     let yaw=ax.atan2(ay/0.55);self.angle=wrap(self.angle+wrap(yaw-self.angle).clamp(-14.*dt,14.*dt));
    }
    let gap=if ball_drag{48.}else{36.}*s;let(mut tx,mut ty)=(aimx-gap*self.angle.sin(),aimy-gap*0.42*self.angle.cos());
@@ -426,7 +476,7 @@ impl Motion {
    else if r.rejoining{let distance=(tx-self.x).hypot(ty-self.y);let ramp=ease((t-r.follow_after)/0.22);let limit=if r.slow_wake_follow{SLOW_WAKE_SPEED*self.dpi}else{1100.*s};if distance>0.{follow=follow.min(limit*dt/distance)*ramp;}
     let caught=if r.slow_wake_follow{distance<=6.*s&&r.wake_cursor_speed<=STOP_SPEED}else{distance<=60.*s};if ramp>=1.&&caught{r.rejoining=false;r.slow_wake_follow=false;self.last_move=t;}
    }
-   self.advance_follow((tx,ty),follow,dt,s,limit,screen);let r=&mut self.state;
+   self.advance_follow((tx,ty),follow,dt,s,limit,screen,t);let r=&mut self.state;
    if ball_drag{r.push_speed+=(dx.hypot(dy)/(s*dt)-r.push_speed)*(1.-(-dt*23.).exp());clip=Self::gait(r.push_speed,true);if r.push_speed>STOP_SPEED{r.push_phase=(r.push_phase+dt*(r.push_speed/95.).clamp(0.6,2.27))%1.;progress=r.push_phase;}}
    else if self.drag{clip=Stretch;progress=(t/2.8).rem_euclid(1.);}
    else if let Some(a)=self.action.filter(|a|a.duration>0.&&t-a.start<a.duration){clip=a.clip;progress=(t-a.start)/a.duration;}
@@ -441,13 +491,19 @@ impl Motion {
   else{r.sleeping=!r.rejoining&&matches!(clip,NkSleep|NkSleepOnBack|NkSleepTurn);r.seated=r.rest_start>=0.&&matches!(clip,NkSit|NkSitDown);r.lying_down=r.rest_start>=0.&&matches!(clip,NkLieDown|NkDoze|NkEarFlickLeft|NkEarFlickRight);}
   if r.seated||r.lying_down||r.sleeping{r.rest_clip=Some(clip);r.rest_progress=progress;}
   if !is_available(self.coat,clip){return Err(format!("upstream-selected absent clip {:?} for coat {}",clip,self.coat));}
-  let id=render::sprite_id(self.coat,clip,self.angle,progress);
-  let(f,transient)=self.mix.present(clip,id,interactive,scale,t,dt,frames)?;
-  let(show_x,show_y)=self.display_position(clip,&f,interactive,screen,(px,py),scale);
+  if self.fun.is_some(){clip=NkIdle;progress=0.5;}
+  let mut id=render::sprite_id(self.coat,clip,self.angle,progress);
+  let custom=self.fun_frame(clip,id,scale,t,screen,(px,py),frames);
+  let (f,transient,show)=if let Some(f)=custom{
+   if let Some(show)=self.safe_fun_display(&f,screen,(px,py),t){hz=self.cap_hz;(f,true,show)}
+   else{self.cancel_fun_action();frames.end_transition();id=render::sprite_id(self.coat,clip,self.angle,progress);let(f,tr)=self.mix.present(clip,id,interactive,scale,t,dt,frames)?;let a=self.display_position(clip,&f,interactive,screen,(px,py),scale);(f,tr,a)}
+  }else{id=render::sprite_id(self.coat,clip,self.angle,progress);let(f,tr)=self.mix.present(clip,id,interactive,scale,t,dt,frames)?;let a=self.display_position(clip,&f,interactive,screen,(px,py),scale);(f,tr,a)};
+  let(show_x,show_y)=show;
   let alpha=((u32::from(opacity.clamp(10,100))*255+50)/100)as u8;let cat=Draw{id,scale,frame:f,x:show_x,y:show_y,alpha,transient};
   let r=&mut self.state;
-  if follow_branch&&dt>0.{let raw=(self.x-pre_x).hypot(self.y-pre_y)/(s*dt);
-   if !self.drag&&!r.rejoining&&!r.step_into_follow&&!self.continuity&&!self.crossing&&!active(self.action,t)&&(!self.enhanced||!self.orbit_recovery.active())&&raw<STOP_SPEED{self.x=target_x;self.y=target_y;r.travel_speed*=(-dt/0.02).exp();if r.travel_speed<STOP_SPEED{r.travel_speed=0.;}}
+  if self.fun.is_some(){r.travel_speed=0.;r.stopped_at=-1.;}
+  else if follow_branch&&dt>0.{let raw=(self.x-pre_x).hypot(self.y-pre_y)/(s*dt);
+   if !self.drag&&!r.rejoining&&!r.step_into_follow&&!self.continuity&&!self.crossing&&self.fun.is_none()&&!active(self.action,t)&&(!self.enhanced||!self.orbit_recovery.active())&&raw<STOP_SPEED{self.x=target_x;self.y=target_y;r.travel_speed*=(-dt/0.02).exp();if r.travel_speed<STOP_SPEED{r.travel_speed=0.;}}
    else{r.travel_speed+=(raw-r.travel_speed)*(1.-(-dt*18.).exp());}
    if r.step_into_follow&&(t-r.follow_after>=FOLLOW_STEP||r.travel_speed>WALK_SPEED){r.step_into_follow=false;}
   }

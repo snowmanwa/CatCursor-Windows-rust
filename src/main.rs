@@ -48,6 +48,7 @@ mod render;
 mod clip_index;
 mod draw_sink;
 mod pose;
+mod fun_pose;
 mod fun_features;
 #[cfg(windows)] mod fun_native;
 mod animals_gen;

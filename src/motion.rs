@@ -8,6 +8,10 @@ pub(crate) trait MotionFrames{
  fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>;
  fn gait_pose(&mut self,_id:u32,_scale:f64)->Result<[f64;70],String>{Err("pose transition backend unavailable".into())}
  fn smoothed_frame(&mut self,_id:u32,_pose:&[f64;70],_scale:f64)->Result<Rc<Frame>,String>{Err("pose transition backend unavailable".into())}
+ // The new trajectory-aware contact solver must be explicitly supplied.
+ // Do not fall back to the old independent yaw/tail pose: it slides feet
+ // and has no verified world plant relationship.
+ fn natural_fun_pose(&mut self,_base:&[f64;70],_coat:u8,_path:&FunTrajectory,_progress:f64)->Result<[f64;70],String>{Err("research path-aware pose solver unavailable".into())}
  fn end_transition(&mut self){}
 }
 const MAX_SETTLED_FRAME_AND_DIB_BYTES:usize=1024*1024;
@@ -24,22 +28,27 @@ impl<F:MotionFrames> MotionFrames for ReuseSettled<'_,F>{
  fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{if let Some(f)=self.settled.and_then(|s|s.lookup(id,scale)){Ok(f)}else{self.supply.frame(id,scale)}}
  fn gait_pose(&mut self,id:u32,scale:f64)->Result<[f64;70],String>{self.supply.gait_pose(id,scale)}
  fn smoothed_frame(&mut self,id:u32,pose:&[f64;70],scale:f64)->Result<Rc<Frame>,String>{self.supply.smoothed_frame(id,pose,scale)}
+ fn natural_fun_pose(&mut self,base:&[f64;70],coat:u8,path:&FunTrajectory,progress:f64)->Result<[f64;70],String>{self.supply.natural_fun_pose(base,coat,path,progress)}
  fn end_transition(&mut self){self.supply.end_transition();}
 }
 struct PlainFrames<F>(F);
 impl<F> MotionFrames for PlainFrames<F> where F:FnMut(u32,f64)->Result<Rc<Frame>,String>{fn frame(&mut self,id:u32,scale:f64)->Result<Rc<Frame>,String>{(self.0)(id,scale)}}
 #[path="motion_rest.rs"]mod rest;
+#[path="fun_trajectory.rs"]mod trajectory;
+pub(crate) use trajectory::{FunTrajectory,PathKind,PathPoint,PathSample,FootPhase};
 #[path="gait_envelope.rs"]mod gait_envelope;
 #[derive(Debug,Clone,Copy,PartialEq)] pub struct Screen{pub key:usize,pub left:i32,pub top:i32,pub right:i32,pub bottom:i32,pub dpi:f64}
 impl Screen{pub fn scale(&self,size:u16)->f64{self.dpi.clamp(0.5,8.)*f64::from(size)/200.}pub(crate) fn contains(&self,p:(i32,i32))->bool{p.0>=self.left&&p.0<self.right&&p.1>=self.top&&p.1<self.bottom}}
 #[derive(Debug,Clone,Copy)] struct Action{clip:Clip,start:f64,duration:f64}
+#[derive(Clone,Copy)]struct FunPlay{action:crate::fun_pose::Action,start:f64,pointer:(i32,i32),base_id:u32,origin:(f64,f64),wall_side:i8,wall_goal:Option<(f64,f64)>,wall_retreat:f64,scale:Option<u64>,trajectory:Option<FunTrajectory>,pending_path:Option<PathPoint>,confirmed_path:Option<PathPoint>,terminal_confirmed:bool}
 #[derive(Debug,Default,Clone,Copy,PartialEq,Eq)] pub struct SoundCue{pub stop_happy:bool,pub start_happy:bool}
 pub struct Draw{pub id:u32,pub scale:f64,pub frame:Rc<Frame>,pub x:f64,pub y:f64,pub alpha:u8,pub transient:bool}
 pub struct Step{pub cat:Draw,pub yarn:Option<Draw>,pub period:f64,pub clip:Clip,pub cues:SoundCue}
 const SLEEP_AFTER:f64=4.4;const WAKE_PX:f64=5.;const RUN_WAKE_PX:f64=26.;const RUN_WAKE_SPEED:f64=260.;const FAST_WAKE:f64=0.26;const WAKE_RISE:f64=0.35;const WAKE_DURATION:f64=2.8;
 pub struct Motion{
  pub last:(i32,i32),pub drag:bool,pub dpi:f64,
- contextual_reach:bool,target_screen:Option<Screen>,handoff_from:Option<Screen>,crossing:bool,continuity:bool,follow_velocity:(f64,f64),lure_target:Option<(f64,f64)>,
+ contextual_reach:bool,target_screen:Option<Screen>,handoff_from:Option<Screen>,crossing:bool,continuity:bool,follow_velocity:(f64,f64),
+ fun_enabled:bool,fun_faulted:bool,fun:Option<FunPlay>,lure_target:Option<(f64,f64)>,
  screen:Option<Screen>,x:f64,y:f64,angle:f64,phase:f64,last_move:f64,action:Option<Action>,ball_x:f64,ball_y:f64,vx:f64,vy:f64,spin:f64,released:f64,wake:f64,flipped:bool,
  cap_hz:f64,wake_full:bool,rest_anchor:Option<(f64,f64)>,pointer_history:[(f64,f64,f64);8],pointer_samples:usize,
  coat:u8,rendered_coat:Option<u8>,tight:TightFollow,
@@ -47,7 +56,7 @@ pub struct Motion{
  shake:ShakeDetector,gesture:Option<(f64,f64,f64)>,gesture_ready:f64,turn_sound:bool,
  enhanced:bool,orbit_detector:OrbitDetector,orbit_recovery:OrbitRecovery,orbit_clip:Option<Clip>,orbit_tracking:bool,orbit_blocked:bool,orbit_size:Option<u16>,pending_orbit_stop:bool,last_display:Option<(f64,f64)>,pending_display:Option<(f64,f64)>,placement_side:Option<(i8,i8)>,
 }
-impl Default for Motion{fn default()->Self{Self{last:(0,0),drag:false,dpi:1.,contextual_reach:false,target_screen:None,handoff_from:None,crossing:false,continuity:false,follow_velocity:(0.,0.),lure_target:None,screen:None,x:0.,y:0.,angle:-PI/4.,phase:0.,last_move:0.,action:None,ball_x:0.,ball_y:0.,vx:0.,vy:0.,spin:0.,released:-10.,wake:-10.,flipped:false,cap_hz:60.,wake_full:false,rest_anchor:None,pointer_history:[(0.,0.,0.);8],pointer_samples:0,coat:0,rendered_coat:None,tight:TightFollow::default(),state:rest::RestState::default(),envelope:gait_envelope::Envelope::default(),mix:rest::GaitMix::default(),shake:ShakeDetector::default(),gesture:None,gesture_ready:-10.,turn_sound:false,enhanced:false,orbit_detector:OrbitDetector::default(),orbit_recovery:OrbitRecovery::default(),orbit_clip:None,orbit_tracking:false,orbit_blocked:false,orbit_size:None,pending_orbit_stop:false,last_display:None,pending_display:None,placement_side:None}}}
+impl Default for Motion{fn default()->Self{Self{last:(0,0),drag:false,dpi:1.,contextual_reach:false,target_screen:None,handoff_from:None,crossing:false,continuity:false,follow_velocity:(0.,0.),fun_enabled:false,fun_faulted:false,fun:None,lure_target:None,screen:None,x:0.,y:0.,angle:-PI/4.,phase:0.,last_move:0.,action:None,ball_x:0.,ball_y:0.,vx:0.,vy:0.,spin:0.,released:-10.,wake:-10.,flipped:false,cap_hz:60.,wake_full:false,rest_anchor:None,pointer_history:[(0.,0.,0.);8],pointer_samples:0,coat:0,rendered_coat:None,tight:TightFollow::default(),state:rest::RestState::default(),envelope:gait_envelope::Envelope::default(),mix:rest::GaitMix::default(),shake:ShakeDetector::default(),gesture:None,gesture_ready:-10.,turn_sound:false,enhanced:false,orbit_detector:OrbitDetector::default(),orbit_recovery:OrbitRecovery::default(),orbit_clip:None,orbit_tracking:false,orbit_blocked:false,orbit_size:None,pending_orbit_stop:false,last_display:None,pending_display:None,placement_side:None}}}
 fn bounded(v:f64,a:f64,b:f64)->f64{if a<=b{v.clamp(a,b)}else{(a+b)*0.5}}
 // std::remainder uses the nearest integer with ties-to-even, not signed modulo.
 fn wrap(v:f64)->f64{v-TAU*(v/TAU).round_ties_even()}
@@ -115,7 +124,7 @@ impl Motion{
   fn note_target_screen(&mut self,target:Screen,_t:f64){
    if let Some(previous)=self.target_screen{if previous!=target{
     if let Some((x,y))=self.last_display{self.x=x;self.y=y;}
-    self.handoff_from=self.screen.or(Some(previous));self.lure_target=None;self.crossing=true;self.continuity=true;if self.enhanced{self.reset_enhanced();}
+    self.handoff_from=self.screen.or(Some(previous));self.crossing=true;self.continuity=true;self.cancel_fun_action();self.lure_target=None;if self.enhanced{self.reset_enhanced();}
     self.reset_gesture();self.clear_orbit_turns();self.rest_anchor=None;self.pointer_samples=0;
    }}
    self.target_screen=Some(target);
@@ -137,13 +146,32 @@ impl Motion{
   fn pursuit_target(&self,screen:Screen,target:(f64,f64),size:u16)->(f64,f64){
    if self.crossing{seam_target(screen,self.target_screen_for(screen),(self.x,self.y),target,size)}else{target}
   }
-  fn advance_follow(&mut self,target:(f64,f64),follow:f64,dt:f64,s:f64,limit:f64,screen:Screen){
+  fn advance_follow(&mut self,target:(f64,f64),follow:f64,dt:f64,s:f64,limit:f64,screen:Screen,t:f64){
+   if let Some(fun)=self.fun{
+    let u=((t-fun.start)/fun.action.duration()).clamp(0.,1.);
+    if matches!(fun.action,crate::fun_pose::Action::Pounce|crate::fun_pose::Action::TailChase){
+     if let Some(path)=fun.trajectory{let q=path.path_at(u);self.x=q.anchor_px.0;self.y=q.anchor_px.1;self.angle=q.yaw;self.follow_velocity=q.velocity_px_s;}
+     else{self.x=fun.origin.0;self.y=fun.origin.1;self.follow_velocity=(0.,0.);}
+     return;
+    }
+    let(mut x,mut y)=fun.origin;
+    if fun.action==crate::fun_pose::Action::WallScratch{if let Some(goal)=fun.wall_goal{
+     let smooth=|x:f64|{let x=x.clamp(0.,1.);x*x*(3.-2.*x)};
+     // Once the forefeet are about to grip, do not move the supporting floor.
+      // A normal follow path starts only after both forepaws return to ground.
+      let weight=smooth(u/crate::fun_pose::wall_pose::APPROACH_END);
+     x+=(goal.0-x)*weight;y+=(goal.1-y)*weight;
+      // Only once both forepaws have landed, step back from the support;
+      // this also lets the normal floor shadow recover without clipping.
+      let reset=crate::fun_pose::wall_pose::RESET_START;
+      x-=f64::from(fun.wall_side)*fun.wall_retreat*smooth((u-reset)/(1.-reset));
+    }}
+    self.follow_velocity=((x-self.x)/dt,(y-self.y)/dt);self.x=x;self.y=y;return;
+   }
    let(sx,sy)=if self.continuity{continuous_step((self.x,self.y),target,follow,dt,s,limit,&mut self.follow_velocity)}
     else{let sx=(target.0-self.x)*follow;let sy=(target.1-self.y)*follow;self.follow_velocity=(sx/dt,sy/dt);(sx,sy)};
    self.x+=sx;self.y+=sy;
-   if self.continuity&&self.target_screen_for(screen)==screen&&(target.0-self.x).hypot(target.1-self.y)<=2.*s{
-    self.crossing=false;self.continuity=false;self.handoff_from=None;
-   }
+   if self.continuity&&self.target_screen_for(screen)==screen&&(target.0-self.x).hypot(target.1-self.y)<=2.*s{self.crossing=false;self.continuity=false;self.handoff_from=None;}
   }
   fn crossing_velocity_scale(&mut self,dpi:f64){if self.dpi!=dpi{self.reset_gesture();self.pointer_samples=0;self.rest_anchor=None;}}
   // Upgrade only an actual held primary gesture, never infer OS input.
@@ -153,15 +181,48 @@ impl Motion{
   fn ball_drag(&self)->bool{self.drag&&!self.contextual_reach}
   #[cfg(test)] pub(crate) fn contextual_reach_for_test(&self)->bool{self.contextual_reach}
   pub(crate) fn world_anchor(&self)->Option<(f64,f64)>{self.screen.map(|_|self.last_display.unwrap_or((self.x,self.y)))}
-  // Optional, explicitly enabled visual lure. Only the ordinary follow
-  // destination changes; all real input, gestures, clearance, ball and
-  // display/DPI selection still use the genuine mouse coordinate.
+  pub(crate) fn set_fun_actions(&mut self,enabled:bool){if enabled&&!self.fun_enabled{self.fun_faulted=false;}self.fun_enabled=enabled;if !enabled{self.cancel_fun_action();}}
+  pub(crate) fn cancel_fun_action(&mut self){
+   if let Some(fun)=self.fun.take(){if self.screen.is_some(){
+    if let Some((x,y))=self.last_display{self.x=x;self.y=y;}
+    // A generated/unpresented frame cannot move the real pet on cancel.
+    // Recover the last acknowledged trajectory yaw and physical velocity.
+    if let Some(path)=fun.trajectory{
+     if let Some(last)=fun.confirmed_path{self.angle=last.yaw;self.follow_velocity=last.velocity_px_s;}
+     else{self.angle=path.initial_yaw;self.follow_velocity=(0.,0.);}
+    }
+    self.continuity=true;
+   }}
+  }
+  pub(crate) fn request_fun_action(&mut self,action:crate::fun_pose::Action,t:f64)->bool{self.request_fun_action_at(action,t,self.last)}
+  pub(crate) fn request_fun_action_at(&mut self,action:crate::fun_pose::Action,t:f64,p:(i32,i32))->bool{
+   if action==crate::fun_pose::Action::WallScratch{return false;}
+   self.request_fun_with_side(action,t,p,0)
+  }
+  // App verifies no neighbouring display occupies the requested edge.
+  pub(crate) fn request_wall_action_at(&mut self,t:f64,p:(i32,i32),side:i8)->bool{
+   let Some(screen)=self.screen else{return false;};
+   let distance=if side<0{p.0 as f64-screen.left as f64}else{screen.right as f64-1.-p.0 as f64};
+   if !matches!(side,-1|1)||!screen.contains(p)||distance<0.||distance>22.*self.dpi{return false;}
+   self.request_fun_with_side(crate::fun_pose::Action::WallScratch,t,p,side)
+  }
+  fn request_fun_with_side(&mut self,action:crate::fun_pose::Action,t:f64,p:(i32,i32),wall_side:i8)->bool{
+   if !self.fun_enabled||self.fun_faulted||!t.is_finite()||!crate::fun_pose::supports_action(self.coat,action)||self.screen.is_none()||
+    self.rendered_coat!=Some(self.coat)||self.fun.is_some()||self.drag||self.crossing||self.continuity||
+    active(self.action,t)||self.rest_observed()||self.state_rejoining()||self.orbit_recovery.active()||
+    self.orbit_tracking||self.orbit_blocked||self.mix_mixing()||!self.fun_base_ready(action)||t-self.released<0.9{return false;}
+   let Some(base_id)=self.last_fun_base() else{return false;};let origin=self.world_anchor().unwrap_or((self.x,self.y));
+   self.fun=Some(FunPlay{action,start:t,pointer:p,base_id,origin,wall_side,wall_goal:None,wall_retreat:0.,scale:None,trajectory:None,pending_path:None,confirmed_path:None,terminal_confirmed:false});self.mix=rest::GaitMix::default();true
+  }
+  // Optional visual lure never changes the real mouse coordinate. Clamp its
+  // influence in physical coordinates and never use it for pointer clearance,
+  // real input/gestures, rest detection, ball placement or monitor identity.
   pub(crate) fn set_lure_target(&mut self,target:Option<(f64,f64)>){
    self.lure_target=target.filter(|&(x,y)|x.is_finite()&&y.is_finite());
   }
   fn aim_point(&self,p:(f64,f64),screen:Screen,t:f64)->(f64,f64){
    if let Some((x,y))=self.lure_target{
-    if !self.drag&&!self.crossing&&!self.continuity&&!active(self.action,t)&&!self.rest_observed()&&!self.state_rejoining()&&!self.orbit_recovery.active()&&!self.orbit_blocked&&(rest::supports(self.coat)||!self.wake_active(t)&&t-self.last_move<1.1){
+    if self.fun.is_none()&&!self.drag&&!self.crossing&&!self.continuity&&!active(self.action,t)&&!self.rest_observed()&&!self.state_rejoining()&&!self.orbit_recovery.active()&&!self.orbit_blocked&&(rest::supports(self.coat)||!self.wake_active(t)&&t-self.last_move<1.1){
      let(dx,dy)=(x-p.0,y-p.1);let len=dx.hypot(dy);
      if len.is_finite()&&len>0.&&len<=64.*self.dpi{
       return(bounded(x,screen.left as f64,screen.right as f64-1.),bounded(y,screen.top as f64,screen.bottom as f64-1.));}
@@ -169,7 +230,159 @@ impl Motion{
    }
    p
   }
- pub fn reset_screen(&mut self){if self.enhanced{self.reset_enhanced();}self.screen=None;self.last_display=None;self.pending_display=None;self.target_screen=None;self.handoff_from=None;self.crossing=false;self.continuity=false;self.follow_velocity=(0.,0.);self.contextual_reach=false;self.lure_target=None;self.mix=rest::GaitMix::default();self.reset_gesture();self.released=-10.;self.wake=-10.;self.wake_full=false;self.rest_anchor=None;self.pointer_samples=0;}
+  fn update_fun_action(&mut self,p:(i32,i32),t:f64){
+   if let Some(fun)=self.fun{
+    let moved=(f64::from(p.0)-f64::from(fun.pointer.0)).hypot(f64::from(p.1)-f64::from(fun.pointer.1))>2.*self.dpi;
+    let interrupted=moved||self.drag||self.crossing||self.continuity||active(self.action,t)||self.orbit_recovery.active()||self.orbit_blocked||t<fun.start;
+    let expired=t-fun.start>=fun.action.duration();
+    // For a new trajectory do not leave until its exact final plant has
+    // really been displayed. Genuine input/cross-screen always wins.
+    if interrupted||expired&&(fun.trajectory.is_none()||fun.terminal_confirmed){self.cancel_fun_action();}
+    else{self.last_move=t;}
+   }
+  }
+  // Explicit original animation overlay, not another frame-ID bank. Use the
+  // very same selected stable base pose, never cache the transformed result.
+  // Head ellipsoid front support to pelvis sphere rear support in the
+  // actual black-cat neutral rig, along its ground heading, excluding tail.
+  // This is a native rig body metric, not an arbitrarily fixed pixel length.
+  fn research_body_length(&self,base:&[f64;70])->Option<f64>{
+   use crate::rig_engine as re;
+   let native=crate::animals_gen::skin_at(self.coat as usize)?;let spec=&native.spec;
+   let mut pose=crate::pose::Pose::default();crate::pose::array_to_pose(base,&mut pose);
+   let sk=re::solveSkeleton(&pose,spec,None);
+   let (sn,cs)=base[3].sin_cos();let forward=re::v3(sn,0.,cs);
+   let center=re::dot(sk.head-sk.pelvis,forward).abs();
+   let head=(re::dot(sk.hx,forward)*spec.skull.x).hypot(re::dot(sk.hy,forward)*spec.skull.y).hypot(re::dot(sk.hz,forward)*spec.skull.z);
+   let cap=(spec.pelvisR[0]+(spec.pelvisR[1]-spec.pelvisR[0])*sk.up)*(28./sk.sl.max(8.)).powf(0.25).clamp(0.93,1.13);
+   let ground_extent=re::dot(sk.F.vec(re::v3(1.,0.,0.)),forward).hypot(re::dot(sk.F.vec(re::v3(0.,1.,0.)),forward)).hypot(re::dot(sk.F.vec(re::v3(0.,0.,1.)),forward));
+   let len=center+head+cap*ground_extent;
+   (len.is_finite()&&len>0.).then_some(len)
+  }
+  fn plan_natural_path(&mut self,fun:FunPlay,base:&[f64;70],scale:f64,screen:Screen,p:(f64,f64))->Option<FunTrajectory>{
+   if self.target_screen_for(screen)!=screen||!screen.contains(fun.pointer){return None;}
+   let(_,coat,_,k)=crate::rig_render::LiveRig::draw_params(fun.base_id,scale).ok()?;
+   if coat!=self.coat{return None;}let body=self.research_body_length(base)?;
+   let dirs=Clip::NkIdle.meta_for(coat)?.dirs;
+   let mut safe={
+    self.envelope.update(self.coat,scale);
+    let env=&self.envelope;let radius=12.*self.pointer_dpi(screen)+0.5;let fence=self.display_fence(screen);
+    move |point:PathPoint|env.place_bounded(p,point.anchor_px,radius,fence,screen,None).is_some_and(|q|{
+     q.fully_visible&&(q.anchor.0.round(),q.anchor.1.round())==point.draw_anchor_px
+    })
+   };
+   let path=if fun.action==crate::fun_pose::Action::Pounce{
+    FunTrajectory::choose_pounce(fun.origin,p,base[3],body,k,crate::rig_engine::SE,fun.action.duration(),dirs,&mut safe)
+   }else{FunTrajectory::choose_tail(fun.origin,p,base[3],body,k,crate::rig_engine::SE,fun.action.duration(),dirs,&mut safe)};
+   path
+  }
+  fn fun_frame<F:MotionFrames>(&mut self,clip:Clip,id:u32,scale:f64,t:f64,screen:Screen,p:(f64,f64),frames:&mut F)->Option<Rc<Frame>>{
+   let fun=self.fun?;if fun.scale.is_some_and(|v|v!=scale.to_bits()){self.cancel_fun_action();return None;}if let Some(f)=&mut self.fun{f.scale=Some(scale.to_bits());}
+   if !crate::clip_index::is_stable_gait(clip as u32)||fun.action!=crate::fun_pose::Action::Pounce&&clip!=Clip::NkIdle{
+    self.cancel_fun_action();return None;
+   }
+   let progress=((t-fun.start)/fun.action.duration()).clamp(0.,1.);
+   if matches!(fun.action,crate::fun_pose::Action::Pounce|crate::fun_pose::Action::TailChase){
+    let base=match frames.gait_pose(fun.base_id,scale){Ok(v)=>v,Err(_)=>{self.cancel_fun_action();return None;}};
+    let path=if let Some(path)=fun.trajectory{path}else{
+     let Some(path)=self.plan_natural_path(fun,&base,scale,screen,p) else{self.cancel_fun_action();return None;};
+     if let Some(active)=&mut self.fun{active.trajectory=Some(path);}path
+    };
+    let sample=path.path_at(progress);
+    // The initial render can be slightly after request time. Use exactly
+    // the same physical sample for the world anchor, yaw and pose.
+    self.x=sample.anchor_px.0;self.y=sample.anchor_px.1;self.angle=sample.yaw;self.follow_velocity=sample.velocity_px_s;
+    let pose=match frames.natural_fun_pose(&base,self.coat,&path,progress){
+     Ok(v)=>v,Err(e)=>{self.cancel_fun_action();frames.end_transition();eprintln!("research natural action declined: {e}");return None;}
+    };
+    let result=match frames.smoothed_frame(fun.base_id,&pose,scale){
+     Ok(f)=>f,Err(_)=>{self.cancel_fun_action();frames.end_transition();return None;}
+    };
+    if let Some(active)=&mut self.fun{active.pending_path=Some(sample);}
+    return Some(result);
+   }
+   if fun.action==crate::fun_pose::Action::WallScratch{
+    let base=match frames.gait_pose(fun.base_id,scale){Ok(v)=>v,Err(_)=>{self.cancel_fun_action();self.fun_faulted=true;return None;}};
+    let side=fun.wall_side;
+    if fun.wall_goal.is_none(){
+     // One temporary apex render verifies real native crop and support
+     // before approaching a fixed wall plane. No canonical cache insertion.
+     let goal=(||->Option<((f64,f64),f64)>{
+      let plane=(base[0]+crate::fun_pose::WALL_PLANE_UNITS*f64::from(side))*2.*scale;
+      let contacts=crate::fun_pose::wall_contact_x(&base,0.5,side,scale)?;
+      if contacts.iter().any(|&v|!v.is_finite()||(v-plane).abs()>0.75){return None;}
+      // All grip/extension/recovery extrema use actual native frame crops.
+      // One fixed wall plane accommodates the true paws and sticker stroke.
+      let mut probes=Vec::new();
+      let mut overhang=0.0f64;
+      for u in [0.24,0.30,0.46,0.63,0.72,0.80,0.88]{
+       let pose=crate::fun_pose::pose_on_wall(&base,self.coat,u,side)?;
+       let frame=frames.smoothed_frame(fun.base_id,&pose,scale).ok()?;
+       let o=if side<0{plane-frame.x as f64}else{frame.x as f64+frame.width as f64-plane};
+       overhang=overhang.max(o);probes.push(frame);
+      }
+      let inset=(overhang+1.).ceil().max(2.*self.dpi);
+      let wall=if side<0{screen.left as f64+inset}else{screen.right as f64-inset};
+      let x=wall-plane;
+      // The rest of the footprint belongs to the released four-foot
+      // posture, not the fixed wall plane. Preflight a short safe step away.
+      let mut departures=Vec::new();let mut retreat=0.0f64;
+      for u in [0.92,0.94,0.96,0.98,1.]{
+       let pose=crate::fun_pose::pose_on_wall(&base,self.coat,u,side)?;
+       let frame=frames.smoothed_frame(fun.base_id,&pose,scale).ok()?;
+       let o=if side<0{plane-frame.x as f64}else{frame.x as f64+frame.width as f64-plane};
+       let v=((u-crate::fun_pose::wall_pose::RESET_START)/(1.-crate::fun_pose::wall_pose::RESET_START)).clamp(0.,1.);
+       let w=v*v*(3.-2.*v);
+       retreat=retreat.max((o-inset+1.).max(0.)/w.max(0.05));departures.push((w,frame));
+      }
+      retreat=retreat.ceil();
+      #[cfg(test)] eprintln!("WALL_PREFLIGHT side={side} plane={plane:.3} overhang={overhang:.3} inset={inset:.3} exit_retreat={retreat:.3} origin={:?} p={p:?}",fun.origin);
+      if !retreat.is_finite()||retreat>40.*self.dpi{
+       #[cfg(test)] eprintln!("WALL_PREFLIGHT_REJECT retreat out of bound");
+       return None;
+      }
+      // Candidate generation may use any extremal frame, including the
+      // released posture. It does not relax validation of any one frame.
+      let mut candidates=probes.iter().filter_map(|f|self.safe_wall_goal(f,x,fun.origin,p,screen)).collect::<Vec<_>>();
+      for (w,f) in &departures{
+       let xx=x-f64::from(side)*retreat*(*w);
+       if let Some(v)=self.safe_wall_goal(f,xx,fun.origin,p,screen){
+        let c=(x,v.1);
+        if (c.0-fun.origin.0).hypot(c.1-fun.origin.1)<=160.*self.dpi{candidates.push(c);}
+       }
+      }
+      #[cfg(test)] eprintln!("WALL_PREFLIGHT candidates={candidates:?}");
+      candidates.into_iter().filter(|&candidate|{
+       let fixed=probes.iter().enumerate().find(|(_,f)|!self.safe_wall_goal(f,x,candidate,p,screen)
+        .is_some_and(|q|q.0.round()==candidate.0.round()&&q.1.round()==candidate.1.round()));
+       let moved=departures.iter().enumerate().find(|(_, (w,f))|{
+        let xx=x-f64::from(side)*retreat*(*w);
+        !self.safe_wall_goal(f,xx,(xx,candidate.1),p,screen)
+         .is_some_and(|q|q.0.round()==xx.round()&&q.1.round()==candidate.1.round())
+       });
+       #[cfg(test)] if fixed.is_some()||moved.is_some(){
+        eprintln!("WALL_PREFLIGHT_REJECT candidate={candidate:?} fixed_phase={:?} departure_phase={:?}",
+         fixed.as_ref().map(|(i,f)|(*i,f.x,f.y,f.width,f.height)),
+         moved.as_ref().map(|(i,(w,f))|(*i,*w,f.x,f.y,f.width,f.height)));
+       }
+       fixed.is_none()&&moved.is_none()
+      })
+      .min_by(|a,b|(a.0-fun.origin.0).hypot(a.1-fun.origin.1)
+       .total_cmp(&(b.0-fun.origin.0).hypot(b.1-fun.origin.1)))
+      .map(|g|(g,retreat))
+     })();
+     let Some((goal,retreat))=goal else{self.cancel_fun_action();frames.end_transition();return None;};
+     if let Some(f)=&mut self.fun{f.wall_goal=Some(goal);f.wall_retreat=retreat;}
+    }
+    let result=crate::fun_pose::pose_on_wall(&base,self.coat,progress,side).and_then(|v|frames.smoothed_frame(fun.base_id,&v,scale).ok());
+    if result.is_none(){self.cancel_fun_action();self.fun_faulted=true;frames.end_transition();}
+    return result;
+   }
+   let result=frames.gait_pose(fun.base_id,scale).ok().and_then(|base|crate::fun_pose::pose(&base,self.coat,fun.action,progress)).and_then(|v|frames.smoothed_frame(fun.base_id,&v,scale).ok());
+   if result.is_none(){self.cancel_fun_action();self.fun_faulted=true;eprintln!("optional fun animation unavailable; ordinary pose retained");frames.end_transition();}
+   result
+  }
+ pub fn reset_screen(&mut self){if self.enhanced{self.reset_enhanced();}self.screen=None;self.last_display=None;self.pending_display=None;self.target_screen=None;self.handoff_from=None;self.crossing=false;self.continuity=false;self.follow_velocity=(0.,0.);self.contextual_reach=false;self.cancel_fun_action();self.lure_target=None;self.mix=rest::GaitMix::default();self.reset_gesture();self.released=-10.;self.wake=-10.;self.wake_full=false;self.rest_anchor=None;self.pointer_samples=0;}
  pub fn screen_key(&self)->Option<usize>{self.screen.map(|s|s.key)}
  pub fn set_cap_hz(&mut self,hz:u32){self.cap_hz=f64::from(hz.clamp(30,120));}
  fn record_pointer(&mut self,x:f64,y:f64,t:f64){if self.pointer_samples==8{self.pointer_history.copy_within(1..8,0);self.pointer_samples-=1;}self.pointer_history[self.pointer_samples]=(x,y,t);self.pointer_samples+=1;}
@@ -179,10 +392,11 @@ impl Motion{
  fn finish_wake(&mut self,t:f64,lx:f64,ly:f64){self.wake=-10.;self.wake_full=false;self.last_move=t;self.rest_anchor=Some((lx,ly));}
  fn reset_gesture(&mut self){self.shake.reset();self.gesture=None;self.gesture_ready=-10.;}
  pub fn stop_happy(&mut self){self.turn_sound=false;}
- pub fn play(&mut self,clip:Clip,duration:f64,t:f64)->SoundCue{let stop=self.turn_sound&&clip!=Clip::Purr360;if stop{self.turn_sound=false;}if rest::supports(self.coat){self.play_rest(clip,duration,t);}else{self.action=Some(Action{clip,start:t,duration});self.last_move=t;self.wake=-10.;self.wake_full=false;self.rest_anchor=None;}SoundCue{stop_happy:stop,start_happy:false}}
+ pub fn play(&mut self,clip:Clip,duration:f64,t:f64)->SoundCue{self.cancel_fun_action();let stop=self.turn_sound&&clip!=Clip::Purr360;if stop{self.turn_sound=false;}if rest::supports(self.coat){self.play_rest(clip,duration,t);}else{self.action=Some(Action{clip,start:t,duration});self.last_move=t;self.wake=-10.;self.wake_full=false;self.rest_anchor=None;}SoundCue{stop_happy:stop,start_happy:false}}
  // The desktop app's actual input durations differ from some nominal rig clip lengths.
  // Loading is baked/preview-only upstream, not a hidden user input action.
  pub fn trigger(&mut self,action:i32,t:f64)->Option<SoundCue>{
+  self.cancel_fun_action();
   if !t.is_finite(){return None}
   if self.enhanced{self.cancel_orbit(t);}
   let(clip,seconds)=match action{8=>(Clip::PawLeft,0.42),9=>(Clip::PawRight,0.42),10=>(Clip::PawBoth,0.52),14=>(Clip::Meow,1.1),15=>(Clip::Roll,0.64),_=>return None};
@@ -190,7 +404,7 @@ impl Motion{
   if clip==Clip::Roll&&self.action.is_some_and(|a|(a.clip==Clip::Roll||a.clip==Clip::NkRoll)&&t-a.start<a.duration){return None}
   Some(self.play(clip,seconds,t))
  }
- pub fn set_drag(&mut self,held:bool,t:f64){if held{self.lure_target=None;}if held&&self.enhanced{self.cancel_orbit(t);}if !held&&self.drag{self.released=if self.contextual_reach{-10.}else{t};self.drag=false;self.contextual_reach=false;self.last_move=t;self.reset_gesture();self.state.push_speed=0.;self.state.push_phase=0.;}else if held&&!self.drag{self.drag=true;self.contextual_reach=false;self.shake.reset();self.gesture=None;}}
+ pub fn set_drag(&mut self,held:bool,t:f64){if held{self.cancel_fun_action();self.lure_target=None;}if held&&self.enhanced{self.cancel_orbit(t);}if !held&&self.drag{self.released=if self.contextual_reach{-10.}else{t};self.drag=false;self.contextual_reach=false;self.last_move=t;self.reset_gesture();self.state.push_speed=0.;self.state.push_phase=0.;}else if held&&!self.drag{self.drag=true;self.contextual_reach=false;self.shake.reset();self.gesture=None;}}
  pub fn tick<F>(&mut self,p:(i32,i32),t:f64,dt:f64,screen:Screen,coat:u8,size:u16,opacity:u8,voice:bool,frame:F)->Result<Step,String> where F:FnMut(u32,f64)->Result<Rc<Frame>,String>{
    self.tick_with_frames(p,t,dt,screen,coat,size,opacity,voice,&mut PlainFrames(frame))
  }
@@ -202,7 +416,7 @@ impl Motion{
   self.coat=coat;
   if !target.dpi.is_finite()||target.dpi<=0.{return Err("invalid target monitor".into());}
   self.note_target_screen(target,t);
-  if self.rendered_coat!=Some(coat){if self.enhanced{self.reset_enhanced();}self.rendered_coat=Some(coat);self.lure_target=None;self.crossing=false;self.continuity=false;self.follow_velocity=(0.,0.);self.mix=rest::GaitMix::default();frame.end_transition();if rest::supports(coat){self.reset_rest(t);}else{self.action=None;self.wake=-10.;self.wake_full=false;self.rest_anchor=None;self.pointer_samples=0;self.vx=0.;self.vy=0.;self.released=-10.;}}
+  if self.rendered_coat!=Some(coat){if self.enhanced{self.reset_enhanced();}self.rendered_coat=Some(coat);self.cancel_fun_action();self.lure_target=None;self.crossing=false;self.continuity=false;self.follow_velocity=(0.,0.);self.mix=rest::GaitMix::default();frame.end_transition();if rest::supports(coat){self.reset_rest(t);}else{self.action=None;self.wake=-10.;self.wake_full=false;self.rest_anchor=None;self.pointer_samples=0;self.vx=0.;self.vy=0.;self.released=-10.;}}
   if self.enhanced{
    // Different monitor/DPI or size invalidates logical samples before the
    // next turn can count. The cursor is always the real OS point, never moved.
@@ -235,6 +449,7 @@ impl Motion{
    }
    if self.orbit_recovery.active(){self.last_move=t;}
   }
+  self.update_fun_action(p,t);
   let step=if rest::supports(coat){self.tick_rest(p,t,dt.clamp(0.001,0.1),screen,size,opacity,voice,frame)}else{self.tick_legacy(p,t,dt,screen,coat,size,opacity,voice,frame)};
   self.pending_display=step.as_ref().ok().map(|v|(v.cat.x.round(),v.cat.y.round()));
   step
@@ -275,7 +490,7 @@ impl Motion{
   else if quiet>0.85{hz=15.;}
   let id=render::sprite_id(coat,clip,self.angle,progress);
   let recovering=self.enhanced&&self.orbit_recovery.active();let mut follow=1.-(-dt*if self.drag{28.}else if self.tight.enabled{32.}else{15.}).exp();if recovering{follow*=self.recovery_gain(t,(ntx,nty),f64::from(size)*self.dpi);}
-  if initial{self.x=ntx;self.y=nty;}else if !ignored_asleep_move{let bounded_follow=self.continuity;self.advance_follow((ntx,nty),follow,dt,s,1400.*s,screen);if speed<2.5&&!recovering&&!bounded_follow{self.x=ntx;self.y=nty;}}else{self.follow_velocity=(0.,0.);}
+  if initial{self.x=ntx;self.y=nty;}else if !ignored_asleep_move{let bounded_follow=self.continuity;self.advance_follow((ntx,nty),follow,dt,s,1400.*s,screen,t);if speed<2.5&&!recovering&&!bounded_follow{self.x=ntx;self.y=nty;}}else{self.follow_velocity=(0.,0.);}
   let (f,transient)=self.mix.present(clip,id,interactive,scale,t,dt,frame)?;
   let (show_x,show_y)=self.display_position(clip,&f,interactive,screen,(px,py),scale);
   let alpha=((u32::from(opacity.clamp(10,100))*255+50)/100)as u8;let cat=Draw{id,scale,frame:f,x:show_x,y:show_y,alpha,transient};

@@ -10,7 +10,7 @@ ChasePaw (formerly CatCursor Rust) is an independent lightweight native Windows 
 
 - Retains the original native animals, four-page settings, full-bake mode and cursor recovery. Adds opt-in exact on-demand disk caching, move-only DIB presentation optimization, adaptive pacing and performance-page metrics.
 - Native asset initialization and multi-monitor movement optimizations; opt-in advanced text/candidate avoidance, contextual dragging, Ctrl+Alt+P pause hotkey, capture exclusion, elastic cat wand and black-cat gait-contact pawprints. New options are off by default. Capture exclusion depends on supported Windows APIs and reports failure instead of claiming universal protection.
-- Four new life actions remain independent research and are absent from this candidate. Downloads below are the stable v1.3.0 release. Candidate validation and physical-hardware limits are separate.
+- For the black cat only, enable **Settings → Interaction → Original life actions (black cat experiment)** (off by default). A nearby still pointer can prompt grooming (5.9 s) or a tail chase (3 s). Move the pointer away after a pause for a short pounce (1.3 s), or linger near an unshared outer display edge for a wall stretch (2.8 s). The pet returns to ordinary following if clearance or input interrupts the action. The other 14 pets retain their existing motion. This is an unpublished candidate; downloads below remain the stable v1.3.0 release.
 
 ## Stable downloads (v1.3.0)
 

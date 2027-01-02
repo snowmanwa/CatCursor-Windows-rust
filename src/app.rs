@@ -77,7 +77,7 @@ fn tray_shortcuts_and_native_menu_contract(){
 struct App{
  // Field drop order keeps every native resource alive until its owner is released.
  dialog:Option<SettingsDialog>,update_checker:crate::updates::Checker,update_ui:crate::update_ui::Controller,volume:Option<Volume>,pet:Pet,dot:Dot,cursor:Cursor,scheduler:Scheduler,extras:crate::fun_native::NativeExtras,host:host::Host,
- settings:Settings,save_debounce:SaveDebounce,
+ settings:Settings,save_debounce:SaveDebounce,fun_planner:crate::fun_features::Planner,fun_screen:Option<crate::motion::Screen>,
  theme_session_locked:bool,theme_desktop_wait:bool,theme_blocked:bool,theme_ack_pending:bool,theme_setup_ok:Option<bool>,theme_error:Option<String>,
  input:InputState,input_context:ContextTracker,input_screen:Option<crate::motion::Screen>,input_swapped:bool,input_double_seconds:f64,mode:Mode,asset_init_ms:f64,paused:bool,quiet:bool,last_quiet_check:f64,rate_monitor:usize,display_hz:u32,auto_pacer:desktop_policy::AutoPacer,frame_timing:desktop_policy::FrameTiming,dirty:bool,quit:bool,sleeping:bool,sleep_reclaim_at:Option<f64>,start:f64,last:f64,next:f64,next_probe:f64,last_repair:f64,last_tip:f64,last_ui_status:f64,measured_fps:Option<f64>,next_bake_poll:f64,bake:BakeStatus,frames:u64,total:u64,worst:f64,shortest:f64,sleep_frames:u64,rest_observed:bool,intervals:Vec<f64>,bench_drag:bool,bench_rolled:bool,sleep_probe:SleepProbe,
 }
@@ -92,7 +92,7 @@ impl App{
   let native_errors=if benchmark{vec![]}else{extras.reconcile(&mut settings,&[host.cat,host.yarn])};
   if !native_errors.is_empty(){host::message(&format!("{}\n{}",if settings.english{"Some optional features could not be enabled."}else{"部分新增可选功能未能启用。"},native_errors.join("\n")));}
   pet.config(&settings)?;let dot=Dot::new(host.dot)?;let scheduler=Scheduler::new().map_err(|e|e.to_string())?;
-  let volume=if benchmark{None}else{Volume::new(host.control)};pet.set_audible(volume.as_ref().map_or(false,|v|v.audible()));let t=host::now();let update_checker=crate::updates::Checker::new(host.control as usize,!benchmark&&settings.updates);let mut app=Self{dialog:None,update_checker,update_ui:crate::update_ui::Controller::new(),volume,pet,dot,cursor:Cursor::with_recovery(recovery.state),scheduler,extras,host,settings,save_debounce:SaveDebounce::default(),
+  let volume=if benchmark{None}else{Volume::new(host.control)};pet.set_audible(volume.as_ref().map_or(false,|v|v.audible()));let t=host::now();let update_checker=crate::updates::Checker::new(host.control as usize,!benchmark&&settings.updates);let mut app=Self{dialog:None,update_checker,update_ui:crate::update_ui::Controller::new(),volume,pet,dot,cursor:Cursor::with_recovery(recovery.state),scheduler,extras,host,settings,save_debounce:SaveDebounce::default(),fun_planner:crate::fun_features::Planner::default(),fun_screen:None,
    theme_session_locked:false,theme_desktop_wait:false,theme_blocked:theme_journal_pending(recovery.state),
    theme_ack_pending:recovery.recovered_interrupted,theme_setup_ok:None,theme_error:recovery.detail,
    input:InputState::default(),input_context:ContextTracker::default(),input_screen:None,input_swapped:false,input_double_seconds:0.5,mode,asset_init_ms:0.,paused:false,quiet:false,last_quiet_check:-10.,rate_monitor:0,display_hz:60,auto_pacer:desktop_policy::AutoPacer::default(),frame_timing:desktop_policy::FrameTiming::default(),dirty:true,quit:false,sleeping:false,sleep_reclaim_at:None,start:t,last:t-1./60.,next:t,next_probe:t,last_repair:t,last_tip:t,last_ui_status:t-2.,measured_fps:None,next_bake_poll:t,bake:BakeStatus::default(),frames:0,total:0,worst:0.,shortest:f64::INFINITY,sleep_frames:0,rest_observed:false,intervals:Vec::new(),bench_drag:false,bench_rolled:false,sleep_probe:SleepProbe::default()};
@@ -359,7 +359,7 @@ impl App{
  }
  fn refresh_status(&mut self){if self.paused{self.tooltip(self.tr("已暂停","Paused"));}else if self.quiet{self.tooltip(self.tr("全屏/游戏静默","Fullscreen quiet"));}else{self.tooltip(self.tr("运行中","Active"));}self.refresh_dialog();}
  // Both inactive states suppress all pet interaction and native cursor replacement.
- fn suspend(&mut self,t:f64){self.extras.clear_decorations();self.reset_adaptive_timing();self.input_context.reset();self.input_screen=None;self.measured_fps=None;self.input.set_paused(true);self.pet.drag(false,t);let _=host::listen(false);self.pet.cancel_bake();self.bake=BakeStatus::default();self.pet.hide();self.dot.hide();self.pet.stop();self.pet.reset();self.pet.clear();self.pet.release_render_resources();self.sleep_reclaim_at=None;self.scheduler.disarm();
+ fn suspend(&mut self,t:f64){self.fun_planner.reset();self.fun_screen=None;self.extras.clear_decorations();self.reset_adaptive_timing();self.input_context.reset();self.input_screen=None;self.measured_fps=None;self.input.set_paused(true);self.pet.drag(false,t);let _=host::listen(false);self.pet.cancel_bake();self.bake=BakeStatus::default();self.pet.hide();self.dot.hide();self.pet.stop();self.pet.reset();self.pet.clear();self.pet.release_render_resources();self.sleep_reclaim_at=None;self.scheduler.disarm();
   if theme_journal_pending(self.cursor.theme_recovery_state()){let _=self.restore_runtime_theme();}
   else if let Err(e)=self.cursor.restore(){self.quit=true;host::message(&format!("Could not restore the system pointer; exiting safely: {e}"));}
  }
@@ -424,6 +424,7 @@ impl App{
    }
   }
   if matches!(a,SettingAction::Coat(_)|SettingAction::Size(_)){
+   self.fun_planner.reset();self.fun_screen=None;
    self.extras.clear_decorations();
     if self.settings.enhanced_interaction||self.settings.contextual_drag{self.cancel_enhanced_input(host::now());self.input_screen=None;}else{self.input_context.reset();}
    if self.inactive(){self.pet.cancel_bake();}
@@ -436,6 +437,7 @@ impl App{
   self.settings==new
  }
  fn apply_settings(&mut self,new:Settings){let old=self.settings;if old==new{if self.save_debounce.failed{self.persist_settings(old.updates);}else{self.flush_pending_settings();}return;}let old_hz=self.hz();self.settings=new;if let Err(e)=self.pet.config(&self.settings){self.settings=old;let _=self.pet.config(&old);host::message(&e);self.refresh_status();return}let native_errors=self.extras.reconcile(&mut self.settings,&[self.host.cat,self.host.yarn]);if !native_errors.is_empty(){let _=self.pet.config(&self.settings);host::message(&format!("{}\n{}",self.tr("部分新增功能未能应用，实际状态已返回。","Some optional features could not be applied; actual state is shown."),native_errors.join("\n")));}
+  if old.fun_actions!=self.settings.fun_actions||old.coat!=self.settings.coat||old.size!=self.settings.size{self.fun_planner.reset();self.fun_screen=None;}
   if !self.settings.cat_wand&&!self.settings.pawprints{self.extras.clear_decorations();}
   if !self.settings.sounds{self.pet.stop()}
   if self.inactive(){self.pet.cancel_bake();self.bake=BakeStatus::default();}if old.cache_mode()!=self.settings.cache_mode(){self.bake=BakeStatus::default();self.next_bake_poll=host::now();}if old.rate!=self.settings.rate||old.cache_mode()!=self.settings.cache_mode(){self.reset_adaptive_timing();}let hz=self.hz();self.pet.set_cap_hz(hz);if hz!=old_hz&&!self.sleeping&&!self.inactive(){self.next=self.last+1./f64::from(hz);}if !self.settings.updates{self.update_checker.set_enabled(false);self.update_ui.cancel_auto();}let now=host::now();if old.advanced_text_avoidance!=self.settings.advanced_text_avoidance||old.contextual_drag!=self.settings.contextual_drag{self.input_context.reset();}if old.enhanced_interaction!=self.settings.enhanced_interaction||old.contextual_drag!=self.settings.contextual_drag{self.input.set_enhanced(self.settings.enhanced_interaction);self.input.reset();self.input_context.reset();self.pet.drag(false,now);self.pet.set_orbit_blocked(false,now);self.input_screen=None;if self.settings.enhanced_interaction||self.settings.contextual_drag{self.input_swapped=primary_swap();self.input_double_seconds=double_click_seconds();}}if !self.settings.auto_quiet&&self.quiet{self.quiet=false;if !self.paused{self.resume_active(now);}}else if self.settings.auto_quiet&&!old.auto_quiet{self.update_auto_quiet(now,true);}self.apply_pointer(false);self.persist_settings(old.updates);self.dirty=true;self.refresh_status();}
@@ -468,6 +470,7 @@ impl App{
   else if !self.input.held&&was_held{self.input_context.finish();}
  }
  fn raw_input(&mut self,e:InputEvent,p:(i32,i32),t:f64){
+  if self.settings.fun_actions&&e!=InputEvent::Move{self.fun_planner.reset();self.pet.cancel_fun_action();}
   let context_buttons=self.settings.enhanced_interaction||self.settings.contextual_drag;
   if context_buttons&&e.is_left_or_right_button(){self.refresh_button_policy(t);}
   let dpi=if context_buttons||self.settings.advanced_text_avoidance{self.input_dpi(p,t)}else{1.};
@@ -510,13 +513,31 @@ impl App{
   if options.advanced_text{self.pet.observe_text_context(t,present,observation.text_role())}
   else if self.settings.enhanced_interaction{self.pet.observe_text(t,present)}else{Ok(())}
  }
- /// The optional visual lure guides motion only near the actual cursor.
- fn prepare_lure(&mut self,p:(i32,i32)){
-  if self.mode.benchmark()||!self.settings.cat_wand{return}
+ /// Active-render-only optional planner. No new polling thread/timer; the
+ /// cursor coordinate used for real click safety is never changed. Only a
+ /// genuine outer monitor side may host the wall action.
+ fn prepare_fun(&mut self,p:(i32,i32),t:f64){
+  if self.mode.benchmark()||(!self.settings.fun_actions&&!self.settings.cat_wand){return}
   let blocked=self.input.held||self.input.dragging||self.theme_session_locked||self.theme_desktop_wait||self.inactive();
+  if blocked{self.fun_planner.reset();self.pet.cancel_fun_action();self.pet.set_lure_target(None);return}
   let dpi=self.pet.state().dpi;
-  let lure=if !blocked&&self.settings.pointer==PointerMode::System&&!self.settings.cursor_theme&&!theme_journal_pending(self.cursor.theme_recovery_state()){self.extras.lure_target(p,dpi)}else{None};
+  let lure=if self.settings.cat_wand&&self.settings.pointer==PointerMode::System&&!self.settings.cursor_theme&&!theme_journal_pending(self.cursor.theme_recovery_state()){self.extras.lure_target(p,dpi)}else{None};
   self.pet.set_lure_target(lure);
+  if !self.settings.fun_actions||!crate::fun_pose::supported(self.settings.coat){return}
+  if self.fun_screen.is_none_or(|s|p.0<s.left||p.0>=s.right||p.1<s.top||p.1>=s.bottom){
+   let next=crate::pet::screen(p);if self.fun_screen.is_some_and(|s|s.key!=next.key){self.fun_planner.reset();self.pet.cancel_fun_action();}
+   self.fun_screen=Some(next);
+  }
+  let Some(sc)=self.fun_screen else{return};let Some(anchor)=self.pet.world_anchor()else{return};
+  let edge=(f64::from(p.0)-f64::from(sc.left)).min(f64::from(sc.right)-1.-f64::from(p.0));
+  if let Some(action)=self.fun_planner.propose(t,p,(anchor.0.round()as i32,anchor.1.round()as i32),sc.dpi,edge,false){
+   self.fun_planner.consumed(action,t);
+   // Probe standard cursor role only on a rare proposed action, not every frame.
+   if !self.pet.fun_text_safe(){return}
+   if action==crate::fun_pose::Action::WallScratch{
+    if let Some(side)=crate::pet::outer_wall_side(p,sc){let _=self.pet.request_wall_action_at(t,p,side);}
+   }else{let _=self.pet.request_fun_action_at(action,t,p);}
+  }
  }
  fn repair_overlay(&mut self){
   if self.inactive(){return;}self.host.repair();if self.total==0{return}
@@ -535,9 +556,9 @@ impl App{
  }
  fn event(&mut self,e:Event){match e{
    Event::Quit=>self.quit=true,Event::Pause=>self.pause(),Event::HotkeyPause=>{if self.settings.pause_hotkey&&self.extras.pause_hotkey_registered(){self.pause();}},Event::Menu=>self.menu(),Event::Input(e,p,t)=>{if !self.inactive(){self.raw_input(e,p,t)}},
-   Event::ThemeSession{locked,resume_follows}=>{self.input_context.reset();if locked{self.extras.clear_decorations();self.pet.set_lure_target(None);}self.theme_session_event(locked,resume_follows)},
+   Event::ThemeSession{locked,resume_follows}=>{self.input_context.reset();if locked{self.fun_planner.reset();self.fun_screen=None;self.pet.cancel_fun_action();self.extras.clear_decorations();self.pet.set_lure_target(None);}self.theme_session_event(locked,resume_follows)},
    Event::ThemeSchemeChanged=>{self.input_context.reset();self.theme_scheme_changed()},
-   Event::Repair=>{self.update_auto_quiet(host::now(),true);self.repair_overlay();self.check_theme_desktop()},Event::Resume|Event::Display=>{self.extras.clear_decorations();if matches!(e,Event::Resume){self.refresh_audio(true);}self.pet.reset();self.input.reset();self.input_context.reset();self.input_screen=None;self.pet.drag(false,host::now());self.pet.set_orbit_blocked(false,host::now());self.reset_adaptive_timing();self.refresh_rate(true);self.update_auto_quiet(host::now(),true);self.dirty=true;self.dot.hide();if !self.inactive(){self.apply_pointer(true);self.host.repair()}},
+   Event::Repair=>{self.update_auto_quiet(host::now(),true);self.repair_overlay();self.check_theme_desktop()},Event::Resume|Event::Display=>{self.fun_planner.reset();self.fun_screen=None;self.extras.clear_decorations();if matches!(e,Event::Resume){self.refresh_audio(true);}self.pet.reset();self.input.reset();self.input_context.reset();self.input_screen=None;self.pet.drag(false,host::now());self.pet.set_orbit_blocked(false,host::now());self.reset_adaptive_timing();self.refresh_rate(true);self.update_auto_quiet(host::now(),true);self.dirty=true;self.dot.hide();if !self.inactive(){self.apply_pointer(true);self.host.repair()}},
    Event::TrayRestart=>{self.host.restore_tray();self.refresh_status();self.dirty=true},Event::Volume(up,g)=>{if !self.inactive()&&self.volume.as_ref().is_some_and(|v|v.accepts(g)){let audible=self.volume.as_ref().map_or(false,|v|v.audible());self.pet.volume(up,audible,host::now());self.dirty=true}},Event::Mute(g)=>{if self.volume.as_ref().is_some_and(|v|v.accepts(g)){self.pet.stop();self.pet.set_audible(self.volume.as_ref().map_or(false,|v|v.audible()));}},Event::Device=>self.refresh_audio(true),Event::Bake=>{if !self.inactive(){self.poll_bake()}},
    Event::Update=>self.poll_update(),
    Event::Settings(w,l)=>{
@@ -623,7 +644,7 @@ impl App{
      // Measure actual native work only, never the time spent waiting for the
      // render slot, running unrelated maintenance, or draining UI messages.
      let render_started=host::now();
-     if self.settings.cat_wand{self.prepare_lure(p);}
+     if self.settings.cat_wand||(self.settings.fun_actions&&crate::fun_pose::supported(self.settings.coat)){self.prepare_fun(p,t);}
      let period=self.pet.render(p,t,dt)?;
      let mut render_cost=if auto{host::now()-render_started}else{0.};
      if !self.mode.benchmark()&&(self.settings.cat_wand||self.settings.pawprints||self.extras.decorations_active()){
