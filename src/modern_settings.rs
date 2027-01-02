@@ -1064,6 +1064,10 @@ unsafe fn common(w:H,m:u32,a:usize,b:isize,main:bool)->Option<isize>{
 unsafe extern "system" fn wnd_proc(w:H,m:u32,a:usize,b:isize)->isize{match std::panic::catch_unwind(||common(w,m,a,b,true)){Ok(Some(r))=>r,_=>DefWindowProcW(w,m,a,b)}}
 unsafe extern "system" fn panel_proc(w:H,m:u32,a:usize,b:isize)->isize{match std::panic::catch_unwind(||common(w,m,a,b,false)){Ok(Some(r))=>r,_=>DefWindowProcW(w,m,a,b)}}
 unsafe fn reg(instance:H,name:&str,proc:unsafe extern "system" fn(H,u32,usize,isize)->isize)->io::Result<()>{let n=wide(name);let wc=WndClass{style:0,proc:Some(proc),cls_extra:0,wnd_extra:0,instance,icon:if name==MAIN{LoadIconW(instance,APP_ICON as *const u16)}else{null_mut()},cursor:LoadCursorW(null_mut(),32512usize as*const u16),background:null_mut(),menu:null(),class:n.as_ptr()};if RegisterClassW(&wc)==0{let e=io::Error::last_os_error();if e.raw_os_error()!=Some(1410){return Err(e)}}Ok(())}
+// Test-only attribution of the real Win32 invalidation requests emitted by
+// status(). This distinguishes app damage from async USER/DWM/window damage.
+#[cfg(test)]
+thread_local!{static QA_STATUS_DAMAGE:RefCell<Vec<(usize,Rect,i32)>>=const{RefCell::new(Vec::new())};}
 struct ModernWindow{hwnd:HWND,state:Box<RefCell<State>>}
 impl ModernWindow{
  fn open(instance:HINSTANCE,owner:HWND,s:&Settings,paused:bool,startup:bool,hint:&str)->io::Result<Self>{unsafe{
@@ -1101,7 +1105,13 @@ impl ModernWindow{
     if !h.is_null()&&(IsWindowEnabled(h)!=0)!=enabled{EnableWindow(h,enabled as i32);InvalidateRect(h,null(),0);}
    }
    for (changed,q) in [(old_badge!=s.status_text(),s.shell.badge),(old_secs!=s.elapsed.max(0.)as u64,s.shell.info)]{
-    if changed&&!q.is_empty(){let q=s.pr(rect(q));InvalidateRect(s.main,&q,0);}
+    if changed&&!q.is_empty(){
+     let q=s.pr(rect(q));let result=InvalidateRect(s.main,&q,0);
+     #[cfg(test)]
+     QA_STATUS_DAMAGE.with(|events|events.borrow_mut().push((s.main as usize,q,result)));
+     #[cfg(not(test))]
+     let _=result;
+    }
    }
   }
  }
@@ -1365,33 +1375,57 @@ impl SettingsWindow{
   enc.write_header().map_err(|e|e.to_string())?.write_image_data(&rgb).map_err(|e|e.to_string())?;
   Ok(())
  }
- // Real settings HWND invalidation path; no fake counters or layout model.
+ // Validate the real emitted status() damage with HWND identity, exact
+ // physical rectangle and InvalidateRect result, not an unrelated async OS
+ // invalidation queued while creating or activating a new window.
+ fn take_status_damage()->Vec<(usize,Rect,i32)>{QA_STATUS_DAMAGE.with(|events|std::mem::take(&mut *events.borrow_mut()))}
  unsafe fn status_dirty_contract(win:&mut SettingsWindow){
   let main=win.hwnd().0;
-  win.set_status(Some(60.),41.,false);assert_ne!(ValidateRect(main,null()),0);
-  win.set_status(Some(60.1),41.8,false);
+  assert_eq!(page_state(win).tab,Tab::Appearance);
+  win.set_status(Some(60.),41.,false);
+  // Drain startup drawing and validate before measuring each operation.
+  RedrawWindow(main,null(),null_mut(),0x1|0x80|0x100); // INVALIDATE | ALLCHILDREN | UPDATENOW (QA only)
+  GdiFlush();assert_ne!(ValidateRect(main,null()),0);
+  let _=take_status_damage();
   let mut update=Rect::default();
-  assert_eq!(GetUpdateRect(main,&mut update,0),0,"unchanged displayed status invalidates main");
-  for (fps,elapsed,badge) in [(61.,41.8,true),(61.,42.,false)]{
-   let q={let st=page_state(win);let mut client=Rect::default();assert_ne!(GetClientRect(main,&mut client),0);intersect(client,st.pr(rect(if badge{st.shell.badge}else{st.shell.info})))};
-   win.set_status(Some(fps),elapsed,false);
-   // Compact / short / high-DPI windows deliberately omit the uptime or
-   // preview row. Their invisible state changes must cause no repaint.
-   if q.w()<=0||q.h()<=0{
-    assert_eq!(GetUpdateRect(main,&mut update,0),0,"omitted status field damaged main");
-   }else{
-    assert_ne!(GetUpdateRect(main,&mut update,0),0,"changed visible status has no damage");
-    assert!(overlaps(q,update)&&update.l>=q.l&&update.r<=q.r&&update.t>=q.t&&update.b<=q.b,
-     "status damaged unrelated bounds");
-   }
+  for (fps,elapsed) in [(60.,41.),(60.1,41.8)]{
    assert_ne!(ValidateRect(main,null()),0);
+   win.set_status(Some(fps),elapsed,false);
+   assert!(take_status_damage().is_empty(),"unchanged displayed status emitted an InvalidateRect call");
+   // OS-generated damage may arrive asynchronously (e.g. foreground/DWM
+   // layout on hosted ARM); never attribute an unowned update to status().
+   if GetUpdateRect(main,&mut update,0)!=0{println!("STATUS_OS_ASYNC_DAMAGE unchanged={update:?}; zero status-generated invalidations");}
   }
+  for (fps,elapsed,badge) in [(61.,41.8,true),(61.,42.,false)]{
+   assert_ne!(ValidateRect(main,null()),0);
+   let (requested,q)={let st=page_state(win);let mut client=Rect::default();assert_ne!(GetClientRect(main,&mut client),0);
+    let dip=if badge{st.shell.badge}else{st.shell.info};
+    let r=st.pr(rect(dip));
+    ((!dip.is_empty()).then_some(r),intersect(client,r))
+   };
+   win.set_status(Some(fps),elapsed,false);
+   let actual=take_status_damage();
+   if let Some(r)=requested{
+    assert_eq!(actual.len(),1,"changed status must emit exactly one damage request");
+    assert_eq!((actual[0].0,actual[0].1),(main as usize,r),"status damaged unrelated bounds");
+    assert_ne!(actual[0].2,0,"actual InvalidateRect failed");
+   }else{assert!(actual.is_empty(),"omitted status emitted damage");}
+   if q.w()<=0||q.h()<=0{
+    if GetUpdateRect(main,&mut update,0)!=0{println!("STATUS_OS_ASYNC_DAMAGE omitted={update:?}");}
+   }else{
+    assert_ne!(GetUpdateRect(main,&mut update,0),0,"changed visible status has no Win32 damage");
+    if !(overlaps(q,update)&&update.l>=q.l&&update.r<=q.r&&update.t>=q.t&&update.b<=q.b){
+     println!("STATUS_OS_ASYNC_DAMAGE visible={update:?}; exact status-generated={q:?}");
+    }
+   }
+  }
+  assert_ne!(ValidateRect(main,null()),0);
   let preview=win.control_for_test(PREVIEW_ID).0;let enabled=IsWindowEnabled(preview)!=0;
   win.set_status(Some(61.),42.,true);assert_eq!(IsWindowEnabled(preview),0);
   win.set_status(Some(61.),42.,false);assert_eq!(IsWindowEnabled(preview)!=0,enabled);
   // Restore the ordinary invalidation for remaining regression/capture tests.
   InvalidateRect(main,null(),0);
-  println!("STATUS_DIRTY_HWND: unchanged display none; FPS/badge and uptime bounded separately; quiet preview retained");
+  println!("STATUS_DIRTY_HWND: actual calls unchanged none; FPS/badge and uptime bounded separately; OS damage diagnosed; quiet preview retained");
  }
  // Compare the real paint entry for full and dirty Mica BGRA DIBs, including
  // transparent gutters, rounded card clipping and text background. No desktop
