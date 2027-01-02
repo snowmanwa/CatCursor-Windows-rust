@@ -458,7 +458,7 @@ impl Motion {
    let home=self.rest_home(accepted,s,screen);(clip,progress,hz)=self.rest_pose(t,s,home,screen);self.follow_velocity=((self.x-pre_x)/dt,(self.y-pre_y)/dt);
   }else{
    self.state.rest_start=-1.;follow_branch=true;let(ax,ay)=(aimx-self.x,aimy-self.y);
-   if (dx!=0.||dy!=0.||self.drag||self.state.rejoining)&&ax.hypot(ay)>6.*s&&(!self.state.step_into_follow||t-self.state.follow_after>=1./60.){
+   if (dx!=0.||dy!=0.||self.drag||self.state.rejoining||aimx!=px||aimy!=py)&&ax.hypot(ay)>6.*s&&(!self.state.step_into_follow||t-self.state.follow_after>=1./60.){
     let yaw=ax.atan2(ay/0.55);self.angle=wrap(self.angle+wrap(yaw-self.angle).clamp(-14.*dt,14.*dt));
    }
    let gap=if ball_drag{48.}else{36.}*s;let(mut tx,mut ty)=(aimx-gap*self.angle.sin(),aimy-gap*0.42*self.angle.cos());
